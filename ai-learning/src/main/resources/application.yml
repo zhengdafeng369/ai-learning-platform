@@ -1,0 +1,83 @@
+# 服务、JSON 与 MySQL
+spring:
+  # 应用标识。
+  application:
+    name: ai-learning
+  # 将 JSON 数值输出为字符串，避免浏览器丢失长整型 ID 精度。
+  Jackson:
+    generator:
+      write_numbers_as_strings: true
+
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: ${PRACTICE_MAX_REQUEST_SIZE:100MB}
+      # 大文件直接进入容器管理的临时区，请求结束后由容器释放。
+      file-size-threshold: 0B
+
+  # 共享 MySQL 的 JDBC 地址、账户和密码。
+  datasource:
+    url: jdbc:mysql://localhost:3306/ai_learning?useSSL=false&serverTimezone=Asia/Tokyo&characterEncoding=utf8
+    username: root
+    password: root   # 生产环境建议使用环境变量 ${DB_PASSWORD}
+
+# ==================== MyBatis-Plus 配置 ====================
+mybatis-plus:
+  # MyBatis XML 文件的位置。
+  mapper-locations: classpath:mapper/**/*Mapper.xml   # 正确写法
+  configuration:
+    # MyBatis SQL 日志实现。
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    # 将下划线列名映射为 Java 驼峰属性。
+    map-underscore-to-camel-case: true
+
+# ==================== 百炼视觉配置 ====================
+aliyah:
+  dashscope:
+    api-key: ${DASHSCOPE_API_KEY:}
+    base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    vision-model: ${DASHSCOPE_VISION_MODEL:qwen-vl-max}
+
+correction:
+  image:
+    max-width: 1024
+    quality: 0.8
+
+# ==================== JWT 配置 ====================
+jwt:
+  # JWT 签名密钥。
+  secret: ${JWT_SECRET:}
+  # JWT 有效期（毫秒）。
+  expire: 604800000   # 7天（毫秒）
+
+# ==================== 文件上传路径 ====================
+file:
+  # 文件保存根目录，练习图片路径供 Python worker 读取。
+  upload-path: ${FILE_UPLOAD_PATH:/Users/ph/uploads/}
+
+# ==================== AES 加密配置 ====================
+aes:
+  # AES 加解密密钥配置。
+  secret-key: ${AES_SECRET_KEY:}
+  migrate-legacy: ${AES_MIGRATE_LEGACY:false}
+
+# ==================== 日志配置 ====================
+logging:
+  file:
+    # 应用日志输出目录。
+    path: ./logs
+  level:
+    # 默认、业务包及 Spring Web 日志阈值。
+    root: INFO
+    com.ai.learning: DEBUG
+    org.springframework.web: INFO
+
+# ==================== 服务器端口 ====================
+server:
+  # Java HTTP 监听端口。
+  port: 8080
+
+# 短信默认启用，本地开发配置可覆盖。
+auth:
+  sms:
+    enabled: ${AUTH_SMS_ENABLED:true}

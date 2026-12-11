@@ -1,0 +1,51 @@
+/* Shared surface and action tokens for Element Plus and custom workspace pages. */
+:root {
+  color-scheme: light;
+  --workspace-bg: #f4f7f3;
+  --el-color-primary: #28654e;
+  --el-color-primary-light-3: #4e826e;
+  --el-color-primary-light-5: #76a090;
+  --el-color-primary-light-7: #a5c1b5;
+  --el-color-primary-light-8: #cbddd4;
+  --el-color-primary-light-9: #e7f1eb;
+  --el-color-primary-dark-2: #1d4e3b;
+  --el-text-color-primary: #1a3029;
+  --el-text-color-regular: #3d554d;
+  --el-text-color-secondary: #596d65;
+  --el-border-color: #d7e2db;
+  --el-border-color-light: #e3ebe5;
+  --el-border-color-lighter: #eaf0eb;
+  --el-border-radius-base: 8px;
+  --el-font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+body { margin: 0; color: var(--el-text-color-primary); font-family: var(--el-font-family); }
+.layout-content .el-card {
+  --el-card-border-radius: 14px;
+  --el-card-border-color: #e0e8e1;
+  --el-box-shadow-light: 0 3px 14px rgb(29 57 45 / 5%);
+}
+.layout-content .el-table {
+  --el-table-header-bg-color: #eff4ef;
+  --el-table-header-text-color: #36574a;
+  --el-table-row-hover-bg-color: #eef6f0;
+}
+
+.role-workspace { display: grid; gap: 18px; max-width: 1320px; margin-inline: auto; min-width: 0; }
+.role-workspace h2 { margin: 0; font-size: 18px; }
+.role-workspace .workspace-filters .el-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+.role-workspace .workspace-filters .el-form-item { margin: 0; }
+.role-workspace .workspace-filters .el-date-editor { max-width: 100%; }
+.role-workspace .workspace-filters .el-form-item:last-child .el-form-item__content {
+  gap: 8px;
+  min-width: 0;
+}
+.role-workspace .workspace-filters .el-button + .el-button { margin-left: 0; }
+
+.role-workspace .roster-card .table-header { flex-wrap: wrap; gap: 8px; }
+.role-workspace .roster-card .table-title { margin: 0; color: var(--el-text-color-primary); font-size: 18px; }
+.role-workspace .roster-count { color: var(--el-text-color-secondary); font-size: 13px; }

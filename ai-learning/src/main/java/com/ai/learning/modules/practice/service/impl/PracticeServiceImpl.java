@@ -1,0 +1,256 @@
+package com.ai.learning.modules.practice.service.impl;
+
+import com.ai.learning.modules.examResult.vo.ExamResultVO;
+import com.ai.learning.modules.knowledgePoint.entity.KnowledgePoint;
+import com.ai.learning.modules.knowledgePoint.mapper.KnowledgePointMapper;
+import com.ai.learning.modules.practice.entity.Practice;
+import com.ai.learning.modules.practice.entity.PracticeImage;
+import com.ai.learning.modules.practice.mapper.PracticeImageMapper;
+import com.ai.learning.modules.practice.mapper.PracticeMapper;
+import com.ai.learning.modules.practice.service.PracticeService;
+import com.ai.learning.modules.practice.service.GradingFields;
+import com.ai.learning.modules.question.entity.Question;
+import com.ai.learning.modules.question.mapper.QuestionMapper;
+import com.ai.learning.modules.question.vo.QuestionVO;
+import com.ai.learning.modules.studentAnswer.entity.StudentAnswer;
+import com.ai.learning.modules.studentAnswer.mapper.StudentAnswerMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.ai.learning.framework.util.FileStorageService;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * <p>
+ * 用户练习表，存储用户上传的试卷和答题卡信息 服务实现类
+ * </p>
+ *
+ * @author ph
+ * @since 2026-05-19
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> implements PracticeService {
+
+    private final StudentAnswerMapper studentAnswerMapper;
+    private final QuestionMapper questionMapper;
+    private final KnowledgePointMapper knowledgePointMapper;
+    private final PracticeImageMapper practiceImageMapper;
+    private final GradingFields gradingFields;
+    private final FileStorageService fileStorage;
+
+
+    // ========================== 新方法：创建练习并保存图片详情 ==========================
+    @Override
+    @Transactional
+    public Long createPracticeWithImages(Long userId, String title, String subject,
+                                         String studentCode,
+                                         List<PracticeImage> paperImages,
+                                         List<PracticeImage> answerImages) {
+        log.info("[练习创建] 开始创建练习，用户ID: {}, 标题: {}, 学生代码: {}", userId, title, studentCode);
+
+        // 1. 插入练习主表（不再存储图片路径）
+        Practice practice = new Practice();
+        practice.setUserId(userId);
+        practice.setTitle(title);
+        practice.setSubject(subject);
+        practice.setStudentCode(studentCode);
+        practice.setStatus((byte) 0); // 待处理
+        // 注意：不设置 paperFilePaths 和 answerFilePaths，表中这两个字段应允许为空或已废弃
+        this.save(practice);
+
+        Long practiceId = practice.getId();
+        log.info("[练习创建] 练习主表插入成功，ID: {}", practiceId);
+
+        // 2. 合并图片列表，填充公共字段
+        List<PracticeImage> allImages = new ArrayList<>();
+        int sort = 1;
+
+        // 处理试卷图片（imageType=1）
+        if (paperImages != null) {
+            for (PracticeImage img : paperImages) {
+                img.setPracticeId(practiceId);
+                img.setSortOrder(sort++);
+                img.setCreateTime(LocalDateTime.now());
+                allImages.add(img);
+            }
+        }
+        // 处理答题卡图片（imageType=2）
+        if (answerImages != null) {
+            for (PracticeImage img : answerImages) {
+                img.setPracticeId(practiceId);
+                img.setSortOrder(sort++);
+                img.setCreateTime(LocalDateTime.now());
+                allImages.add(img);
+            }
+        }
+
+        // 3. 批量插入图片
+        if (!allImages.isEmpty()) {
+            // 使用循环插入（适合图片数量少的场景）
+            for (PracticeImage img : allImages) {
+                practiceImageMapper.insert(img);
+            }
+            log.info("[练习创建] 成功插入 {} 张图片记录", allImages.size());
+        } else {
+            log.warn("[练习创建] 没有图片需要插入，练习ID: {}", practiceId);
+        }
+
+        log.info("[练习创建] 创建成功，练习ID: {}", practiceId);
+        return practiceId;
+    }
+
+
+    // ========================== 获取批改结果详情 ==========================
+    @Override
+    public ExamResultVO getResultDetail(Long practiceId) {
+        Practice practice = getById(practiceId);
+        if (practice == null || practice.getFinishTime() == null) {
+            return null;
+        }
+        boolean finished = Byte.valueOf((byte) 2).equals(practice.getStatus())
+                || Byte.valueOf((byte) 3).equals(practice.getStatus());
+        if (!finished && !questionMapper.hasPendingRecognitionFeedback(practiceId)) {
+            return null;
+        }
+
+        List<StudentAnswer> answers = studentAnswerMapper.selectForPractice(practiceId, practice.getStudentCode());
+        List<Question> questions = questionMapper.selectForPractice(practiceId);
+
+        ExamResultVO vo = new ExamResultVO();
+        vo.setId(practiceId);
+        vo.setSubject(practice.getSubject());
+        vo.setExamActivityId(practiceId);
+        vo.setStudentCode(practice.getStudentCode());
+        vo.setSubmitTime(practice.getFinishTime());
+        vo.setStudentScore(null);
+        vo.setFailedPages(practice.getFailedPages());
+        vo.setTotalScore(practice.getTotalScore());
+        if (practice.getTotalScore() == null && practice.getFailedPages() == null && !questions.isEmpty()
+                && questions.stream().allMatch(question -> question.getScore() != null)) {
+            vo.setTotalScore(questions.stream().map(Question::getScore)
+                    .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add));
+        }
+        var questionsById = new java.util.HashMap<Long, Question>();
+        for (Question question : questions) questionsById.put(question.getId(), question);
+        long correct = 0;
+        long judged = 0;
+        for (StudentAnswer answer : answers) {
+            if (!questionsById.containsKey(answer.getQuestionId())) continue;
+            String grade = answer.getGradeStatus();
+            if ("correct".equals(grade) || "wrong".equals(grade) || "blank".equals(grade)
+                    || (grade == null && answer.getIsCorrect() != null)) {
+                judged++;
+                if ("correct".equals(grade) || (grade == null && Boolean.TRUE.equals(answer.getIsCorrect()))) correct++;
+            }
+        }
+        vo.setCorrectRate(judged == 0 ? null : java.math.BigDecimal.valueOf(correct * 100L)
+                .divide(java.math.BigDecimal.valueOf(judged), 2, java.math.RoundingMode.HALF_UP));
+
+        List<QuestionVO> details = new ArrayList<>();
+        for (StudentAnswer ans : answers) {
+            Question q = questionsById.get(ans.getQuestionId());
+            if (q != null) {
+                QuestionVO detail = new QuestionVO();
+                detail.setQuestionId(q.getId().toString());
+                detail.setFigureCount(gradingFields.steps(q.getFigurePaths()).size());
+                detail.setQuestionNo(q.getQuestionNo());
+                if (q.getCropPath() != null && !q.getCropPath().isBlank()) {
+                    detail.setCropQuestionId(q.getId().toString());
+                }
+                detail.setContent(q.getContent());
+                detail.setType(q.getType());
+                if (q.getType() != null) {
+                    detail.setTypeName(switch (q.getType()) {
+                        case 1 -> "单选题";
+                        case 2 -> "多选题";
+                        case 3 -> "判断题";
+                        case 4 -> "填空题";
+                        case 5 -> "问答题";
+                        default -> null;
+                    });
+                }
+                detail.setCorrectAnswer(q.getAnswer());
+                detail.setStudentAnswer(ans.getStudentAnswer());
+                detail.setIsCorrect(ans.getIsCorrect());
+                detail.setGradeStatus(ans.getGradeStatus());
+                detail.setFeedback(ans.getFeedback());
+                detail.setKnowledgePoints(gradingFields.points(ans.getKnowledgePoints()));
+                var referenceSteps = gradingFields.steps(q.getReferenceSolutionJson());
+                detail.setSolutionSteps(referenceSteps.isEmpty()
+                        ? gradingFields.steps(ans.getSolutionSteps()) : referenceSteps);
+                detail.setScore(q.getScore());
+                detail.setObtainScore(null);
+                detail.setKnowledgePoint(getKnowledgePointName(q.getKnowledgePointId()));
+                detail.setDifficulty(q.getDifficulty());
+                detail.setCognitiveComplexity(q.getCognitiveComplexity());
+                detail.setErrorType(ans.getErrorType() != null ? ans.getErrorType().toString() : "");
+                detail.setErrorReason(ans.getErrorReason());
+                details.add(detail);
+            }
+        }
+        details.sort(java.util.Comparator.comparing(QuestionVO::getQuestionNo));
+        vo.setQuestions(details);
+        return vo;
+    }
+
+    @Override
+    public String getQuestionCropPath(Long practiceId, Long questionId) {
+        return questionMapper.selectPracticeCrop(practiceId, questionId);
+    }
+
+    @Override
+    public String getQuestionFigurePath(Long practiceId, Long questionId, int index) {
+        var paths = gradingFields.steps(questionMapper.selectPracticeFigures(practiceId, questionId));
+        return index >= 0 && index < paths.size() ? paths.get(index) : null;
+    }
+
+    // ========================== 删除练习（级联删除图片及物理文件） ==========================
+    @Override
+    @Transactional
+    public void deletePracticeWithImages(Long practiceId) {
+        log.info("[练习删除] 开始删除练习及关联图片，练习ID: {}", practiceId);
+
+        // 1. 查询关联图片（用于删除物理文件）
+        List<PracticeImage> images = practiceImageMapper.selectList(
+                new LambdaQueryWrapper<PracticeImage>()
+                        .eq(PracticeImage::getPracticeId, practiceId)
+        );
+
+        // 2. 删除数据库中的图片记录
+        practiceImageMapper.delete(
+                new LambdaQueryWrapper<PracticeImage>()
+                        .eq(PracticeImage::getPracticeId, practiceId)
+        );
+
+        this.removeById(practiceId);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                for (PracticeImage img : images) {
+                    try {
+                        fileStorage.deleteStoredFile(img.getFilePath());
+                    } catch (Exception e) {
+                        log.warn("删除练习 {} 的原图失败", practiceId, e);
+                    }
+                }
+            }
+        });
+    }
+
+    // ========================== 辅助方法 ==========================
+    private String getKnowledgePointName(Long kpId) {
+        if (kpId == null) return "";
+        KnowledgePoint kp = knowledgePointMapper.selectById(kpId);
+        return kp != null ? kp.getName() : "";
+    }
+}

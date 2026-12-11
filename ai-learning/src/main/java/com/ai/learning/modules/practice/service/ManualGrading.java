@@ -1,0 +1,335 @@
+package com.ai.learning.modules.practice.service;
+
+import com.ai.learning.framework.exception.BusinessException;
+import com.ai.learning.modules.practice.SubjectRules;
+import com.ai.learning.modules.practice.entity.Practice;
+import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.Locale;
+import java.text.Normalizer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
+@Service
+@RequiredArgsConstructor
+public class ManualGrading {
+    private final JdbcTemplate db;
+    private final PracticeAccess access;
+    private final PracticeService practices;
+    private final com.ai.learning.modules.billing.PackageUsage packageUsage;
+    private final com.ai.learning.modules.permissions.FeaturePermissions permissions;
+
+    public record ReviewOption(String label, String text) {}
+    public record WebReview(Integer questionNo, String stem, String type, List<ReviewOption> options,
+                            String standardAnswer, List<String> solutionSteps, List<String> knowledgePoints,
+                            BigDecimal maximum) {}
+    public record Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, WebReview webReview, String verdict, Integer complexity, String feedback, String errorReason) {
+        public Submission(String studentAnswer, BigDecimal score, Boolean blank, String note) {
+            this(studentAnswer, score, blank, note, null, null, null, null, null);
+        }
+        public Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, WebReview webReview) {
+            this(studentAnswer, score, blank, note, webReview, null, null, null, null);
+        }
+    }
+    public record Totals(BigDecimal studentScore, int pending, int correct, int wrong, int blank) {}
+    public record Page(String id, int imageType, int sortOrder) {}
+    private record Pending(long id, int number, String answer, BigDecimal maximum, String reason, String subject, String figures) {}
+
+    private static final String REVIEWABLE = """
+            (status=2 OR (status=3 AND graded_before=1 AND finish_time IS NOT NULL
+              AND error_msg IN ('整卷作答无法可靠判定，请检查原图后补传或重新批改',
+                                '备用作答识别服务不可用，所有题目待核。请查看详情，并联系管理员恢复识别服务。',
+                                'DeepSeek 和千问网页版均未能完成作答补读，所有题目待核。请查看详情。')))
+            """;
+
+    public boolean canGrade(PracticeAccess.Account actor, Practice practice) {
+        if (practice == null || !access.canRead(actor, practice)) return false;
+        boolean reviewer = actor.platform() || actor.institutionAdmin()
+                || "TEACHER".equals(actor.role()) && (access.canManage(actor, practice)
+                    || access.directlyManagedStudents(actor).stream()
+                        .anyMatch(student -> student.id().equals(practice.getStudentCode())));
+        if (!reviewer || (!actor.platform() && !permissions.manualGradingAllowed(actor.role())) || Boolean.TRUE.equals(db.query("""
+                SELECT 1 FROM t_similar_written_review WHERE graded_practice_id=?
+                """, (ResultSetExtractor<Boolean>) java.sql.ResultSet::next, practice.getId()))) return false;
+        if (Byte.valueOf((byte) 2).equals(practice.getStatus())) return true;
+        return Byte.valueOf((byte) 3).equals(practice.getStatus())
+                && Boolean.TRUE.equals(db.query("SELECT 1 FROM t_practice WHERE id=? AND " + REVIEWABLE,
+                        (ResultSetExtractor<Boolean>) java.sql.ResultSet::next, practice.getId()));
+    }
+
+    public List<Page> pages(PracticeAccess.Account actor, long practiceId) {
+        requireGradingAccess(actor, practiceId);
+        return storedPages(practiceId);
+    }
+
+    // 原图沿用批改结果的读取权限，供各状态的记录预览。
+    public List<Page> originalPages(PracticeAccess.Account actor, long practiceId) {
+        if (!canReadOriginals(actor, practiceId)) throw new BusinessException("无权查看该练习");
+        return storedPages(practiceId);
+    }
+
+    private List<Page> storedPages(long practiceId) {
+        return db.query("""
+                SELECT id, image_type, sort_order FROM t_practice_image
+                WHERE practice_id=? ORDER BY image_type, sort_order, id
+                """, (rs, row) -> new Page(rs.getString("id"), rs.getInt("image_type"), rs.getInt("sort_order")), practiceId);
+    }
+
+    public String pagePath(PracticeAccess.Account actor, long practiceId, long imageId) {
+        requireGradingAccess(actor, practiceId);
+        return storedPagePath(practiceId, imageId);
+    }
+
+    public String originalPagePath(PracticeAccess.Account actor, long practiceId, long imageId) {
+        return canReadOriginals(actor, practiceId) ? storedPagePath(practiceId, imageId) : null;
+    }
+
+    private boolean canReadOriginals(PracticeAccess.Account actor, long practiceId) {
+        return access.canRead(actor, practices.getById(practiceId));
+    }
+
+    private String storedPagePath(long practiceId, long imageId) {
+        // 同时绑定记录和图片 ID，避免跨记录读取。
+        return db.query("""
+                SELECT file_path FROM t_practice_image WHERE practice_id=? AND id=?
+                """, rs -> rs.next() ? rs.getString("file_path") : null, practiceId, imageId);
+    }
+
+    @Transactional
+    public Totals submit(PracticeAccess.Account actor, long practiceId, long questionId, Submission submission) {
+        requireGradingAccess(actor, practiceId);
+        boolean verdictEdit = submission.verdict() != null;
+        if (verdictEdit && !List.of("correct", "wrong", "blank", "ungraded").contains(submission.verdict())) {
+            throw new BusinessException("题目判定无效");
+        }
+        if (verdictEdit && (submission.complexity() != null && (submission.complexity() < 1 || submission.complexity() > 3)
+                || submission.feedback() != null && submission.feedback().length() > 2000
+                || submission.errorReason() != null && submission.errorReason().length() > 200)) {
+            throw new BusinessException("请核对复杂度、错因和反馈");
+        }
+        // Serialize concurrent grade submissions and the existing rerun/delete operations.
+        var locked = db.query("SELECT status FROM t_practice WHERE id=? AND COALESCE(deleted,0)=0 AND "
+                + REVIEWABLE + " AND NOT EXISTS (SELECT 1 FROM t_similar_written_review WHERE graded_practice_id=?) FOR UPDATE",
+                rs -> rs.next() ? rs.getInt("status") : null, practiceId, practiceId);
+        if (locked == null) throw new BusinessException("练习状态已变化，请刷新");
+
+        var rows = db.query("""
+                SELECT a.id, q.question_no, a.student_answer, q.score, a.error_reason, p.subject, q.figure_paths
+                FROM t_question q JOIN t_practice p ON p.id=q.exam_activity_id
+                JOIN t_student_answer a ON a.question_id=q.id AND a.exam_activity_id=p.id AND a.student_code=p.student_code
+                WHERE p.id=? AND q.id=? AND q.deleted=0 AND (? OR a.grade_status='ungraded') FOR UPDATE
+                """, (rs, row) -> new Pending(rs.getLong("id"), rs.getInt("question_no"), rs.getString("student_answer"),
+                rs.getBigDecimal("score"), rs.getString("error_reason"), rs.getString("subject"), rs.getString("figure_paths")), practiceId, questionId, verdictEdit);
+        if (rows.size() != 1) throw new BusinessException("该题已复核或不可判分，请刷新");
+        var target = rows.get(0);
+        var score = submission.score();
+        String answer = submission.studentAnswer() == null ? "" : submission.studentAnswer().strip();
+        String note = submission.note() == null ? "" : submission.note().strip();
+        boolean blank = verdictEdit ? "blank".equals(submission.verdict()) : Boolean.TRUE.equals(submission.blank());
+        var review = submission.webReview();
+        BigDecimal maximum = target.maximum() != null ? target.maximum() : review == null ? null : review.maximum();
+        boolean invalidScore = !verdictEdit && (maximum == null || maximum.signum() < 0
+                || maximum.compareTo(BigDecimal.valueOf(1000)) > 0 || maximum.stripTrailingZeros().scale() > 2
+                || score == null || score.signum() < 0 || score.stripTrailingZeros().scale() > 2
+                || score.compareTo(maximum) > 0 || (blank && score.signum() != 0));
+        if (invalidScore || note.isEmpty() || note.length() > 500 || answer.length() > 1000
+                || (blank ? !answer.isEmpty() : answer.isEmpty() && !"ungraded".equals(submission.verdict()))) {
+            throw new BusinessException("请核对学生作答和修改依据");
+        }
+        if (review != null) {
+            if (verdictEdit) {
+                db.update("""
+                        INSERT INTO t_practice_grading_source(practice_id,question_id,source_kind,details)
+                        SELECT ?,?,'manual_review',JSON_OBJECT('reviewer_id',CAST(? AS CHAR),'content_edited',true,
+                              'previous_content',content,'previous_answer',answer,'previous_steps',solution_steps,
+                              'previous_type',type,'previous_complexity',cognitive_complexity)
+                        FROM t_question WHERE id=? AND exam_activity_id=?
+                        """, practiceId, questionId, actor.user(), questionId, practiceId);
+            }
+            storeWebReview(practiceId, questionId, target, review, maximum, score, answer, blank, verdictEdit);
+            if (verdictEdit) db.update("UPDATE t_question SET cognitive_complexity=? WHERE id=? AND exam_activity_id=?",
+                    submission.complexity(), questionId, practiceId);
+        }
+        String status = verdictEdit ? submission.verdict() : blank ? "blank" : score.compareTo(maximum) == 0 ? "correct" : "wrong";
+        Boolean correct = blank || status.equals("ungraded") ? null : status.equals("correct");
+        db.update("""
+                INSERT INTO t_practice_manual_grade(practice_id, question_id, answer_id, reviewer_id,
+                    previous_answer, previous_reason, student_answer, awarded_score, grade_status, review_note)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """, practiceId, questionId, target.id(), actor.user(), target.answer(), target.reason(),
+                answer, null, status, note);
+        db.update("""
+                INSERT INTO t_practice_grading_source(practice_id,question_id,source_kind,details)
+                VALUES (?,?,?,JSON_OBJECT('reviewer_id',CAST(? AS CHAR),'answer_id',CAST(? AS CHAR)))
+                """, practiceId, questionId, review == null || verdictEdit ? "manual_review" : "qwen_web_review", actor.user(), target.id());
+        db.update("""
+                UPDATE t_student_answer SET student_answer=?, obtain_score=?, grade_status=?, is_correct=?,
+                    error_reason=?, error_type=NULL, feedback=?, update_time=NOW() WHERE id=?
+                """, answer, null, status, correct,
+                blank ? "未作答" : verdictEdit && submission.errorReason() != null ? submission.errorReason()
+                        : status.equals("wrong") ? note.substring(0, Math.min(200, note.length())) : null,
+                verdictEdit && submission.feedback() != null ? submission.feedback() : note, target.id());
+
+        var totals = db.queryForObject("""
+                SELECT
+                    SUM(CASE WHEN a.grade_status IN ('correct','wrong','blank') THEN 0 ELSE 1 END) AS pending,
+                    SUM(a.grade_status='correct') AS correct_count,
+                    SUM(a.grade_status='wrong') AS wrong_count,
+                    SUM(a.grade_status='blank') AS blank_count
+                FROM t_practice p JOIN t_question q ON q.exam_activity_id=p.id AND q.deleted=0
+                LEFT JOIN t_student_answer a ON a.question_id=q.id AND a.exam_activity_id=p.id AND a.student_code=p.student_code
+                WHERE p.id=? GROUP BY p.id
+                """, (rs, row) -> new Totals(null, rs.getInt("pending"),
+                rs.getInt("correct_count"), rs.getInt("wrong_count"), rs.getInt("blank_count")), practiceId);
+        db.update("""
+                UPDATE t_practice SET student_score=NULL, correct_count=?, wrong_count=?, blank_count=?, update_time=NOW()
+                WHERE id=?
+                """, totals.correct(), totals.wrong(), totals.blank(), practiceId);
+        if (locked == 3 && totals.pending() == 0) {
+            db.update("UPDATE t_practice SET status=2,error_msg=NULL WHERE id=?", practiceId);
+        }
+        packageUsage.settleManualGrading(practiceId);
+        return totals;
+    }
+
+    private void storeWebReview(long practiceId, long questionId, Pending target, WebReview review,
+                                BigDecimal maximum, BigDecimal score, String student, boolean blank, boolean manualEdit) {
+        Map<String, Integer> types = Map.of("选择题", 1, "单选题", 1, "多选题", 2, "判断题", 3,
+                "填空题", 4, "问答题", 5);
+        Integer type = review.type() == null ? null : types.get(review.type());
+        if (review.questionNo() == null || review.questionNo() != target.number() || type == null
+                || review.stem() == null || review.stem().isBlank() || review.stem().length() > 32000
+                || review.standardAnswer() == null || !manualEdit && review.standardAnswer().isBlank()
+                || review.standardAnswer().length() > 500 || review.options() == null
+                || !validLines(review.solutionSteps(), 4000) || !validLines(review.knowledgePoints(), 150)) {
+            throw new BusinessException("请核对导入的千问题号、题干、标准答案和解析");
+        }
+        if (contentLength(review) > 16000) throw new BusinessException("千问返回的题干和选项总长度超限");
+        if (!manualEdit && target.maximum() != null && review.maximum() != null && maximum.compareTo(review.maximum()) != 0) {
+            throw new BusinessException("千问返回的满分与试卷记录不一致");
+        }
+        StringBuilder content = new StringBuilder(review.stem().strip());
+        Map<String, String> options = new HashMap<>();
+        for (ReviewOption option : review.options()) {
+            if (option == null || option.label() == null || !option.label().matches("[A-H]")
+                    || option.text() == null || option.text().isBlank() || option.text().length() > 2000
+                    || option.text().contains("\n") || option.text().contains("\r")
+                    || options.putIfAbsent(option.label(), compact(option.text())) != null) {
+                throw new BusinessException("千问返回的选项字母或内容无效");
+            }
+            content.append("\n【选项】").append(option.label()).append(". ").append(option.text().strip());
+        }
+        String standard = review.standardAnswer().strip();
+        if (type <= 2) {
+            if (options.size() < 2 || new HashSet<>(options.values()).size() != options.size()) {
+                throw new BusinessException("请选择内容完整且互不重复的选项");
+            }
+            Set<String> expected = standard.isBlank() ? Set.of() : selection(standard, options, type == 2);
+            if (!blank && !manualEdit) {
+                boolean matches = expected.equals(selection(student, options, type == 2));
+                if (score.compareTo(matches ? maximum : BigDecimal.ZERO) != 0) {
+                    throw new BusinessException("所填得分与学生选择及标准选项内容不一致");
+                }
+            }
+        } else if (!options.isEmpty()) {
+            throw new BusinessException("千问返回的题型与选项不一致");
+        }
+        try {
+            ObjectMapper json = new ObjectMapper();
+            String steps = json.writeValueAsString(review.solutionSteps());
+            String points = json.writeValueAsString(review.knowledgePoints().stream().map(name -> Map.of("name", name)).toList());
+            db.update("UPDATE t_question SET content=?, answer=?, solution_steps=?, score=?, type=?, update_time=NOW() WHERE id=? AND exam_activity_id=?",
+                    content.toString(), standard, steps, maximum, type, questionId, practiceId);
+            db.update("UPDATE t_student_answer SET solution_steps=?, knowledge_points=? WHERE id=?", steps, points, target.id());
+            // Replaced material must no longer be found by the old fingerprint.
+            db.update("DELETE FROM t_practice_reuse_index WHERE practice_id=? AND question_id=?", practiceId, questionId);
+            db.update("DELETE FROM t_practice_paper_ocr_cache WHERE practice_id=?", practiceId);
+            indexWebReview(json, practiceId, questionId, target, review.stem(), type, options);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("无法保存千问解析，请重新导入");
+        }
+    }
+
+    private int contentLength(WebReview review) {
+        return review.stem().length() + review.options().stream()
+                .filter(option -> option != null && option.text() != null).mapToInt(option -> option.text().length() + 16).sum();
+    }
+
+    private void indexWebReview(ObjectMapper json, long practiceId, long questionId, Pending target,
+                                String stem, int type, Map<String, String> options) throws JsonProcessingException {
+        String subject = target.subject() == null ? "JHighSchool_Math" : target.subject();
+        boolean hasFigures = target.figures() != null && !target.figures().isBlank()
+                && !"[]".equals(target.figures().strip());
+        if (SubjectRules.discipline(subject).isEmpty() || hasFigures
+                || stem.matches("(?s).*(如图|下图|上图|图中|附图|见图|如表|下表|上表|表中|阅读|材料|短文|上文|下文|根据.{0,6}图).*")) return;
+        String normalized = compact(stem);
+        if (type <= 2) normalized = normalized.replaceFirst("[（(][）)][。.]?$", "()");
+        String kind = switch (type) {
+            case 1 -> "选择题";
+            case 2 -> "多选题";
+            case 3 -> "判断题";
+            case 4 -> "填空题";
+            default -> "问答题";
+        };
+        var key = List.of("question-v2", SubjectRules.schoolSubject(subject), kind, normalized,
+                options.values().stream().sorted().toList());
+        try {
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(json.writeValueAsString(key).getBytes(StandardCharsets.UTF_8)));
+            db.update("""
+                    INSERT INTO t_practice_reuse_index
+                        (question_id,practice_id,scope_key,paper_hash,question_hash,question_position)
+                    SELECT ?, id, IF(COALESCE(tenant_id,0)=0,CONCAT('user:',user_id),CONCAT('tenant:',tenant_id)),
+                           NULL, ?, ?
+                    FROM t_practice WHERE id=? AND user_id IS NOT NULL AND user_id<>0
+                    """, questionId, hash, target.number() - 1, practiceId);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private boolean validLines(List<String> lines, int length) {
+        return lines != null && lines.size() <= 30 && lines.stream()
+                .allMatch(line -> line != null && !line.isBlank() && line.length() <= length);
+    }
+
+    private Set<String> selection(String value, Map<String, String> options, boolean multiple) {
+        String labels = Normalizer.normalize(value, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT)
+                .replaceAll("[\\s,、()]", "");
+        if (!labels.matches(multiple ? "[A-H]{1,8}" : "[A-H]")) {
+            throw new BusinessException("千问返回的选择题答案应为有效选项字母");
+        }
+        Set<String> selected = new HashSet<>();
+        for (char label : labels.toCharArray()) {
+            String text = options.get(String.valueOf(label));
+            if (text == null) throw new BusinessException("答案引用了不存在的选项");
+            selected.add(text);
+        }
+        return selected;
+    }
+
+    private String compact(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFC)
+                .replaceAll("\\\\(?:left|right)(?![A-Za-z])", "").replaceAll("(?U)\\s+", "");
+    }
+
+    private void requireGradingAccess(PracticeAccess.Account actor, long practiceId) {
+        if (!canGrade(actor, practices.getById(practiceId))) {
+            throw new BusinessException("无权人工判分，或练习尚未批改完成");
+        }
+    }
+}

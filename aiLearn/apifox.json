@@ -1,0 +1,103 @@
+{
+  "info": {
+    "name": "智能教务管理系统 - OCR识别接口",
+    "description": "试卷OCR识别与切题服务",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "OCR识别",
+      "item": [
+        {
+          "name": "试卷识别（无答题卡）",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "subject",
+                  "value": "JHighSchool_Math",
+                  "type": "text",
+                  "description": "学科编码"
+                },
+                {
+                  "key": "paper_files",
+                  "type": "file",
+                  "description": "试卷图片"
+                },
+                {
+                  "key": "engine",
+                  "value": "aliyun",
+                  "type": "text",
+                  "description": "OCR引擎"
+                }
+              ]
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/ocr/recognize",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "8000",
+              "path": ["api", "ocr", "recognize"]
+            },
+            "description": "上传试卷图片进行OCR识别"
+          }
+        },
+        {
+          "name": "试卷识别（有答题卡）",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "subject",
+                  "value": "JHighSchool_Math",
+                  "type": "text"
+                },
+                {
+                  "key": "paper_files",
+                  "type": "file",
+                  "description": "试卷图片"
+                },
+                {
+                  "key": "answer_files",
+                  "type": "file",
+                  "description": "答题卡图片"
+                },
+                {
+                  "key": "engine",
+                  "value": "aliyun",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/ocr/recognize",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "8000",
+              "path": ["api", "ocr", "recognize"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "健康检查",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "http://localhost:8000/api/ocr/health",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "8000",
+          "path": ["api", "ocr", "health"]
+        }
+      }
+    }
+  ]
+}

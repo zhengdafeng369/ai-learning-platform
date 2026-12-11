@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS t_practice_upload_origin (
+    practice_id BIGINT NOT NULL PRIMARY KEY,
+    source_ip VARCHAR(45) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

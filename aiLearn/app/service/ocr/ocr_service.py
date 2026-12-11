@@ -1,0 +1,1277 @@
+
+
+
+
+# pylint: skip-file
+# ↑ 本项目大量使用动态类型和第三方 SDK，静态检查噪音太大
+
+"""
+OCR识别服务模块（支持本地 + 阿里云双引擎）
+==========================================
+
+【双引擎说明】
+- 本地引擎：PaddleOCR-VL，免费、离线、速度快
+- 阿里云引擎：通义千问视觉模型 + 教育OCR，付费、精度高
+
+【切换方式】
+在 .env 文件中设置：
+  OCR_ENGINE=baidu    # 百度主线路（默认）
+  OCR_ENGINE=local    # 本地诊断
+
+【业务流程】
+1. 接收图片路径
+2. 图片预处理（降噪、锐化、光照调整、去阴影）
+3. 切题处理（基于 OCR 题号定位，精准切分每道小题）
+4. 逐题调用 OCR 引擎进行文字识别
+5. 合并结果并格式化返回
+
+【大图保护】
+所有读图入口统一走 _safe_imread：超过 2000 万像素时等比例缩小，
+避免 cv2.imread 一张 120MB 的图导致容器 OOM。
+
+【阿里云多页并发】
+多张试卷用 ThreadPoolExecutor(3) 并发处理，5 张图从 ~30s 降到 ~10s。
+并发数受 MAX_CONCURRENT_PAPERS 控制（阿里云 OCR QPS 通常 10+，3 并发安全）。
+
+【图形/学科检测】
+has_figure / detect_subject 已抽到 app.utils.text_analysis 公共模块，
+本文件用别名 text_has_figure / text_detect_subject 引用（避免与 has_figure 参数名冲突）。
+
+【夸克扫描适配（本版改动，输入图已是白底/摆正/无阴影/清晰的扫描件）】
+本版本只针对"裁剪环节本身的损失"做优化，刻意不再做夸克已经做过的事情：
+  P0-1 坐标/旋转一致性：送切题的 bytes 一律从内存里的 original 重新 encode，
+       不再 f.read(磁盘)。夸克导出的图常带 EXIF，cv2.imread 会按 EXIF 转正，
+       而磁盘字节未转正，两者坐标系差一次旋转会让裁剪整体错位。
+  P0-2 切片落盘改 PNG：原 .jpg 有损压缩会破坏小字/上下标/手写笔画，浪费夸克的高清输入。
+  P0-3 喂视觉模型（手写、图形描述）的 base64 改 PNG：手写对清晰度最敏感。
+  P1   裁剪外扩 padding：阿里云切题框紧贴文字，上标/左括号/选项首字常被削掉。
+  P1   小切片按需上采样：整页缩到 20MP 后小框切出来偏小，OCR/模型在小字上掉识别率。
+  P2   图形描述触发放宽：原逻辑只认 content 里的"如图/△"关键词，content 残缺时
+       该兜底的题反而漏调视觉模型；改为"命中关键词 或 content 偏短且裁剪图有墨迹"。
+  附带 裁剪文件名改用"页码_卷内序号"，不再用阿里云识别错的原始题号，排查时不会再对不上。
+  ⚠️ 刻意去掉：deskew 倾斜校正 / 去阴影 / CLAHE / 去噪 / 二值化——夸克已全部做完，
+     叠加只会过度处理、放大伪影，二值化还会丢手写与铅笔笔画。
+"""
+
+# ============================================================
+# 标准库导入
+# ============================================================
+import re                     # 正则表达式，用于识别题号模式
+import os                     # 文件/进程操作（子进程隔离用到）
+import sys                    # 解释器路径（子进程启动用当前虚拟环境）
+import time                   # 计时器，记录各阶段处理耗时
+import base64                 # 将二进制图片数据编码为 base64（阿里云接口要求）
+import uuid                   # 生成批次短 ID，保证切片目录不冲突
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime  # 批次目录名使用时间戳
+from pathlib import Path      # 面向对象的路径操作
+from typing import Optional, Dict, Any, List, Tuple  # 类型标注
+
+import cv2                    # OpenCV，负责图片读写、裁剪、编码
+import numpy as np            # OpenCV 图片在内存中就是 np.ndarray
+
+# ============================================================
+# 项目内部模块导入
+# ============================================================
+from app.core.config import config                              # 全局配置
+from app.service.ocr import image_crops, question_blocks
+from app.service.ocr.paddle_engine import process_paddle_ocr_with_confidence  # 本地 OCR 引擎
+from app.utils.image_preprocessor import ImagePreprocessor      # 图片保存工具
+from app.utils.paddle_text_formatter import format_ocr_text     # 文本排版整理
+from app.core.logger import get_trace_id, submit_with_trace
+from app.service.ocr.provider_diagnostics import safe_field
+from app.service.ocr.qwen_web import QwenWebUnavailable, enabled as web_recovery_enabled
+from app.core.logger import logger                              # 统一日志器
+from app.utils.paper_processor import preprocess_paper          # 试卷预处理
+# 图形/学科检测（抽到公共模块，用别名避开 has_figure 参数名冲突）
+from app.utils.text_analysis import (
+    has_figure as text_has_figure,
+    detect_subject as text_detect_subject,
+)
+
+# ============================================================
+# 配置常量（统一从 app.core.config.ocr 读取，值在 .env 中维护）
+# ============================================================
+# 阿里云多页并发数（阿里云 OCR QPS 通常 10+，3 并发安全）
+MAX_CONCURRENT_PAPERS = config.ocr.MAX_CONCURRENT_PAPERS
+
+# 本地引擎处理时存放预处理图片和裁剪子图的临时目录
+TEMP_DIR = Path(config.ocr.TEMP_DIR)
+
+# 切题时一道题的最小高度（像素），低于此值认为不是独立题目
+MIN_QUESTION_HEIGHT = config.ocr.MIN_QUESTION_HEIGHT
+
+# 单张图片最多切分的题目数量，防止异常情况下无限切分
+MAX_QUESTIONS = config.ocr.MAX_QUESTIONS
+
+# 当前使用的引擎，从配置中读取
+OCR_ENGINE = config.OCR_ENGINE
+
+SHORT_CONTENT_LEN = config.ocr.SHORT_CONTENT_LEN
+
+
+class OCRService:
+    @staticmethod
+    def recognize_with_seed_pipeline(image, semantic_cutter, recognizers):
+        """运行 V2.0 独立链路并返回兼容旧流程的逐题结果。
+
+        该入口供灰度发布和后台重跑使用，调用方负责提供本地候选切题器及
+        local/lightweight/vision 识别器。业务层仍可复用原有批改、答题卡和事务逻辑。
+        """
+        from app.service.ocr.intelligent_pipeline import run_page
+        results = run_page(image, semantic_cutter, recognizers)
+        for question in results:
+            question.setdefault("student_answer", question.get("handwriting_text", ""))
+            question.setdefault("options", [])
+            question.setdefault("review_reason", "")
+        return results
+
+    @staticmethod
+    def recognize_seed_page(image):
+        """运行单页 Seed V2.0 默认链路，供灰度发布入口调用。"""
+        from app.service.ocr.intelligent_pipeline import run_seed_pipeline_page
+        return run_seed_pipeline_page(image)
+
+    @staticmethod
+    def _recognize_with_seed(image_paths, *, split_questions=True):
+        """按现有批改结果结构汇总火山引擎 Seed 页面结果。"""
+        if not split_questions:
+            raise ValueError("火山引擎 Seed 链路当前只支持试卷切题模式")
+        questions = []
+        page_diagnostics = []
+        for page_index, path in enumerate(image_paths):
+            image, _ = OCRService._safe_imread(path)
+            if image is None:
+                page_diagnostics.append({"page": page_index + 1, "reason": "image_read_failed"})
+                continue
+            result = OCRService.recognize_seed_page(image)
+            for question in result.get("questions", []):
+                question.setdefault("page_index", page_index)
+                question.setdefault("global_id", f"volcengine_p{page_index}_q{question.get('number', '')}")
+                questions.append(question)
+            if result.get("page_diagnostics"):
+                page_diagnostics.append({"page": page_index + 1,
+                                         "reason": result["page_diagnostics"]})
+        return {"success": bool(questions), "engine": "volcengine",
+                "questions": questions, "page_diagnostics": page_diagnostics,
+                "total_questions": len(questions)}
+    """
+    OCR服务类，支持本地 + 阿里云双引擎
+
+    本类不实例化，所有方法都是 staticmethod 或 classmethod。
+    """
+
+    # ================================================================
+    # 类常量
+    # ================================================================
+    # 题号正则：行首可选空格 + 数字 + 分隔符（. 、 ) ））
+    # 提升为类常量，避免每次调用重新编译
+    QUESTION_PATTERN = question_blocks.QUESTION_PATTERN
+
+    # 置信度阈值（用于质量评估）
+    CONFIDENCE_THRESHOLDS = {
+        "excellent": 0.95,    # ≥95%，可直接使用
+        "good": 0.85,         # ≥85%，建议快速浏览
+        "acceptable": 0.70,   # ≥70%，建议仔细校对
+        "poor": 0.50          # ≥50%，需要人工校对；<50% 为 unreliable
+    }
+
+    # 阿里云客户端懒加载单例（整个应用生命周期只创建一次）
+    _aliyun_vision_client = None
+
+    # ================================================================
+    # 阿里云客户端管理
+    # ================================================================
+    @classmethod
+    def _get_aliyun_client(cls):
+        """
+        获取阿里云视觉客户端单例（懒加载）
+
+        Returns:
+            AliyunVisionClient 实例
+        """
+        if cls._aliyun_vision_client is None:
+            # 延迟导入：避免本地模式加载阿里云 SDK 造成的启动延迟
+            from app.service.ocr.aliyun_vision import AliyunVisionClient
+            cls._aliyun_vision_client = AliyunVisionClient(
+                api_key=config.alibaba_cloud.DASHSCOPE_API_KEY,
+                access_key_id=config.alibaba_cloud.ACCESS_KEY_ID,
+                access_key_secret=config.alibaba_cloud.ACCESS_KEY_SECRET
+            )
+        return cls._aliyun_vision_client
+
+    # ============================================================
+    # 主入口方法
+    # ============================================================
+    @staticmethod
+    def recognize(
+            image_paths: List[str] = None,     # 新版：支持多张图片
+            image_path: str = None,            # 旧版兼容：单张图片
+            subject: str = "JHighSchool_Math", # 阿里云学科编码
+            has_figure: bool = False,          # 是否检测图形并描述
+            engine: str = None,                # 引擎选择，None 时使用配置值
+            split_questions: bool = True,      # True=试卷切题模式；False=答题卡整图模式
+            original_filename: Optional[str] = None,  # 原始文件名，用于返回结果
+            enable_handwriting: bool = True,
+            token_collector=None,               # Token 用量收集器（可选，用于落库 t_token_usage）
+            runtime_settings=None,
+            native_grading=False,
+            defer_crop_recovery=False,
+            **kwargs                           # 其余参数透传给本地流程
+    ) -> Dict[str, Any]:
+        """OCR识别主函数（支持试卷和答题卡双模式）"""
+        # 兼容旧版：如果只传了 image_path，就转成列表形式
+        if image_path and not image_paths:
+            image_paths = [image_path]
+        if not image_paths:
+            raise ValueError("必须提供 image_paths 或 image_path")
+
+        if engine is None:
+            engine = OCR_ENGINE
+
+        logger.info("🔧 OCR引擎选择: %s", engine)
+
+        if engine == "volcengine":
+            return OCRService._recognize_with_seed(image_paths, split_questions=split_questions)
+
+        # 走阿里云分支：可以处理多图、切题、手写、图形描述
+        if engine in ("baidu", "aliyun", "dashscope", "qwen_web"):
+            from app.service.ocr.runtime_settings import load_runtime_settings
+            if runtime_settings is None:
+                from dataclasses import replace
+                runtime_settings = load_runtime_settings()
+                if engine != runtime_settings.ocr_route:
+                    runtime_settings = replace(runtime_settings, paper_provider=engine, handwriting_provider=engine)
+            return OCRService._recognize_with_aliyun(
+                runtime_settings=runtime_settings,
+                recovery_only=engine == "qwen_web",
+                image_paths=image_paths,
+                subject=subject,
+                has_figure=has_figure,
+                split_questions=split_questions,
+                enable_handwriting=enable_handwriting,
+                token_collector=token_collector,
+                native_grading=native_grading,
+                defer_crop_recovery=defer_crop_recovery,
+            )
+
+        # 走本地分支：本地引擎按单图处理，这里按页循环后合并（支持多页试卷）
+        # 每页放到独立子进程执行：PaddleOCR 原生崩溃只会丢掉当前页，不会拖垮整个服务
+        page_results = []
+        for idx, path in enumerate(image_paths):
+            logger.info("📄 本地引擎处理第 %d/%d 页: %s", idx + 1, len(image_paths), path)
+            result = OCRService._recognize_local_page_isolated(
+                image_path=path,
+                split_questions=split_questions,
+            )
+            empty_card = not split_questions and not (result.get("answer_text") or result.get("text") or "").strip()
+            empty_paper = split_questions and not any(
+                (question.get("content") or "").strip() for question in result.get("questions") or [])
+            if (not result.get("success") or empty_card or empty_paper) and web_recovery_enabled():
+                logger.info("启动千问原页兜底 route=%s page=%d", engine, idx + 1)
+                try:
+                    recovered = OCRService.recognize(
+                        image_paths=[path], subject=subject, engine="qwen_web", split_questions=split_questions,
+                        enable_handwriting=enable_handwriting, token_collector=token_collector)
+                    if recovered.get("success") and (split_questions or (recovered.get("answer_text") or "").strip()):
+                        result = recovered
+                        for question in result.get("questions", []):
+                            question["page_index"] = idx
+                except Exception as error:
+                    logger.warning("本地 OCR 转千问失败 page=%d error=%s", idx + 1, type(error).__name__)
+            page_results.append(result)
+        result = page_results[0] if len(page_results) == 1 else OCRService._merge_local_results(page_results)
+        if not split_questions:
+            result["answer_pages"] = [
+                (page.get("answer_text") or page.get("text") or "") if page.get("success") else ""
+                for page in page_results
+            ]
+            result["answer_page_failures"] = [
+                {"page": number, "reason": "empty_text" if page.get("success") else "local_ocr_failed"}
+                for number, (page, answer) in enumerate(zip(page_results, result["answer_pages"]), 1)
+                if not answer.strip()
+            ]
+        return result
+
+    @staticmethod
+    def _merge_cross_page_continuations(
+        questions: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """
+        合并跨页续题的孤立块
+
+        【背景】
+        题目横跨两页时，阿里云在第二页往往只切到后半段（内容以"②"/"(2)"开头），
+        且题号缺失被回退成"6-1"这种编号，结果同一道题被算成两题。
+
+        【判定条件（保守）】
+        1. 该块是"题号回退"产生的编号（number_adjusted=True 且形如"页-序号"）
+        2. 内容以 ②③…（或 (2)(3)…）开头，说明是续写的小问
+        3. 紧邻的上一题是正常数字题号，且其题干里已经出现 ① 或 (1)
+
+        满足三条才合并，避免把独立的题误并。
+        """
+        if not questions:
+            return questions
+
+        continuation = re.compile(r"^\s*(?:[②③④⑤⑥⑦⑧⑨]|[（(][2-9][)）])")
+        plain_number = re.compile(r"^\d+$")
+        fallback_number = re.compile(r"^\d+-\d+$")
+
+        merged: List[Dict[str, Any]] = []
+        for index, q in enumerate(questions):
+            num = str(q.get("number") or "").strip()
+            text = (q.get("content") or "").strip()
+            prev = merged[-1] if merged else None
+
+            is_continuation = (
+                bool(q.get("number_adjusted"))
+                and bool(fallback_number.match(num))
+                and bool(continuation.match(text))
+            )
+            prev_is_main = (
+                prev is not None
+                and bool(plain_number.match(str(prev.get("number") or "").strip()))
+                and bool(re.search(r"[①②]|[（(]1[)）]", prev.get("content") or ""))
+            )
+
+            if is_continuation and prev_is_main and index + 1 < len(questions):
+                following = questions[index + 1]
+                next_number = str(following.get("number") or "").strip()
+                if (following.get("page_index") == q.get("page_index") and next_number.isdecimal()
+                        and int(next_number) > int(str(prev["number"])) + 1):
+                    logger.warning("跨页续题前存在题号缺口，保留为未关联块: %s", num)
+                    q["unlinked_continuation"] = True
+                    merged.append(q)
+                    continue
+
+            if is_continuation and prev_is_main:
+                # 题干续接
+                prev["content"] = ((prev.get("content") or "").rstrip()
+                                   + "\n" + text)
+                # 手写答案续接
+                handwriting = (q.get("handwriting_text") or "").strip()
+                if handwriting:
+                    prev["handwriting_text"] = (
+                        (prev.get("handwriting_text") or "").strip()
+                        + "\n" + handwriting
+                    ).strip()
+                    prev["handwriting_status"] = "ok"
+                prev.setdefault("figure_paths", []).extend(q.get("figure_paths") or [])
+                # 记录被并入的块，便于追溯切片
+                prev.setdefault("merged_blocks", []).append({
+                    "number": num,
+                    "crop_path": q.get("crop_path"),
+                })
+                logger.info("   🔗 跨页续题并入第%s题: %s（%d 字）",
+                            prev.get("number"), num, len(text))
+                continue
+
+            merged.append(q)
+        return merged
+
+    @staticmethod
+    def _recognize_local_page_isolated(
+        image_path: str,
+        split_questions: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        在独立子进程中识别单页（进程级隔离）
+
+        【为什么要隔离】
+        PaddleOCR 底层是原生代码，遇到大图偶发 APPCRASH（Windows 事件日志可查），
+        这种崩溃无法被 try/except 捕获，会直接杀掉整个服务进程。
+        放到子进程后，崩溃只表现为"本页识别失败"，其余页面和接口仍然正常。
+
+        Returns:
+            与 _recognize_with_local 相同结构；失败时返回 success=False 的空结果
+        """
+        # 延迟导入：只有走本地引擎时才需要
+        import json
+        import subprocess
+        import tempfile
+
+        project_root = Path(__file__).resolve().parents[3]
+        timeout = int(getattr(config.ocr, "LOCAL_PAGE_TIMEOUT", 300))
+        fd, out_path = tempfile.mkstemp(prefix="local_ocr_", suffix=".json")
+        os.close(fd)
+
+        cmd = [
+            sys.executable, "-m", "app.service.ocr.local_worker",
+            str(image_path), out_path, "1" if split_questions else "0",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(project_root),
+                env={**os.environ, "OCR_PARENT_TRACE_ID": get_trace_id()},
+                capture_output=True,
+                timeout=timeout,
+            )
+            if proc.returncode != 0:
+                tail = (proc.stderr or b"").decode("utf-8", "replace")[-400:]
+                raise RuntimeError("子进程退出码 %s: %s" % (proc.returncode, tail))
+
+            with open(out_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except subprocess.TimeoutExpired:
+            logger.error("❌ 本地引擎单页识别超时（%ss），跳过该页: %s", timeout, image_path)
+            reason = "单页识别超时"
+        except Exception as e:
+            logger.error("❌ 本地引擎单页识别失败（子进程崩溃或异常），跳过该页: %s | %s", image_path, e)
+            reason = "单页识别失败: %s" % e
+        finally:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+
+        return {
+            "success": False,
+            "message": reason,
+            "text": "",
+            "formatted_text": "",
+            "questions": [],
+            "total_questions": 0,
+            "processing_time": 0.0,
+            "engine": "PaddleOCR-VL",
+        }
+
+    @staticmethod
+    def _merge_local_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        合并多页本地识别结果
+
+        本地引擎按单图设计，多页上传时需要逐页处理再合并：
+        - 题目按页顺序拼接，global_id 加页前缀
+        - 跨页重复题号追加 "#序号"（与阿里云分支同一套规则）
+        """
+        merged_questions: List[Dict[str, Any]] = []
+        texts: List[str] = []
+        total_time = 0.0
+        success_any = False
+
+        for idx, r in enumerate(results):
+            success_any = success_any or bool(r.get("success"))
+            total_time += float(r.get("processing_time") or 0)
+            if r.get("text"):
+                texts.append(r["text"])
+            for q in r.get("questions") or []:
+                q["global_id"] = "p%d_%s" % (idx, q.get("global_id") or q.get("number"))
+                merged_questions.append(q)
+
+        # 跨页重号处理：只加后缀保证唯一，不改真实题号
+        seen: Dict[str, int] = {}
+        for q in merged_questions:
+            num = str(q.get("number") or "").strip() or "?"
+            if num in seen:
+                seen[num] += 1
+                q["number"] = "%s#%d" % (num, seen[num])
+                q["number_adjusted"] = True
+            else:
+                seen[num] = 1
+
+        base = dict(results[0]) if results else {}
+        base.update({
+            "success": success_any,
+            "text": "\n\n".join(texts),
+            "formatted_text": "\n\n".join(texts),
+            "questions": merged_questions,
+            "total_questions": len(merged_questions),
+            "processing_time": round(total_time, 2),
+            "page_count": len(results),
+            "failed_pages": [index for index, result in enumerate(results, 1) if not result.get("success")],
+        })
+        base.pop("question_summary", None)
+        logger.info("🔗 本地引擎多页合并: %d 页 → %d 题，耗时 %.1fs",
+                    len(results), len(merged_questions), total_time)
+        return base
+
+    # ================================================================
+    # 工具方法：安全读图（超大图自动缩小，防 OOM）
+    # ================================================================
+
+    # ================================================================
+    # 裁剪 / 增强 / 编码 工具方法
+    # ================================================================
+
+
+    # 保留服务的裁剪入口，实际像素处理统一由 image_crops 实现。
+    _crop_by_position = staticmethod(image_crops._crop_by_position)
+    _crop_has_ink = staticmethod(image_crops._crop_has_ink)
+    _encode_crop_to_base64 = staticmethod(image_crops._encode_crop_to_base64)
+    _encode_crop_to_png_bytes = staticmethod(image_crops._encode_crop_to_png_bytes)
+    _safe_imread = staticmethod(image_crops._safe_imread)
+    _upscale_if_small = staticmethod(image_crops._upscale_if_small)
+
+
+
+
+
+
+    # ================================================================
+    # 串题块二次拆分(修复'一个切片里出现两道题')
+    # ================================================================
+    # 选项行正则: 行首可选空格 + 单个字母 A-H + 分隔符, 用于识别'上一题残留的选项行'
+    OPTION_LINE_PATTERN = question_blocks.OPTION_LINE_PATTERN
+    _find_question_line_starts = staticmethod(question_blocks._find_question_line_starts)
+    _looks_like_option_line = staticmethod(question_blocks._looks_like_option_line)
+    _split_box_vertically = staticmethod(question_blocks._split_box_vertically)
+    _split_cross_question_blocks = staticmethod(question_blocks._split_cross_question_blocks)
+    _split_single_block = staticmethod(question_blocks._split_single_block)
+
+
+
+
+
+
+
+    # ================================================================
+    # 阿里云：单张试卷处理（供并发调用）
+    # ================================================================
+    @staticmethod
+    def _make_crop_batch_dir(subject: str) -> Path:
+        """
+        创建本次识别的切片归档目录
+
+        命名：outputs/crops/<日期_时间>_<学科>_<批次短ID>
+        例如：outputs/crops/20261126_005447_JHighSchool_Math_ab12cd
+
+        这样一次上传的所有页都落在同一个目录，便于按批次查看/清理，
+        不会再出现一次请求散落在多个 UUID 文件夹里的情况。
+        """
+        safe_subject = re.sub(r"[^0-9A-Za-z_-]", "", str(subject)) or "unknown"
+        batch_name = "%s_%s_%s" % (
+            datetime.now().strftime("%Y%m%d_%H%M%S"),
+            safe_subject,
+            uuid.uuid4().hex[:6],
+        )
+        batch_dir = Path(config.alibaba_cloud.OCR_CROP_DIR) / batch_name
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("📁 切片归档目录: %s", batch_dir)
+        return batch_dir
+
+    # 手写识别把"空白作答"识别成这些占位词时，按未作答处理
+    _BLANK_ANSWER_TEXTS = {
+        "", "空", "无", "略", "无作答", "未作答", "没有", "无答案", "空题",
+        "-", "—", "——", "（空）", "(空)", "（无）", "(无)",
+        "n/a", "na", "none", "null",
+    }
+
+    @staticmethod
+    def _normalize_handwriting(text: str) -> str:
+        """
+        规范化手写识别结果
+
+        qwen 视觉模型对"没写答案"的题，常返回"空""无""略"等占位词，
+        若直接当作学生答案送去批改，会被判成"错误"。
+        这里统一清洗成空字符串，由调用方按"未作答"统计。
+
+        Args:
+            text: 视觉模型返回的手写识别文本
+
+        Returns:
+            清洗后的文本；占位词返回空字符串
+        """
+        if not text:
+            return ""
+        raw = str(text).strip()
+        # 用于比较的形态：去掉空白/标点/LaTeX 符号后转小写
+        compact = re.sub(r"[\s\.,，。;；:：、!！?？()（）\[\]【】$\\]", "", raw).lower()
+        if compact in OCRService._BLANK_ANSWER_TEXTS:
+            return ""
+        return raw
+
+    # 主观题题型关键词：需要完整提取推导过程，而不是只取最终答案
+    _SUBJECTIVE_TYPE_KEYWORDS = ("解答", "计算", "证明", "综合", "应用", "阅读", "材料", "作文", "写作", "实验", "论述", "简答", "翻译")
+    _SUBJECTIVE_CONTENT_KEYWORDS = ("证明", "（1）", "(1)", "续上页", "续见下页")
+
+    @staticmethod
+    def _is_subjective_question(q: Dict[str, Any]) -> bool:
+        """
+        判断是否为主观题（解答/计算/证明/综合/应用题）
+
+        主观题必须完整提取作答过程，否则 批改服务 会因"过程不完整"判错。
+        """
+        qtype = str(q.get("type") or "")
+        if any(k in qtype for k in OCRService._SUBJECTIVE_TYPE_KEYWORDS):
+            return True
+        content = str(q.get("content") or "")
+        return any(k in content for k in OCRService._SUBJECTIVE_CONTENT_KEYWORDS)
+
+    @staticmethod
+    def _imwrite_safe(path, image) -> bool:
+        """
+        保存图片（支持中文/任意 Unicode 路径）
+
+        【为什么不用 cv2.imwrite】
+        Windows 下 cv2.imwrite 走的是 ANSI 路径，遇到
+        "outputs/crops/xxx/第1题_数学.png" 这类中文路径会：
+            1. 直接返回 False（切片静默丢失）
+            2. 或写出乱码文件名（如 "绗琠棰榑鏁板.png"）
+        改为"内存编码 + 二进制写入"即可完全规避。
+
+        Args:
+            path: 目标路径（可含中文）
+            image: numpy 图像数组
+
+        Returns:
+            是否写入成功
+        """
+        try:
+            target = Path(path)
+            ext = target.suffix or ".png"
+            ok, buf = cv2.imencode(ext, image)
+            if not ok:
+                return False
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(buf.tobytes())
+            return True
+        except Exception as e:
+            logger.warning("图片写入失败 %s: %s", path, e)
+            return False
+
+    # ================================================================
+    # 阿里云识别流程
+    # ================================================================
+    @staticmethod
+    def _recognize_with_aliyun(
+            image_paths: List[str],
+            subject: str,
+            has_figure: bool = False,
+            split_questions: bool = True,
+            enable_handwriting: bool = True,
+            token_collector=None,
+        runtime_settings=None,
+        native_grading=False,
+        recovery_only=False,
+        defer_crop_recovery=False,
+    ) -> Dict[str, Any]:
+        """Capture one route for the whole task, including independent answer sheets."""
+        from app.service.ocr.independent_routes import recognize_page
+        from app.service.ocr.recognition_fallback import (
+            merge_vision_question, question_needs_vision, qwen_crop_batches, qwen_regions, read_card_with_fallback,
+        )
+        from app.service.ocr.runtime_settings import RuntimeSettings
+
+        settings = runtime_settings or RuntimeSettings()
+        route = "qwen_web" if recovery_only else settings.ocr_route
+        if not split_questions:
+            answers = []
+            failures = []
+            for page, path in enumerate(image_paths, 1):
+                try:
+                    image, _ = OCRService._safe_imread(path)
+                    if image is None:
+                        raise ValueError("无法读取答题卡原图")
+                    answer = read_card_with_fallback(route, image, OCRService, token_collector)
+                    if not answer.strip():
+                        failures.append({"page": page, "reason": "empty_text"})
+                except Exception as error:
+                    answer = ""
+                    failures.append({"page": page, "reason": str(error) if isinstance(error, QwenWebUnavailable) else type(error).__name__})
+                    logger.warning("答题卡第%d页识别失败：%s", page, type(error).__name__)
+                answers.append(answer)
+            answer_text = "\n".join(answers)
+            return {"success": True, "engine": route, "method": "handwriting",
+                    "answer_text": answer_text, "answer_pages": answers, "answer_page_failures": failures,
+                    "total_lines": len(answer_text.splitlines())}
+
+        crop_dir = OCRService._make_crop_batch_dir(f"{subject}_{route}")
+
+        def process(index):
+            image, _ = OCRService._safe_imread(image_paths[index])
+            if image is None:
+                raise ValueError("无法读取试卷原图")
+
+            def save(number, pixels):
+                name = f"p{index}_i{number}_第{number}题.png"
+                path = crop_dir / name
+                if not OCRService._imwrite_safe(path, pixels):
+                    raise ValueError("切片保存失败")
+                return str(path)
+
+            def save_vision(number, pixels):
+                return save(f"qwen_{number}", pixels)
+
+            has_vision = web_recovery_enabled() and route != "qwen_web"
+            page_questions, page_rules = [], []
+            initial_error = None
+            try:
+                if route == "baidu":
+                    from app.service.ocr.baidu_grading import recognize_baidu_page
+                    page_questions, page_rules = recognize_baidu_page(
+                        image, enable_handwriting, token_collector, OCRService, save, index, grade=native_grading)
+                else:
+                    page_questions, page_rules = recognize_page(
+                        route, image, subject, enable_handwriting, token_collector, OCRService, save, index,
+                        vision_fallback=route == "qwen_web")
+                logger.info("主 OCR 页级输出 route=%s page=%d questions=%d stems=%d crops=%d answers=%d",
+                            route, index + 1, len(page_questions),
+                            sum(bool((q.get("content") or "").strip()) for q in page_questions),
+                            sum(bool(q.get("crop_path")) for q in page_questions),
+                            sum(bool(q.get("student_answer") or q.get("handwriting_text")) for q in page_questions))
+                if page_questions and not any((q.get("content") or "").strip() for q in page_questions):
+                    raise ValueError("主 OCR 整页未返回有效题干")
+            except Exception as error:
+                if not has_vision:
+                    if route != "dashscope":
+                        logger.warning("千问页面兜底未配置 route=%s page=%d", route, index + 1)
+                    raise
+                initial_error = error
+                logger.warning("主 OCR 页面失败 route=%s page=%d error=%s reason=%s",
+                               route, index + 1, type(error).__name__, safe_field(str(error)))
+
+            if not has_vision:
+                return page_questions, page_rules
+
+            def needs_web(question):
+                return question_needs_vision(question, enable_handwriting) or (
+                    ("chem" in subject.lower() or "化学" in subject) and re.search(
+                        r"(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）]", question.get("content") or ""))
+            pending = [q for q in page_questions if needs_web(q)]
+            if initial_error or not page_questions or any(not q.get("crop_path") for q in pending):
+                logger.info("启动千问原页兜底 route=%s page=%d", route, index + 1)
+                try:
+                    recovered, vision_rules = recognize_page(
+                        "qwen_web", image, subject, enable_handwriting, token_collector, OCRService, save_vision, index,
+                        vision_fallback=True)
+                    verified = {str(q["number"]): q for q in recovered if q.get("content") and not q.get("review_reason")}
+                    if not page_questions and not verified:
+                        raise ValueError("千问网页版整页未返回通过核验的题干") from initial_error
+                    if initial_error or (not page_questions and verified):
+                        logger.info("千问原页兜底完成 route=%s page=%d verified=%d", route, index + 1, len(verified))
+                        return recovered, vision_rules
+                    for q in pending:
+                        replacement = verified.get(str(q["number"]))
+                        if not q.get("crop_path") and replacement:
+                            merge_vision_question(q, replacement, enable_handwriting)
+                except Exception as error:
+                    logger.warning("千问原页兜底失败 route=%s page=%d error=%s reason=%s",
+                                   route, index + 1, type(error).__name__, safe_field(str(error)))
+                    if initial_error or not page_questions:
+                        raise
+
+            if defer_crop_recovery:
+                return page_questions, page_rules
+
+            targets = {}
+            crops = []
+            for q in pending:
+                if not q.get("crop_path") or not needs_web(q):
+                    continue
+                pixels, _ = OCRService._safe_imread(q["crop_path"])
+                if pixels is None:
+                    logger.warning("千问批量兜底无法读取切片 page=%d question=%s", index + 1, q["number"])
+                    continue
+                number = str(q["number"])
+                targets[number] = q
+                crops.append((number, pixels))
+            for batch in qwen_crop_batches(crops):
+                try:
+                    recovered = qwen_regions(
+                        batch, enable_handwriting, token_collector, OCRService,
+                        save_structure=(lambda number, tile, crop: save(f"{number}_structure_{tile}", crop))
+                        if "chem" in subject.lower() or "化学" in subject else None,
+                    )
+                    for number, material in recovered.items():
+                        merge_vision_question(targets[number], material, enable_handwriting)
+                    logger.info("千问批量切片兜底 page=%d requested=%d verified=%d",
+                                index + 1, len(batch), len(recovered))
+                except Exception as error:
+                    logger.warning("千问批量切片兜底失败 route=%s page=%d questions=%s reason=%s",
+                                   route, index + 1, [number for number, _ in batch], safe_field(str(error)))
+                    if isinstance(error, QwenWebUnavailable) and error.blocking:
+                        break
+            return page_questions, page_rules
+
+        questions, rules, failed_pages = [], [], []
+        web_error = None
+        page_error = None
+        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_PAPERS, len(image_paths))) as pool:
+            futures = [submit_with_trace(pool, process, index) for index in range(len(image_paths))]
+            for index, future in enumerate(futures, 1):
+                try:
+                    page_questions, page_rules = future.result()
+                    questions.extend(page_questions)
+                    rules.extend(page_rules)
+                except Exception as error:
+                    logger.warning("OCR 链路 %s 定位失败，page=%d，error=%s", route, index, type(error).__name__)
+                    failed_pages.append(index)
+                    if isinstance(error, QwenWebUnavailable):
+                        web_error = str(error)
+                    elif "上游拒绝访问" in str(error) and page_error is None:
+                        page_error = f"第{index}页识别失败。{safe_field(str(error))}"
+        if not questions:
+            web_error = getattr(token_collector, "qwen_web_error", None) or web_error
+            return {"success": False, "engine": route, "questions": [], "failed_pages": failed_pages,
+                    "failure_hint": web_error or page_error or "所选 OCR 链路未能定位试卷，请检查服务或切换链路后重跑整卷"}
+
+        from app.service.ocr.page_question_merge import merge_page_questions
+        by_number = merge_page_questions(questions)
+        qualified = any(q.get("page_qualified_number") for q in by_number.values())
+        if route == "baidu" and not qualified:
+            from app.service.ocr.local_grading import missing_printed_questions
+            for missed in missing_printed_questions(by_number, rules):
+                by_number[missed["number"]] = missed
+        if qualified:
+            logger.info("检测到不同原卷页的同号题，已使用页码区分，题数=%d",
+                        sum(bool(q.get("page_qualified_number")) for q in by_number.values()))
+            rules = []
+        questions = sorted(by_number.values(), key=lambda item: int(item["number"]))
+        return {"success": True, "engine": route, "method": "ocr+handwriting",
+                "total_questions": len(questions), "questions": questions, "failed_pages": failed_pages,
+                "scoring_rules": [(start, size, kind, str(points) if points is not None else None)
+                                  for start, size, kind, points in rules],
+                "question_summary": [{
+                    "number": q["number"], "original_number": q["original_number"],
+                    "type": q.get("type", "未知"), "has_figure": bool(q.get("figure_paths")),
+                    "has_handwriting": bool(q.get("handwriting_text")),
+                    "handwriting_status": q.get("handwriting_status"),
+                    "has_answer": bool(q.get("handwriting_text")),
+                } for q in questions]}
+
+    # ================================================================
+    # 本地识别流程
+    # ================================================================
+    @staticmethod
+    def _recognize_with_local(
+        image_path: str,
+        original_filename: Optional[str],
+        min_confidence: float,
+        preprocess: bool,
+        split_questions: bool
+    ) -> Dict[str, Any]:
+        """使用本地 PaddleOCR-VL 识别试卷"""
+        start_time = time.time()
+
+        logger.info("=" * 60)
+        logger.info("🔧 使用本地 PaddleOCR-VL 引擎")
+        logger.info("   图片路径: %s", image_path)
+        logger.info("   文件名: %s", original_filename or Path(image_path).name)
+        logger.info("   预处理: %s", "开启" if preprocess else "关闭")
+        logger.info("   切题模式: %s", "开启" if split_questions else "关闭")
+        logger.info("=" * 60)
+
+        TEMP_DIR.mkdir(parents=True, exist_ok=True)
+
+        try:
+            # ---------- 步骤 1：读图（超大图自动缩小） ----------
+            logger.info("📖 步骤1/4: 读取图片...")
+            image, was_resized = OCRService._safe_imread(image_path)
+            if image is None:
+                raise ValueError("无法读取图片: %s" % image_path)
+            logger.info("   图片尺寸: %dx%d 像素", image.shape[1], image.shape[0])
+
+            processor = ImagePreprocessor()
+
+            # ---------- 步骤 2：预处理 ----------
+            if preprocess:
+                logger.info("🎨 步骤2/4: 专业试卷预处理...")
+                # 如果入口已缩小，先落盘成临时文件，让 preprocess_paper 读小图
+                # （否则 preprocess_paper 内部 cv2.imread 原图会二次 OOM）
+                if was_resized:
+                    shrunk_path = TEMP_DIR / "shrunk_{}".format(Path(image_path).name)
+                    OCRService._imwrite_safe(shrunk_path, image)
+                    input_for_preprocess = str(shrunk_path)
+                    logger.info("   缩略图已落盘: %s", shrunk_path)
+                else:
+                    input_for_preprocess = image_path
+
+                paper_info = preprocess_paper(input_for_preprocess)
+                source_path = paper_info['processed_path']
+                quality = paper_info['quality']
+
+                if quality['processing_level'] == 'none':
+                    logger.info("✅ 图片质量优秀，无需降噪")
+                else:
+                    logger.info("✅ 降噪完成，处理等级: %s", quality['processing_level'])
+
+                processed_image = cv2.imread(source_path)
+            else:
+                logger.info("⏭️ 步骤2/4: 跳过预处理，直接使用原图")
+                processed_image = image
+
+            # 把预处理后的图另存到临时目录（便于调试时查看效果）
+            processed_path = TEMP_DIR / "processed_{}".format(Path(image_path).name)
+            processor.save_image(processed_image, str(processed_path))
+            logger.info("💾 预处理图片已保存: %s", processed_path)
+
+            # ---------- 步骤 3/4：切题 或 整图 ----------
+            if split_questions:
+                logger.info("✂️ 步骤3/4: 切题模式，基于OCR题号定位...")
+                result = OCRService._process_with_split(
+                    processor, processed_image, processed_path, original_filename
+                )
+            else:
+                logger.info("📄 步骤3/4: 整图识别模式")
+                result = OCRService._process_single_image(
+                    processor, processed_path, original_filename, min_confidence, preprocess
+                )
+
+            elapsed = time.time() - start_time
+            result["processing_time"] = round(elapsed, 2)
+            logger.info("⏱️ 总处理耗时: %.2f 秒", elapsed)
+
+            return result
+
+        except Exception as e:
+            elapsed = time.time() - start_time
+            logger.error("❌ 本地OCR失败 (耗时 %.2f 秒): %s", elapsed, str(e), exc_info=True)
+            return OCRService._error_response(original_filename or "", str(e))
+
+        finally:
+            if config.CLEANUP_TEMP_FILES:
+                OCRService._cleanup_temp_dir()
+            else:
+                logger.info("📁 临时文件保留在: %s", TEMP_DIR)
+
+    # ============================================================
+    # 单张图片处理（不切题）
+    # ============================================================
+    @staticmethod
+    def _process_single_image(
+        processor: ImagePreprocessor,
+        processed_path: Path,
+        original_filename: Optional[str],
+        min_confidence: float,
+        preprocess: bool
+    ) -> Dict[str, Any]:
+        """处理单张图片（整图 OCR，不切题）"""
+        logger.info("🔍 调用 PaddleOCR 进行整图识别...")
+
+        result = process_paddle_ocr_with_confidence(str(processed_path))
+        formatted_text = format_ocr_text(result["text"])
+        file_name = original_filename or Path(processed_path).name
+        quality_assessment = OCRService._assess_quality(result["avg_confidence"])
+
+        logger.info("✅ 整图识别完成")
+        logger.info("   识别行数: %d", result["total_lines"])
+        logger.info("   平均置信度: %.4f", result["avg_confidence"])
+        logger.info("   质量等级: %s", quality_assessment["level"])
+
+        return {
+            "success": True,
+            "text": result["text"],
+            "formatted_text": formatted_text,
+            "file_name": file_name,
+            "engine": "PaddleOCR-VL",
+            "message": "文字识别成功",
+            "confidence": {
+                "avg": round(result["avg_confidence"], 4),
+                "min": round(result["min_confidence"], 4),
+                "threshold_used": min_confidence if min_confidence > 0 else None
+            },
+            "total_lines": result["total_lines"],
+            "quality": quality_assessment,
+            "preprocessing_applied": preprocess,
+            "split_questions": False
+        }
+
+    # ============================================================
+    # 切题模式（本地引擎核心逻辑）
+    # ============================================================
+    @staticmethod
+    def _process_with_split(
+        processor: ImagePreprocessor,
+        processed_image: np.ndarray,
+        processed_path: Path,
+        original_filename: Optional[str]
+    ) -> Dict[str, Any]:
+        """
+        切题处理流程：
+        全图 OCR → 基于题号定位 → 计算 Y 范围 → 裁剪 → 二次 OCR → 合并结果
+        """
+        logger.info("✂️ 开始切题处理（基于 OCR 题号定位）...")
+
+        # ---------- 步骤 A：全图 OCR，主要拿每行的 Y 坐标 ----------
+        logger.info("📷 步骤 A: 全图 OCR 定位...")
+        full_result = process_paddle_ocr_with_confidence(str(processed_path))
+
+        if not full_result or not full_result.get("lines"):
+            logger.warning("⚠️ 全图 OCR 无结果，回退到整图识别")
+            return OCRService._process_single_image(
+                processor, processed_path, original_filename, 0.0, True
+            )
+
+        lines = full_result["lines"]
+
+        # ---------- 步骤 B1：找到"一、选择题"之类的分节标题，跳过头部 ----------
+        content_start = 0
+        for i, line in enumerate(lines):
+            text = line.get("text", "")
+            if '选择题' in text or '填空题' in text or '解答题' in text or '一、' in text:
+                content_start = i + 1
+                break
+
+        # ---------- 步骤 B2：扫描所有题号行 ----------
+        question_starts = []
+        for i, line in enumerate(lines):
+            if i < content_start:
+                continue
+            text = line.get("text", "")
+            match = OCRService.QUESTION_PATTERN.match(text)
+            if match:
+                num = int(match.group(1))
+
+                # 过滤 0：题号从 1 开始，"0." 多为公式（如 0.5x²）或图形标注，直接丢弃
+                if num < 1:
+                    logger.debug("忽略非法题号 0: %s", text[:30])
+                    continue
+                # 过滤 1：页码、日期这种大于 100 的数字不可能是题号
+                if num > 100:
+                    continue
+                # 过滤 2：OCR 碎片（如选项里的孤立数字）
+                if len(text.strip()) < 5 and num < 10:
+                    continue
+
+                question_starts.append({
+                    "number": num,
+                    "index": i,
+                    "y": line.get("y", 0),
+                })
+
+        if not question_starts:
+            logger.warning("⚠️ 未检测到题号，回退到整图识别")
+            return OCRService._process_single_image(
+                processor, processed_path, original_filename, 0.0, True
+            )
+
+        # 超过单张图片题目数量上限，截断（防止异常情况下内存爆炸）
+        if len(question_starts) > MAX_QUESTIONS:
+            logger.warning("⚠️ 检测到 %d 道题目，超过上限 %d，已截断",
+                           len(question_starts), MAX_QUESTIONS)
+            question_starts = question_starts[:MAX_QUESTIONS]
+
+        logger.info("检测到 %d 道题目: %s",
+                   len(question_starts),
+                   [q["number"] for q in question_starts])
+
+        # ---------- 步骤 C：为每道题计算 Y 范围 ----------
+        question_groups = []
+        for i, qs in enumerate(question_starts):
+            start_idx = qs["index"]
+            end_idx = (
+                question_starts[i + 1]["index"]
+                if i + 1 < len(question_starts)
+                else len(lines)
+            )
+
+            group_lines = lines[start_idx:end_idx]
+            y_min = min(l["y"] for l in group_lines) if group_lines else qs["y"]
+            y_max = max(l["y"] for l in group_lines) if group_lines else qs["y"] + 100
+
+            # 高度太小说明识别错了，强制补到最小高度，防止裁出细条
+            if y_max - y_min < MIN_QUESTION_HEIGHT:
+                y_max = y_min + MIN_QUESTION_HEIGHT
+
+            question_groups.append({
+                "number": qs["number"],
+                "y_min": y_min,
+                "y_max": y_max,
+                "line_count": len(group_lines),
+            })
+
+        # ---------- 步骤 D：裁剪 + 逐题二次 OCR ----------
+        # 注意：直接用传入的 processed_image，不再重复读盘
+        img_height = processed_image.shape[0]
+        img_width = processed_image.shape[1]
+
+        all_results = []
+        for i, qg in enumerate(question_groups):
+            qno = qg["number"]
+            logger.info("--- 第 %d/%d 题 (题号 %d, Y=%d~%d, %d行) ---",
+                       i + 1, len(question_groups), qno,
+                       qg["y_min"], qg["y_max"], qg["line_count"])
+
+            # 上下各留 3px 余量，防止切掉文字边缘
+            y1 = max(0, qg["y_min"] - 3)
+            y2 = min(img_height, qg["y_max"] + 3)
+            crop = processed_image[y1:y2, 0:img_width]
+
+            # 保存裁剪图，方便调试
+            sub_path = TEMP_DIR / "question_{:03d}.jpg".format(qno)
+            OCRService._imwrite_safe(sub_path, crop)
+            logger.info("   裁剪图: %s (%dx%d)", sub_path, crop.shape[1], crop.shape[0])
+
+            # 对裁剪图做二次 OCR（小图识别率更高）
+            sub_result = process_paddle_ocr_with_confidence(str(sub_path))
+            sub_result["question_number"] = qno
+            all_results.append(sub_result)
+
+            logger.info("   识别行数: %d, 置信度: %.4f",
+                       sub_result["total_lines"], sub_result["avg_confidence"])
+
+        logger.info("🔗 合并 %d 道题目的识别结果...", len(all_results))
+        return OCRService._merge_question_results(all_results, original_filename)
+
+    # ============================================================
+    # 结果合并
+    # ============================================================
+    @staticmethod
+    def _merge_question_results(
+        question_results: List[Dict],
+        original_filename: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """把每道题的独立结果合并成一份响应体"""
+        all_texts = []
+        all_confidences = []
+        question_summary = []
+        questions: List[Dict[str, Any]] = []
+
+        for qr in question_results:
+            question_no = qr.get("question_number", 0)
+            # 兜底：个别路径（整图识别）不返回题号，用"整页"代替 0
+            number_text = str(question_no) if question_no else "整页"
+            text = qr.get("text", "").strip()
+            confidence = qr.get("avg_confidence", 0.0)
+
+            formatted = OCRService._format_question_text(number_text, text, confidence)
+            all_texts.append(formatted)
+            all_confidences.append(confidence)
+
+            question_summary.append({
+                "number": number_text,
+                "confidence": round(confidence, 4),
+                "text_length": len(text),
+                "text_preview": text[:100] + "..." if len(text) > 100 else text
+            })
+
+            # 统一成与阿里云引擎一致的题目结构，供上层（API / 批改 / 题库）直接使用
+            # 本地引擎不做手写识别，handwriting_text 留空，由上层按"未作答"处理
+            questions.append({
+                "global_id": "p0_q%s" % number_text,
+                "number": number_text,
+                "original_number": number_text,
+                "number_adjusted": False,
+                "type": "未知",
+                "content": text,
+                "options": [],
+                "handwriting_text": "",
+                "student_answer": None,
+                "score": None,
+                "crop_path": None,
+                "has_figure": False,
+            })
+
+        avg_confidence = sum(all_confidences) / len(all_confidences) if all_confidences else 0.0
+        quality = OCRService._assess_quality(avg_confidence)
+
+        logger.info("✅ 结果合并完成")
+        logger.info("   总题目数: %d", len(question_results))
+        logger.info("   整体置信度: %.4f", avg_confidence)
+        logger.info("   质量等级: %s", quality["level"])
+
+        return {
+            "success": True,
+            "text": "\n\n".join(all_texts),
+            "formatted_text": "\n\n".join(all_texts),
+            "file_name": original_filename or "merged_questions",
+            "engine": "PaddleOCR-VL",
+            "message": "识别完成，共 %d 道题目" % len(question_results),
+            "confidence": {
+                "avg": round(avg_confidence, 4),
+                "min": round(min(all_confidences), 4) if all_confidences else 0.0,
+                "per_question": [round(c, 4) for c in all_confidences]
+            },
+            "total_questions": len(question_results),
+            "questions": questions,
+            "quality": quality,
+            "question_summary": question_summary,
+            "preprocessing_applied": True,
+            "split_questions": True
+        }
+
+    # ============================================================
+    # 文本格式化 / 质量评估 / 错误响应 / 清理
+    # ============================================================
+    @staticmethod
+    def _format_question_text(question_no: int, text: str, confidence: float) -> str:
+        """给一道题的识别文本套上分隔线和题号"""
+        if not text or not text.strip():
+            return "📝 第 {} 题：未识别到内容 (置信度: {:.1f}%)".format(
+                question_no, confidence * 100
+            )
+
+        lines = [
+            "─" * 50,
+            "📝 第 {} 题 (置信度: {:.1f}%)".format(question_no, confidence * 100),
+            "─" * 50,
+            text.strip()
+        ]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _assess_quality(avg_confidence: float) -> Dict[str, Any]:
+        """根据平均置信度映射到质量等级和操作建议"""
+        thresholds = OCRService.CONFIDENCE_THRESHOLDS
+
+        if avg_confidence >= thresholds["excellent"]:
+            return {
+                "level": "excellent",
+                "score": round(avg_confidence, 4),
+                "description": "识别质量优秀，文字清晰准确",
+                "suggestion": "无需人工校对，可直接使用"
+            }
+        elif avg_confidence >= thresholds["good"]:
+            return {
+                "level": "good",
+                "score": round(avg_confidence, 4),
+                "description": "识别质量良好，大部分文字准确",
+                "suggestion": "建议快速浏览确认，重点检查数字和符号"
+            }
+        elif avg_confidence >= thresholds["acceptable"]:
+            return {
+                "level": "acceptable",
+                "score": round(avg_confidence, 4),
+                "description": "识别质量一般，部分文字可能有误",
+                "suggestion": "建议仔细校对，尤其注意形近字和标点"
+            }
+        elif avg_confidence >= thresholds["poor"]:
+            return {
+                "level": "poor",
+                "score": round(avg_confidence, 4),
+                "description": "识别质量较差，较多文字可能有误",
+                "suggestion": "建议人工校对或更换更清晰的图片重新识别"
+            }
+        else:
+            return {
+                "level": "unreliable",
+                "score": round(avg_confidence, 4),
+                "description": "识别质量不可靠，结果仅供参考",
+                "suggestion": "建议检查图片清晰度，或使用云端高精度OCR重新识别"
+            }
+
+    @staticmethod
+    def _error_response(file_name: str, error_message: str) -> Dict[str, Any]:
+        """生成标准错误响应"""
+        logger.error("生成错误响应: %s", error_message)
+        return {
+            "success": False,
+            "text": "",
+            "formatted_text": "",
+            "file_name": file_name,
+            "engine": OCR_ENGINE,
+            "message": "识别失败: %s" % error_message,
+            "confidence": {"avg": 0, "min": 0},
+            "total_lines": 0,
+            "total_questions": 0,
+            "questions": [],
+            "quality": OCRService._assess_quality(0),
+            "preprocessing_applied": False,
+            "split_questions": False
+        }
+
+    @staticmethod
+    def _cleanup_temp_dir():
+        """按配置清理临时目录中的所有文件"""
+        if not config.CLEANUP_TEMP_FILES:
+            return
+        if TEMP_DIR.exists():
+            try:
+                for file in TEMP_DIR.glob("*"):
+                    if file.is_file():
+                        file.unlink()
+                TEMP_DIR.rmdir()
+            except Exception as e:
+                logger.warning("清理临时目录失败: %s", str(e))

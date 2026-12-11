@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>登录</title>
+</head>
+
+<body>
+
+<h2>用户登录</h2>
+
+<div>
+    <input id="username" placeholder="用户名"><br><br>
+    <input id="password" type="password" placeholder="密码"><br><br>
+
+    <button onclick="login()">登录</button>
+    <button onclick="goRegister()">去注册</button>
+</div>
+
+<script>
+    function login() {
+        fetch('/auth/login', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                username: document.getElementById('username').value,
+                password: document.getElementById('password').value
+            })
+        })
+            .then(res => res.json())
+            .then(data => {
+                if (data.code === 200) {
+                    localStorage.setItem("token", data.data); // 你后端返回token
+                    alert("登录成功");
+                    window.location.href = "/index.html"; // 登录后跳首页
+                } else {
+                    alert(data.message);
+                }
+            });
+    }
+
+    function goRegister() {
+        window.location.href = "/register.html";
+    }
+</script>
+
+</body>
+</html>

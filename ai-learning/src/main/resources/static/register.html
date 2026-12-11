@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>注册</title>
+</head>
+    <body>
+        <h2>用户注册</h2>
+
+        <div>
+            用户名：<input id="username" placeholder="请输入用户名"><br><br>
+            密码：<input id="password" type="password" placeholder="请输入密码"><br><br>
+            确认密码：<input id="confirmPassword" type="password" placeholder="再次输入密码"><br><br>
+            手机号：<input id="phone" placeholder="请输入手机号"><br><br>
+            邮箱：<input id="email" placeholder="请输入邮箱"><br><br>
+            昵称：<input id="nickname" placeholder="请输入昵称"><br><br>
+
+            <button onclick="register()">注册</button>
+            <button onclick="goLogin()">返回登录</button>
+        </div>
+
+        <script>
+            function register() {
+                const username = document.getElementById('username').value;
+                const password = document.getElementById('password').value;
+                const confirmPassword = document.getElementById('confirmPassword').value;
+                const phone = document.getElementById('phone').value;
+                const email = document.getElementById('email').value;
+                const nickname = document.getElementById('nickname').value;
+
+                // ===== 前端校验 =====
+                if (!username || !password) {
+                    alert("用户名和密码不能为空");
+                    return;
+                }
+
+                if (password !== confirmPassword) {
+                    alert("两次密码不一致");
+                    return;
+                }
+
+                // ===== 调用接口 =====
+                fetch('/auth/register', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        username,
+                        password,
+                        phone,
+                        email,
+                        nickname
+                    })
+                })
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.code === 200) {
+                            alert("注册成功");
+                            window.location.href = "/login.html";
+                        } else {
+                            alert(data.message);
+                        }
+                    });
+            }
+
+            function goLogin() {
+                window.location.href = "/login.html";
+            }
+        </script>
+    </body>
+</html>

@@ -1,0 +1,1 @@
+ALTER TABLE t_user MODIFY COLUMN id_card VARCHAR(255) NULL COMMENT '身份证号加密值';

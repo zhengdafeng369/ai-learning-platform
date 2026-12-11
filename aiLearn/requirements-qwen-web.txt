@@ -1,0 +1,2 @@
+# Optional browser transport. Uses an existing Chrome desktop browser over local CDP.
+playwright>=1.50,<2

@@ -1,0 +1,341 @@
+{
+  "paper_url": "https://zy.21cnjy.com/26015109",
+  "questions": {
+    "16": {
+      "content": "(10分)(1) 计算：(3-π)^0-2^(-1)+√(1/4)。\n(2) 解不等式组：① 3x−1≤2；② 2x+5≥x+3。分别求两条不等式的解集，在数轴上表示，再求不等式组的解集。",
+      "standard_answer": "（1）1。\n（2）① x≤1；② x≥−2；数轴上两个端点均为实心，公共部分为 −2≤x≤1。",
+      "solution_steps": [
+        "（1）非零数的零次幂为 1，2 的负一次幂为 1/2，√(1/4)=1/2。因此原式为 1−1/2+1/2=1。",
+        "（2）① 3x−1≤2，化简得 3x≤3，即 x≤1。",
+        "② 2x+5≥x+3，化简得 x≥−2。",
+        "在数轴上，x≤1 从实心点 1 向左，x≥−2 从实心点 −2 向右。取交集得 −2≤x≤1。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26010068",
+        "https://jx.panqjy.cn/doc-18547906.html"
+      ]
+    },
+    "5": {
+      "content": "如图，△ABC与△A'B'C'关于直线l对称，∠C=90°，AC=8，BC=6，则A'B'的长为",
+      "options": [
+        {
+          "label": "A",
+          "text": "6"
+        },
+        {
+          "label": "B",
+          "text": "8"
+        },
+        {
+          "label": "C",
+          "text": "10"
+        },
+        {
+          "label": "D",
+          "text": "12"
+        }
+      ],
+      "standard_answer": "C",
+      "figure_description": "△ABC 和 △A′B′C′ 关于直线 l 对称，A 与 A′、B 与 B′、C 与 C′ 分别对应。△ABC 在 C 点为直角，两条直角边 AC=8、BC=6。",
+      "solution_steps": [
+        "由勾股定理，AB=√(8²+6²)=10。",
+        "轴对称图形的对应边相等，A′B′=AB=10，因此选 C。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "勾股定理"
+        },
+        {
+          "name": "轴对称的性质"
+        }
+      ],
+      "material_complete": true,
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ]
+    },
+    "6": {
+      "content": "高压线支撑结构中，AB∥CD，∠1=50°，∠2=30°，求∠3。",
+      "standard_answer": "B",
+      "solution_steps": [
+        "两直线平行，内错角相等，∠4=∠1=50°。",
+        "由三角形外角定理，∠3=∠2+∠4=80°。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "平行线的性质"
+        },
+        {
+          "name": "三角形外角定理"
+        }
+      ],
+      "material_complete": true,
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "figure_description": "图中 ∠3 是三角形的外角，和 ∠2、∠4 对应；∠4 与 ∠1 是内错角。",
+      "options": [
+        {
+          "label": "A",
+          "text": "90°"
+        },
+        {
+          "label": "B",
+          "text": "80°"
+        },
+        {
+          "label": "C",
+          "text": "70°"
+        },
+        {
+          "label": "D",
+          "text": "60°"
+        }
+      ]
+    },
+    "10": {
+      "content": "团扇圆的半径为 9 cm。扇柄端点 P 向圆作切线 PA、PB，切点为 A、B，∠APB=60°，求点 A、B 之间的劣弧长度。",
+      "standard_answer": "B",
+      "solution_steps": [
+        "连接 OA、OB，切线与过切点的半径垂直，故 ∠AOB=180°−60°=120°。",
+        "弧长为 120/360×2π×9=6π cm。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "切线的性质"
+        },
+        {
+          "name": "弧长的计算"
+        }
+      ],
+      "material_complete": true,
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "figure_description": "图中 PA、PB 分别在 A、B 点处与圆相切。",
+      "options": [
+        {
+          "label": "A",
+          "text": "3π cm"
+        },
+        {
+          "label": "B",
+          "text": "6π cm"
+        },
+        {
+          "label": "C",
+          "text": "9π cm"
+        },
+        {
+          "label": "D",
+          "text": "27π cm"
+        }
+      ]
+    },
+    "13": {
+      "content": "AB 是圆 O 的直径，C、D 在圆 O 上，∠ADC=40°，求 ∠CAB。",
+      "standard_answer": "50°",
+      "solution_steps": [
+        "直径所对的圆周角 ∠ACB=90°。",
+        "弧 AC 所对的圆周角相等，所以 ∠ABC=40°，从而 ∠CAB=50°。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "圆周角定理"
+        }
+      ],
+      "material_complete": true,
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "figure_description": "圆 O 上 A、B 为直径两端，C、D 在原图所示弧上。"
+    },
+    "14": {
+      "content": "从相邻排列的四个白键 F、G、A、B 中随机选两个同时弹奏。两个相邻的白键能构成二度音程，求构成二度音程的概率。",
+      "standard_answer": "1/2",
+      "solution_steps": [
+        "从 4 个白键任选 2 个有 6 种等可能组合。",
+        "相邻组合为 F–G、G–A、A–B，共 3 种，所以概率为 3/6=1/2。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "列举法求概率"
+        }
+      ],
+      "material_complete": true,
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "figure_description": "原卷键盘图中四个白键依次为 F、G、A、B。"
+    },
+    "2": {
+      "content": "将共建美丽中国六字分别写在一个正方体的六个面。根据图示展开图，求与“建”相对的面上的字。",
+      "standard_answer": "B",
+      "solution_steps": [
+        "展开图中建、美、丽、中依次成一排。",
+        "将这排四个面依次折成正方体侧面，间隔一个侧面的“建”和“丽”相对，选 B。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "正方体展开图"
+        }
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "material_complete": true,
+      "options": [
+        {
+          "label": "A",
+          "text": "美"
+        },
+        {
+          "label": "B",
+          "text": "丽"
+        },
+        {
+          "label": "C",
+          "text": "中"
+        },
+        {
+          "label": "D",
+          "text": "国"
+        }
+      ],
+      "figure_description": "建、美、丽、中从左向右排列；共在建的上方，国在中的下方。"
+    },
+    "11": {
+      "content": "请写出一个图象经过第一、三象限的正比例函数表达式。",
+      "standard_answer": "y=x（答案不唯一，任一 y=kx，k>0 均可）",
+      "solution_steps": [
+        "正比例函数写作 y=kx。图象经过第一、三象限时 k>0，取 k=1 即可。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "正比例函数的图象"
+        }
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "material_complete": true
+    },
+    "17": {
+      "content": "投篮机器人甲乙各测试十组，根据原卷统计图和表填表并说明应选哪个机器人。",
+      "standard_answer": "（1）7、9、＜。（2）可选甲，理由合理即可。",
+      "solution_steps": [
+        "对应统计图和表中的三个空格填 7、9、＜。",
+        "甲乙的平均数、中位数相同，甲方差较小，投篮成绩更稳定，因此选择甲有据可依。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "统计量与数据波动"
+        }
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ]
+    },
+    "18": {
+      "content": "一本书的长度与一拳长合计 1 尺，并且书长的 2 倍比一拳长的 3 倍多 1 尺。求两者各是多少尺。",
+      "standard_answer": "书长 0.8 尺，一拳长 0.2 尺。",
+      "solution_steps": [
+        "设书长 x 尺、一拳长 y 尺，得 x+y=1，2x−3y=1。",
+        "消去 y 得 5x=4，所以 x=0.8、y=0.2。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "二元一次方程组的应用"
+        }
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109",
+        "https://zy.21cnjy.com/26176043"
+      ],
+      "material_complete": true
+    },
+    "3": {
+      "standard_answer": "A",
+      "solution_steps": [
+        "载人飞船零部件质量关系飞行安全，必须逐件检查，适合普查。河流水质、课外阅读时间可抽样调查，种子发芽率适合抽样检测。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109"
+      ]
+    },
+    "21": {
+      "content": "（9分）新情境：地下车库入口改造。某学校为提高地下车库入口的行车安全性，计划对其进行改造。某数学兴趣小组开展综合与实践活动，记录如下。\n活动主题：地下车库入口改造。\n采集信息：图1为入口示意图。① 点 C、B、D 在同一水平线上，点 E、A、F 在同一水平线上。② 斜坡 AB 长 10 m，∠BAF=26.4°。③ 车库限高 2.7 m。\n设计方案：如图2，保持 A 不动，将 B 沿射线 BD 平移到 B′，使 ∠B′AF=18.4°。\n完成任务：任务一，求 BB′ 的长。任务二，点 C 到斜坡 AB′ 的距离约为 3.47 m。为保障行车安全，车库限高标志上的数值最大可为多少？结果均保留一位小数。\n参考数据：sin 26.4°≈0.44，cos 26.4°≈0.90，tan 26.4°≈0.50，sin 18.4°≈0.32，cos 18.4°≈0.95，tan 18.4°≈0.33。",
+      "material_complete": true,
+      "figure_description": "表格包含活动主题、采集信息、设计方案和两个任务。图1为原斜坡 AB，图2将 B 向 D 方向移至 B′，A 固定；两条水平线之间的高度保持不变。",
+      "standard_answer": "任务一：约 4.3 m。任务二：3.4 m。",
+      "solution_steps": [
+        "过 A 作 BD 所在直线的垂线，垂足为 H。由原坡道直角三角形可得 AH≈10×0.44=4.4 m，BH≈10×0.90=9.0 m。",
+        "新坡道中 B′H≈4.4÷0.33≈13.33 m，因此 BB′≈13.33−9.0≈4.3 m。",
+        "净空约为 3.47 m。按一位小数标注且限高不可超过净空，最大可标 3.4 m。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109"
+      ]
+    },
+    "15": {
+      "type": "填空题",
+      "score": 3,
+      "content": "如图，在△ABC中，AB=AC=5，BC=6，CD 是角平分线。点 E 为边 BC 上一点，连接 AE，交 CD 于点 F，连接 BF。若 AE=2√5，则 BF 的长为多少？",
+      "material_complete": true,
+      "figure_description": "D 在 AB 上。图中 E 在 BC 中点靠 B 的一侧，F 是 AE 与 CD 的交点。",
+      "standard_answer": "2√2",
+      "solution_steps": [
+        "取 BC 中点为原点，设 B=(−3,0)、C=(3,0)，则 A=(0,4)。由 AE=2√5 且按原图取 E 在靠 B 一侧，得 E=(−2,0)。",
+        "由角平分线定理 BD:DA=6:5，得到 CD 的方程 y=(3−x)/2。AE 的方程为 y=2x+4，交点 F=(−1,2)。",
+        "由距离公式 BF=√(2²+2²)=2√2。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109"
+      ]
+    },
+    "19": {
+      "type": "问答题",
+      "score": 9,
+      "content": "如图，在平行四边形 ABCD 中，点 E 为边 BC 上一点，连接 AE。\n（1）请用无刻度的直尺和圆规作 ∠DCM，使 ∠DCM=∠BAE，且射线 CM 交边 AD 于点 F（保留作图痕迹，不写作法）。\n（2）判断 BE 与 DF 的数量关系，并给出证明。",
+      "material_complete": true,
+      "figure_description": "平行四边形 ABCD 的底边为 BC，E 位于 BC 上，连接 AE。",
+      "standard_answer": "（1）从 C 作射线 CM，使 ∠DCM=∠BAE，取与 AD 的交点 F。\n（2）BE=DF。",
+      "solution_steps": [
+        "用圆规和无刻度直尺把 ∠BAE 复制到 C，以 CD 为一边，在平行四边形内部作另一边 CM，与 AD 交于 F。",
+        "平行四边形中 AB=CD，∠ABE=∠CDF。由作图，∠BAE=∠DCF。",
+        "由 ASA 得 △ABE≌△CDF，所以 BE=DF。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109"
+      ]
+    },
+    "23": {
+      "type": "问答题",
+      "score": 10,
+      "content": "在菱形 ABCD 中，∠BAD=120°，AB=4。将边 AB 绕点 A 逆时针旋转至 AE，记旋转角为 α。作射线 DE，在射线 DE 上取一点 H，使 BH=BE，连接 CH。\n（1）当 α=30° 时，如图（1），求 ∠BEH 和 CH。\n（2）当 0°<α<120° 时，（1）中的两个结论是否仍然成立？若成立，请仅就图（2）的情形进行证明；若不成立，请说明理由。\n（3）当 0°<α<120°，若 △DCH 的面积为 4√2，请直接写出 α。",
+      "material_complete": true,
+      "figure_description": "图（1）为 α=30° 的特例。两图均给出菱形 ABCD、射线 DE 及其上的 H，并连接 CH。",
+      "standard_answer": "（1）60°，4。\n（2）两个结论仍成立。\n（3）15° 或 105°。",
+      "solution_steps": [
+        "由 AB=AE=AD，得 ∠AEB=(180°−α)/2，∠AED=(60°+α)/2。由图（2）中 D、E、H 共线，得 ∠BEH=180°−∠AEB−∠AED=60°。",
+        "由 BE=BH，△BEH 为等边三角形。又 ∠ABC=60°、AB=BC，所以 ∠ABE=∠CBH，进而 △ABE≌△CBH，故 CH=AE=4。这同样给出第（1）问的结果。",
+        "由上述两三角形的对应关系，绕 B 顺时针旋转 60° 将 A、E 分别对应到 C、H。故 △DCH 的面积为 8|sin(α−60°)|。令其等于 4√2，得 α=15° 或 105°。"
+      ],
+      "source_urls": [
+        "https://zy.21cnjy.com/26015109"
+      ]
+    }
+  },
+  "paper_fingerprints": [
+    "51c195093e90ec96723075bbbf75a9fe25a5818ad4bb7e7384da17a374b9f95f"
+  ]
+}

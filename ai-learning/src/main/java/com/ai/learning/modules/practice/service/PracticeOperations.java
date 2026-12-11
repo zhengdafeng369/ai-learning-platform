@@ -1,0 +1,282 @@
+package com.ai.learning.modules.practice.service;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class PracticeOperations {
+    private final com.ai.learning.modules.practice.SubjectAvailability subjects;
+    private final JdbcTemplate db;
+    private final PracticeService practices;
+    private final com.ai.learning.modules.billing.PackageUsage packageUsage;
+    private final com.ai.learning.modules.tenant.service.InstitutionCapacity capacity;
+
+    @org.springframework.beans.factory.annotation.Value("${practice.trust-local-upload-proxy:false}")
+    private boolean trustLocalUploadProxy;
+
+    public void recordExamTime(long practiceId, java.time.LocalDateTime examTime) {
+        if (examTime != null) {
+            db.update("UPDATE t_practice SET exam_time=? WHERE id=?", examTime, practiceId);
+        }
+    }
+
+    public void recordUploadOrigin(long practiceId, javax.servlet.http.HttpServletRequest request) {
+        String address = request.getRemoteAddr();
+        if (trustLocalUploadProxy && java.util.Set.of("127.0.0.1", "::1", "0:0:0:0:0:0:0:1").contains(address)) {
+            String forwarded = request.getHeader("X-AiLearn-Upload-IP");
+            if (org.springframework.util.StringUtils.hasText(forwarded)
+                    && literalIp(forwarded)) {
+                address = forwarded;
+            }
+        }
+        if (address != null && literalIp(address)) {
+            db.update("INSERT INTO t_practice_upload_origin(practice_id, source_ip) VALUES (?, ?)",
+                    practiceId, address);
+        }
+    }
+
+    private static boolean literalIp(String value) {
+        if (!value.matches("[0-9A-Fa-f:.]{3,45}") || !value.contains(":") && !value.matches("(\\d{1,3}\\.){3}\\d{1,3}")) return false;
+        try {
+            java.net.InetAddress.getByName(value);
+            return true;
+        } catch (java.net.UnknownHostException e) {
+            return false;
+        }
+    }
+
+    @Transactional
+    public boolean enqueue(Long id, Long questionId, PracticeAccess.Account account) {
+        Long tenant = capacity.lockForPractice(id);
+        boolean accepted = db.update("""
+                UPDATE t_practice p
+                SET status = 0, rerun_question_id = ?, retry_count = 0, error_msg = NULL,
+                    graded_before = CASE WHEN ? IS NULL THEN 0 ELSE graded_before END,
+                    update_time = NOW()
+                WHERE p.id = ? AND (? OR (p.tenant_id <=> ? AND (? OR (p.user_id = ? AND (p.student_code = CAST(p.user_id AS CHAR)
+                        OR EXISTS (SELECT 1 FROM t_user u WHERE u.id=p.user_id AND u.user_no=p.student_code AND u.deleted=0))))))
+                  AND COALESCE(p.deleted, 0) = 0 AND p.status IN (2, 3)
+                  AND NOT EXISTS (SELECT 1 FROM t_similar_written_review r WHERE r.graded_practice_id=p.id)
+                  AND (? IS NULL OR EXISTS (
+                        SELECT 1 FROM t_question q WHERE q.id = ? AND q.exam_activity_id = p.id
+                          AND q.deleted = 0 AND NULLIF(q.crop_path, '') IS NOT NULL))
+                """, questionId, questionId, id, account.platform(), account.tenant(), account.institutionAdmin(), account.user(), questionId, questionId) == 1;
+        if (accepted) {
+            subjects.requireOpen(practices.getById(id).getSubject());
+            capacity.reserveAiRequest(tenant);
+            packageUsage.reserveGradingRetry(id);
+        }
+        return accepted;
+    }
+
+    public record RecognitionFeedback(long questionId, int version, int attempts, boolean pending, String outcome) {}
+
+    public record OnlineReference(boolean found, String url) {}
+
+    public java.util.Map<Long, OnlineReference> onlineReferences(java.util.List<Long> ids) {
+        if (ids.isEmpty()) return java.util.Map.of();
+        var statuses = new java.util.HashMap<Long, OnlineReference>();
+        var fetched = new java.util.HashMap<Long, java.util.Set<String>>();
+        var params = new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(db);
+        params.query("""
+                SELECT s.practice_id, j.result, j.source
+                FROM t_practice_grading_source s
+                LEFT JOIN JSON_TABLE(s.details, '$.reference_completion[*]' COLUMNS(
+                    step FOR ORDINALITY, result VARCHAR(60) PATH '$.result',
+                    source VARCHAR(2048) PATH '$.source')) AS j ON TRUE
+                WHERE s.practice_id IN (:ids) AND s.source_kind='full_ocr'
+                  AND s.id = (SELECT MAX(latest.id) FROM t_practice_grading_source latest
+                              WHERE latest.practice_id=s.practice_id AND latest.source_kind='full_ocr')
+                ORDER BY s.practice_id, j.step
+                """, java.util.Map.of("ids", ids), (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+            long id = rs.getLong("practice_id");
+            var status = statuses.computeIfAbsent(id, ignored -> new OnlineReference(false, null));
+            String source = rs.getString("source");
+            String result = rs.getString("result");
+            if (source == null || result == null) return;
+            if (result.equals("paper_checked") && publicHttps(source) && !status.found()) {
+                // The matching URL must also have delivered a public file or preview.
+                if (fetched.getOrDefault(id, java.util.Set.of()).contains(source)) {
+                    statuses.put(id, new OnlineReference(true, source));
+                }
+            } else if (java.util.Set.of("parsed", "cached_public_text", "electronic_original").contains(result)) {
+                fetched.computeIfAbsent(id, ignored -> new java.util.HashSet<>()).add(source);
+            }
+        });
+        return statuses;
+    }
+
+    private static boolean publicHttps(String value) {
+        try {
+            var uri = java.net.URI.create(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    public java.util.Map<String, String> ocrDiagnostics(long practiceId) {
+        var diagnostics = new java.util.HashMap<String, String>();
+        db.query("""
+                SELECT j.question_id, j.diagnostic
+                FROM (SELECT details FROM t_practice_grading_source
+                      WHERE practice_id=? AND source_kind='full_ocr' ORDER BY id DESC LIMIT 1) AS s
+                JOIN JSON_TABLE(s.details, '$.questions[*]' COLUMNS(
+                    question_id VARCHAR(32) PATH '$.question_id',
+                    diagnostic VARCHAR(500) PATH '$.ocr_diagnostic')) AS j
+                WHERE j.diagnostic IS NOT NULL AND j.diagnostic <> ''
+                """, rs -> { diagnostics.put(rs.getString(1), rs.getString(2)); }, practiceId);
+        return diagnostics;
+    }
+
+    public java.util.Map<String, String> originalDisplayContent(long practiceId) {
+        var originals = new java.util.HashMap<String, String>();
+        db.query("""
+                SELECT j.question_id, j.content
+                FROM (SELECT details FROM t_practice_grading_source
+                      WHERE practice_id=? AND source_kind='full_ocr' ORDER BY id DESC LIMIT 1) AS s
+                JOIN JSON_TABLE(s.details, '$.questions[*]' COLUMNS(
+                    question_id VARCHAR(32) PATH '$.question_id',
+                    content VARCHAR(16000) PATH '$.original_display_content')) AS j
+                WHERE j.content IS NOT NULL AND j.content <> ''
+                """, rs -> { originals.put(rs.getString(1), rs.getString(2)); }, practiceId);
+        return originals;
+    }
+
+    public java.util.Set<String> manuallyEditedQuestionIds(long practiceId) {
+        return new java.util.HashSet<>(db.queryForList("""
+                SELECT DISTINCT CAST(s.question_id AS CHAR)
+                FROM t_practice_grading_source s
+                WHERE s.practice_id=? AND s.source_kind='manual_review'
+                  AND JSON_EXTRACT(s.details, '$.content_edited') = true
+                  AND s.id > COALESCE((SELECT MAX(r.id) FROM t_practice_grading_source r
+                    WHERE r.practice_id=s.practice_id AND (r.source_kind='full_ocr'
+                      OR (r.source_kind='question_rerun' AND r.question_id=s.question_id))), 0)
+                """, String.class, practiceId));
+    }
+
+    public record GradingIssue(String step, String reason) {}
+
+    public java.util.List<String> referenceSearchEvents(long practiceId) {
+        return db.queryForList("""
+                SELECT DISTINCT CONCAT(j.source, ':', j.outcome)
+                FROM (SELECT details FROM t_practice_grading_source
+                      WHERE practice_id=? AND source_kind='full_ocr' ORDER BY id DESC LIMIT 1) AS s
+                JOIN JSON_TABLE(s.details, '$.reference_completion[*]' COLUMNS(
+                    source VARCHAR(2048) PATH '$.source', outcome VARCHAR(60) PATH '$.result')) AS j
+                WHERE j.source IN ('local_catalog', 'web_search', 'web') OR j.outcome IN ('paper_not_verified', 'paper_checked')
+                   OR j.outcome LIKE 'http_%' OR j.outcome IN ('original_unreadable', 'no_public_exam_text')
+                """, String.class, practiceId);
+    }
+
+    public static java.util.List<GradingIssue> gradingIssues(
+            com.ai.learning.modules.question.vo.QuestionVO question, String referenceIssue) {
+        var issues = new java.util.ArrayList<GradingIssue>();
+        String reason = java.util.Objects.toString(question.getErrorReason(), "");
+        String ocr = java.util.Objects.toString(question.getOcrDiagnostic(), "");
+        boolean ungraded = "ungraded".equals(question.getGradeStatus());
+        boolean noResponse = reason.equals("未作答") || reason.equals("未识别到完整有效作答");
+        if (!ungraded && !noResponse) return issues;
+
+        boolean emptyStem = question.getContent() == null || question.getContent().isBlank();
+        if (emptyStem || ocr.contains("切题") || ocr.contains("题号")) {
+            issues.add(new GradingIssue("切题与题干识别", emptyStem ? "系统没有读出这道题的题干。" + ocr.replace("，待复核", "") : ocr));
+        } else if (ocr.contains("阅读原文") || ocr.contains("区域内图表") || ocr.startsWith("印刷选项")) {
+            issues.add(new GradingIssue("题干与材料识别", ocr));
+        }
+        boolean responseUnclear = reason.contains("学生选项无法") || reason.contains("未能确认答题卡作答")
+                || reason.startsWith("整卷题干和作答识别不足") || reason.contains("无法确认是否空白")
+                || reason.contains("未识别到完整有效作答") || reason.contains("切片补读失败")
+                || reason.startsWith("DeepSeek 未确认本切片") || reason.contains("作答补读失败");
+        if (ungraded && (responseUnclear || noResponse)) {
+            issues.add(new GradingIssue("学生作答识别", ocr.isBlank() ? reason : ocr));
+        } else if (noResponse && !"blank".equals(question.getGradeStatus())) {
+            issues.add(new GradingIssue("学生作答识别", "旧记录未得到可用于批改的作答，请查看原图核对是否空白。"));
+        }
+        boolean missingAnswer = question.getCorrectAnswer() == null || question.getCorrectAnswer().isBlank();
+        if (missingAnswer && referenceIssue != null) {
+            issues.add(new GradingIssue("原卷与答案补全", referenceIssue));
+        }
+        if (ungraded && !responseUnclear || missingAnswer && !emptyStem && !ungraded) {
+            boolean modelFailed = reason.contains("DeepSeek") || reason.contains("复算") || reason.contains("模型");
+            issues.add(new GradingIssue(modelFailed ? "批改接口与校验" : "批改依据",
+                    ungraded && !reason.isBlank() ? reason : "没有保存可用的标准答案。"));
+        }
+        return issues;
+    }
+
+    public java.util.List<RecognitionFeedback> recognitionFeedback(long practiceId) {
+        return db.query("""
+                SELECT q.id, COALESCE(f.version,1), COALESCE(f.attempts,0), COALESCE(f.pending,FALSE), f.outcome
+                FROM t_question q LEFT JOIN t_question_recognition_feedback f ON f.question_id=q.id AND f.practice_id=q.exam_activity_id
+                WHERE q.exam_activity_id=? AND q.deleted=0 AND q.page_no>0
+                """, (rs, row) -> new RecognitionFeedback(rs.getLong(1), rs.getInt(2), rs.getInt(3),
+                rs.getBoolean(4), rs.getString(5)), practiceId);
+    }
+
+    @Transactional
+    public boolean enqueueRecognitionFeedback(long practiceId, long questionId, int version) {
+        Long tenant = capacity.lockForPractice(practiceId);
+        var status = db.query("""
+                SELECT status FROM t_practice WHERE id=? AND COALESCE(deleted,0)=0
+                  AND NOT EXISTS (SELECT 1 FROM t_similar_written_review WHERE graded_practice_id=?)
+                FOR UPDATE
+                """, rs -> rs.next() ? rs.getInt(1) : null, practiceId, practiceId);
+        if (status == null || (status != 2 && status != 3)) return false;
+        db.update("""
+                INSERT IGNORE INTO t_question_recognition_feedback(question_id, practice_id)
+                SELECT q.id, q.exam_activity_id FROM t_question q WHERE q.id=? AND q.exam_activity_id=?
+                  AND q.deleted=0 AND q.page_no>0 AND EXISTS (
+                    SELECT 1 FROM t_student_answer a JOIN t_practice p ON p.id=a.exam_activity_id
+                    WHERE a.question_id=q.id AND a.exam_activity_id=q.exam_activity_id AND a.student_code=p.student_code)
+                """, questionId, practiceId);
+        int accepted = db.update("""
+                UPDATE t_question_recognition_feedback SET attempts=attempts+1, pending=TRUE, outcome=NULL
+                WHERE question_id=? AND practice_id=? AND version=? AND pending=FALSE AND attempts<3
+                  AND EXISTS (SELECT 1 FROM t_question WHERE id=? AND exam_activity_id=? AND deleted=0)
+                """, questionId, practiceId, version, questionId, practiceId);
+        if (accepted != 1) return false;
+        subjects.requireOpen(practices.getById(practiceId).getSubject());
+        capacity.reserveAiRequest(tenant);
+        packageUsage.reserveGradingRetry(practiceId);
+        db.update("""
+                UPDATE t_student_answer a JOIN t_practice p ON p.id=a.exam_activity_id AND p.student_code=a.student_code
+                SET a.obtain_score=NULL, a.is_correct=NULL, a.grade_status='ungraded',
+                    a.error_reason='识别结果待重新确认，得分暂定', a.update_time=NOW()
+                WHERE a.exam_activity_id=? AND a.question_id=?
+                """, practiceId, questionId);
+        db.update("DELETE FROM t_practice_reuse_index WHERE practice_id=? AND question_id=?", practiceId, questionId);
+        db.update("DELETE FROM t_practice_paper_ocr_cache WHERE practice_id=?", practiceId);
+        db.update("""
+                UPDATE t_practice SET status=0, rerun_question_id=?, retry_count=0, error_msg=NULL,
+                    student_score=NULL, update_time=NOW() WHERE id=?
+                """, questionId, practiceId);
+        return true;
+    }
+
+    @Transactional
+    public boolean delete(Long id, PracticeAccess.Account account) {
+        // Lock the same row that the scanner locks when it claims a task.
+        var allowed = db.query("""
+                SELECT id FROM t_practice WHERE id = ? AND (? OR (tenant_id <=> ? AND (? OR (user_id = ? AND (student_code = CAST(user_id AS CHAR)
+                    OR EXISTS (SELECT 1 FROM t_user u WHERE u.id=t_practice.user_id AND u.user_no=t_practice.student_code AND u.deleted=0))))))
+                  AND COALESCE(deleted, 0) = 0 AND status <> 1 FOR UPDATE
+                """, (rs, n) -> rs.getLong(1), id, account.platform(), account.tenant(), account.institutionAdmin(), account.user());
+        if (allowed.isEmpty()) return false;
+        if (!db.queryForList("SELECT practice_id FROM t_class_paper_submission WHERE practice_id=?", Long.class, id).isEmpty()) {
+            throw new com.ai.learning.framework.exception.BusinessException("班级试卷交卷记录需保留，可使用重跑整卷");
+        }
+        db.update("DELETE FROM t_question_recognition_feedback WHERE practice_id=?", id);
+        db.update("DELETE FROM t_practice_reuse_index WHERE practice_id=?", id);
+        db.update("DELETE FROM t_practice_paper_ocr_cache WHERE practice_id=?", id);
+        db.update("DELETE FROM t_question_knowledge WHERE question_id IN (SELECT id FROM t_question WHERE exam_activity_id = ?)", id);
+        db.update("DELETE FROM t_student_answer WHERE exam_activity_id = ?", id);
+        db.update("DELETE FROM t_question WHERE exam_activity_id = ?", id);
+        packageUsage.releaseGrading(id);
+        practices.deletePracticeWithImages(id);
+        return true;
+    }
+}

@@ -1,0 +1,30 @@
+/* Vue 的 scoped 样式限定在当前页面组件。 */
+.upload-container {
+  padding: 20px;
+  max-width: 1200px;
+
+  h2 {
+    margin: 0 0 16px 0;
+  }
+
+  .search-card {
+    margin-bottom: 16px;
+  }
+
+  .table-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+
+    .table-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+  }
+
+  :deep(.el-upload-dragger) {
+    width: 100%;
+    border-radius: 8px;
+  }
+}

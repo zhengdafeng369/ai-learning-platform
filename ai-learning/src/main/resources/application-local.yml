@@ -1,0 +1,21 @@
+spring:
+  config:
+    import: "optional:file:./.sms-local.properties"
+
+# 本地默认使用模拟短信。授权真实测试后，通过环境变量开启发送。
+auth:
+  sms:
+    enabled: ${AUTH_SMS_ENABLED:false}
+    local-switch: true
+
+# 阿里云短信认证快速测试配置。RAM 密钥由本机密钥文件或进程环境提供。
+ALIYUN_SMS_SIGN_NAME: 恒创联众
+ALIYUN_SMS_TEMPLATE_CODE: "100001"
+ALIYUN_SMS_SCHEME_NAME: 默认方案
+
+# local 配置仅监听本机回环地址。
+server:
+  address: 127.0.0.1
+
+practice:
+  trust-local-upload-proxy: true

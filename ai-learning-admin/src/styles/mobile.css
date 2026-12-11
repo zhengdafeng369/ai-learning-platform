@@ -1,0 +1,65 @@
+@media (max-width: 720px) {
+  .layout-header {
+    padding-top: env(safe-area-inset-top);
+    box-sizing: content-box;
+  }
+
+  .layout-main .layout-content {
+    padding: 12px max(12px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+
+  .el-dialog {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+    margin-top: max(12px, env(safe-area-inset-top)) !important;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  .el-dialog__footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .el-dialog__footer .el-button { margin: 0; min-height: 42px; }
+  .mobile-paper-form .el-form-item { display: block; }
+  .mobile-paper-form .el-form-item__label { width: auto !important; height: auto; }
+  .mobile-paper-form .el-form-item__content { margin-left: 0 !important; }
+  .mobile-paper-form .el-upload, .mobile-paper-form .el-upload-dragger { width: 100%; }
+  .mobile-paper-form .el-input__inner, .mobile-paper-form .el-select__wrapper { font-size: 16px; }
+  .el-dialog.paper-scan-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0 !important;
+    border-radius: 0;
+    padding-top: max(16px, env(safe-area-inset-top));
+  }
+}
+
+.el-dialog.paper-scan-live { background: #142920; color: #f2fbf4; }
+.el-dialog.paper-scan-live .el-dialog__title { color: #f2fbf4; }
+.el-dialog.paper-scan-live .el-dialog__body { padding-top: 4px; }
+.el-dialog.paper-scan-live .el-dialog__headerbtn .el-dialog__close { color: #d9efe0; }
+
+@media (max-width: 720px) {
+  .el-dialog.paper-scan-live { display: flex; flex-direction: column; }
+  .el-dialog.paper-scan-live .el-dialog__body { display: flex; flex: 1; min-height: 0; }
+  .paper-scan-live .scanner-live { width: 100%; min-height: 0; }
+}
+
+@media (max-width: 720px) {
+  .el-dialog.paper-scan-live {
+    padding: max(8px, env(safe-area-inset-top)) 0 max(8px, env(safe-area-inset-bottom));
+  }
+  .paper-scan-live .el-dialog__header { padding: 0 16px 4px; }
+  .paper-scan-live .el-dialog__body { padding: 0; }
+  .paper-scan-live .scanner-live { gap: 4px; }
+  .paper-scan-live .scan-viewport { border: 0; border-radius: 0; }
+  .paper-scan-live .scan-mode, .paper-scan-live .scan-controls { padding-inline: 12px; }
+}

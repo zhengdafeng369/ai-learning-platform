@@ -1,0 +1,382 @@
+package com.ai.learning.modules.practice.assignment;
+
+import com.ai.learning.modules.practice.SubjectRules;
+import com.ai.learning.framework.common.TenantContext;
+import com.ai.learning.framework.exception.BusinessException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.SimpleJdbcInsert;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import com.ai.learning.modules.practice.service.PracticeAccess;
+import java.util.List;
+import java.util.Map;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ClassPaperAssignments {
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final PracticeAccess access;
+
+    public record Summary(String id, String title, String className, String publishedAt, String practiceId, LocalDateTime dueAt, String subject, Integer practiceStatus, boolean practicePartial) {}
+    public record ClassOption(String id, String name) {}
+    public record Submission(String studentId, String name, String submittedAt) {}
+    public record Draft(String title, JsonNode state) {}
+    public record Heading(String title, String subject, Long previousPracticeId) {}
+    public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure) {}
+
+    record Actor(long id, long tenant) {}
+    Actor actor(String role) {
+        Long tenant = TenantContext.getTenantId();
+        if (!role.equals(TenantContext.getTenantName()) || tenant == null || tenant <= 0) {
+            throw new BusinessException("当前账号无权操作班级试卷");
+        }
+        return new Actor((Long) SecurityContextHolder.getContext().getAuthentication().getPrincipal(), tenant);
+    }
+
+    public List<ClassOption> classes() {
+        Actor teacher = actor("TEACHER");
+        return db.query("""
+            SELECT DISTINCT c.id, c.class_name FROM t_class c
+            JOIN t_class_user m ON m.class_id=c.id AND m.tenant_id=c.tenant_id
+            WHERE c.tenant_id=? AND c.deleted=0 AND m.user_id=? AND m.status=1
+              AND m.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
+            ORDER BY c.class_name, c.id
+            """, (rs, n) -> new ClassOption(rs.getString(1), rs.getString(2)), teacher.tenant, teacher.id);
+    }
+
+    public List<Summary> teacherPapers() {
+        Actor teacher = actor("TEACHER");
+        return db.query("""
+            SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE FROM t_class_paper_assignment a
+            LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
+            WHERE a.tenant_id=? AND a.teacher_id=? ORDER BY a.updated_at DESC, a.id DESC
+            """, this::summary, teacher.tenant, teacher.id);
+    }
+
+    public List<Summary> studentPapers() {
+        Actor student = actor("STUDENT");
+        return db.query("""
+            SELECT a.id,a.title,c.class_name,a.published_at,s.practice_id,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),p.status,
+                   p.status=2 AND (NULLIF(p.failed_pages,'') IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM t_student_answer a WHERE a.exam_activity_id=p.id
+                           AND a.student_code=p.student_code AND a.grade_status='ungraded'))
+            FROM t_class_paper_submission s
+            JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+            LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
+            LEFT JOIN t_practice p ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
+            WHERE a.tenant_id=? AND s.student_id=? AND a.published_at IS NOT NULL
+            ORDER BY a.published_at DESC,a.id DESC
+            """, this::summary, student.tenant, student.id);
+    }
+
+    private Summary summary(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Summary(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getObject(6, LocalDateTime.class),
+                SubjectRules.schoolSubject(java.util.Objects.toString(rs.getString(7), "JHighSchool_Math")), rs.getObject(8, Integer.class), rs.getBoolean(9));
+    }
+
+    public record ClassReport(String assignmentId, String className, String title, long assigned, long submitted,
+                              long completed, long failed, long correct, long wrong, long partial, JsonNode questionTypes, JsonNode commonMistakes) {}
+
+    public List<ClassReport> reports(String className) {
+        var account = access.current();
+        if (!account.platform() && !account.institutionAdmin()) throw new BusinessException("无权查看班级报告");
+        return db.query("""
+                WITH papers AS (
+                    SELECT a.id, a.tenant_id, a.title, c.class_name
+                    FROM t_class_paper_assignment a JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
+                    WHERE a.published_at IS NOT NULL AND c.deleted=0 AND (? OR a.tenant_id=?)
+                      AND LOCATE(?, c.class_name)>0
+                    ORDER BY a.published_at DESC, a.id DESC LIMIT 100
+                ), submissions AS (
+                    SELECT a.id, s.student_id, s.practice_id, p.status, p.student_code,
+                           p.status=2 AND (NULLIF(p.failed_pages,'') IS NOT NULL OR EXISTS (
+                               SELECT 1 FROM t_student_answer answer WHERE answer.exam_activity_id=p.id
+                                 AND answer.student_code=p.student_code AND answer.grade_status='ungraded')) AS partial
+                    FROM papers a
+                    JOIN t_class_paper_submission s ON s.assignment_id=a.id
+                    LEFT JOIN t_practice p ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
+                ), graded_answers AS (
+                    SELECT s.id, q.type, q.question_no,
+                        CASE WHEN a.is_correct=1 AND COALESCE(a.grade_status,'') NOT IN ('ungraded','blank')
+                             THEN 1 ELSE 0 END AS correct,
+                        CASE WHEN
+                """ + com.ai.learning.modules.practice.service.LearningHistory.MISTAKE + """
+                             THEN 1 ELSE 0 END AS wrong
+                    FROM submissions s JOIN t_student_answer a ON a.exam_activity_id=s.practice_id AND a.student_code=s.student_code
+                    JOIN t_question q ON q.id=a.question_id AND q.exam_activity_id=s.practice_id AND q.deleted=0
+                    WHERE s.status=2
+                ), outcomes AS (
+                    SELECT id, SUM(correct) AS correct, SUM(wrong) AS wrong FROM graded_answers GROUP BY id
+                ), by_type AS (
+                    SELECT id, type, SUM(correct) AS correct, SUM(wrong) AS wrong FROM graded_answers GROUP BY id, type
+                ), by_question AS (
+                    SELECT id, question_no, SUM(wrong) AS wrong FROM graded_answers
+                    GROUP BY id, question_no HAVING SUM(wrong)>1
+                ), types AS (
+                    SELECT id, JSON_ARRAYAGG(JSON_OBJECT('type',type,'correct',correct,'wrong',wrong)) AS details
+                    FROM by_type GROUP BY id
+                ), common_mistakes AS (
+                    SELECT id, JSON_ARRAYAGG(JSON_OBJECT('questionNo',question_no,'wrong',wrong)) AS details
+                    FROM by_question GROUP BY id
+                ), counts AS (
+                    SELECT id, COUNT(*) AS assigned, COUNT(practice_id) AS submitted,
+                           SUM(status=2 AND NOT partial) AS completed, SUM(status=3) AS failed, SUM(partial) AS partial
+                    FROM submissions GROUP BY id
+                )
+                SELECT p.id, p.class_name, p.title, c.assigned, c.submitted, c.completed, c.failed, o.correct, o.wrong, c.partial,
+                       COALESCE(t.details, JSON_ARRAY()), COALESCE(m.details, JSON_ARRAY())
+                FROM papers p LEFT JOIN counts c ON c.id=p.id LEFT JOIN outcomes o ON o.id=p.id
+                LEFT JOIN types t ON t.id=p.id LEFT JOIN common_mistakes m ON m.id=p.id
+                ORDER BY p.id DESC
+                """, (rs, row) -> new ClassReport(rs.getString(1), rs.getString(2), rs.getString(3),
+                rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getLong(9),
+                rs.getLong(10), parse(rs.getString(11)), parse(rs.getString(12))),
+                account.platform(), account.tenant(),
+                className == null || className.isBlank() ? "" : className.strip());
+    }
+
+    public Draft draft(long id) {
+        return readDraft(id, actor("TEACHER"), false);
+    }
+
+    private Draft readDraft(long id, Actor teacher, boolean lock) {
+        return db.query("""
+            SELECT title,draft FROM t_class_paper_assignment
+            WHERE id=? AND tenant_id=? AND teacher_id=? AND published_at IS NULL
+            """ + (lock ? " FOR UPDATE" : ""), (rs, n) -> new Draft(rs.getString(1), parse(rs.getString(2))), id, teacher.tenant, teacher.id)
+            .stream().findFirst().orElseThrow(() -> new BusinessException("草稿不存在或已发布"));
+    }
+
+    public String save(Long id, Draft draft) {
+        Actor teacher = actor("TEACHER");
+        String title = draft.title() == null ? "" : draft.title().strip();
+        if (title.isEmpty() || title.length() > 120 || draft.state() == null || !draft.state().isObject()) {
+            throw new BusinessException("请输入 1–120 字的试卷名称并保留组卷草稿");
+        }
+        SubjectRules.schoolSubject(draft.state().path("subject").asText("JHighSchool_Math"));
+        String content = draft.state().toString();
+        if (content.length() > 1_000_000) throw new BusinessException("草稿内容过大");
+        if (id == null) {
+            id = new SimpleJdbcInsert(db).withTableName("t_class_paper_assignment")
+                    .usingColumns("tenant_id", "teacher_id", "title", "draft").usingGeneratedKeyColumns("id")
+                    .executeAndReturnKey(Map.of("tenant_id", teacher.tenant, "teacher_id", teacher.id,
+                            "title", title, "draft", content)).longValue();
+        } else if (db.update("""
+                UPDATE t_class_paper_assignment SET title=?, draft=?, updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND tenant_id=? AND teacher_id=? AND published_at IS NULL
+                """, title, content, id, teacher.tenant, teacher.id) != 1) {
+            throw new BusinessException("草稿不存在或已发布");
+        }
+        log.info("班级试卷草稿保存 tenantId={}, teacherId={}, assignmentId={}", teacher.tenant, teacher.id, id);
+        return id.toString();
+    }
+
+    /** 发布时固定名单和试卷，后续交卷状态通过名单与练习编号关联。 */
+    @Transactional
+    public void publish(long id, long classId) {
+        Actor teacher = actor("TEACHER");
+        if (classes().stream().noneMatch(c -> c.id().equals(Long.toString(classId)))) {
+            throw new BusinessException("请选择自己任教的班级");
+        }
+        Draft draft = readDraft(id, teacher, true);
+        questions(draft.state());
+        if (db.update("""
+            UPDATE t_class_paper_assignment SET class_id=?,published_at=CURRENT_TIMESTAMP
+            WHERE id=? AND tenant_id=? AND teacher_id=? AND published_at IS NULL
+            """, classId, id, teacher.tenant, teacher.id) != 1) {
+            throw new BusinessException("草稿已更新或发布，请重新打开");
+        }
+        int count = db.update("""
+            INSERT INTO t_class_paper_submission(assignment_id,student_id,student_name)
+            SELECT DISTINCT ?,u.id,u.user_name FROM t_class_user m
+            JOIN t_user u ON u.id=m.user_id AND u.tenant_id=m.tenant_id
+            WHERE m.class_id=? AND m.tenant_id=? AND m.status=1 AND m.role_type='STUDENT'
+              AND u.role='STUDENT' AND u.status=1 AND u.deleted=0
+            """, id, classId, teacher.tenant);
+        if (count == 0) throw new BusinessException("该班级暂无可交卷学生");
+        log.info("班级试卷发布 tenantId={}, teacherId={}, assignmentId={}, classId={}, students={}",
+                teacher.tenant, teacher.id, id, classId, count);
+    }
+
+    /** 可分配给班级名单或教师已绑定的学生，所有查询都限定在当前机构。 */
+    public List<PracticeAccess.Student> assignableStudents() {
+        Actor teacher = actor("TEACHER");
+        var students = new java.util.LinkedHashMap<String, PracticeAccess.Student>();
+        access.directlyManagedStudents(access.current()).forEach(student -> students.put(student.id(), student));
+        db.query("""
+            SELECT DISTINCT u.id,u.user_name FROM t_user u
+            JOIN t_class_user s ON s.user_id=u.id AND s.tenant_id=u.tenant_id
+            JOIN t_class c ON c.id=s.class_id AND c.tenant_id=s.tenant_id
+            JOIN t_class_user t ON t.class_id=c.id AND t.tenant_id=c.tenant_id
+            WHERE u.tenant_id=? AND t.user_id=? AND c.deleted=0 AND u.deleted=0 AND u.status=1 AND u.role='STUDENT'
+              AND s.role_type='STUDENT' AND s.status=1 AND t.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER') AND t.status=1
+            ORDER BY u.user_name,u.id
+            """, (rs, n) -> new PracticeAccess.Student(rs.getString(1), rs.getString(2)), teacher.tenant, teacher.id)
+            .forEach(student -> students.put(student.id(), student));
+        return List.copyOf(students.values());
+    }
+
+    @Transactional
+    public String assignFavorite(long favoriteId, long studentId, String title, LocalDateTime due) {
+        return assignFavorite(favoriteId, List.of(studentId), title, due);
+    }
+
+    /** 一份练习共享同一截止时间，名单、通知在同一事务中提交。 */
+    @Transactional
+    public String assignFavorite(long favoriteId, List<Long> studentIds, String title, LocalDateTime due) {
+        Actor teacher = actor("TEACHER");
+        if (due == null || !due.isAfter(shanghaiNow()) || title == null || title.isBlank() || title.length() > 90) {
+            throw new BusinessException("请填写 1–90 字练习名称和未来的截止时间");
+        }
+        if (studentIds == null || studentIds.isEmpty() || studentIds.stream().anyMatch(java.util.Objects::isNull))
+            throw new BusinessException("请至少选择一名学生");
+        var recipients = new java.util.LinkedHashSet<>(studentIds);
+        var allowed = assignableStudents().stream().map(student -> Long.valueOf(student.id())).collect(java.util.stream.Collectors.toSet());
+        if (!allowed.containsAll(recipients)) throw new BusinessException("请选择本人负责的学生");
+        JsonNode exercise = db.query("""
+            SELECT JSON_REMOVE(question,'$.sourcePracticeId','$.sourceQuestionId')
+            FROM t_teacher_question_favorite WHERE id=? AND teacher_id=? AND tenant_id=?
+            """, (rs, n) -> parse(rs.getString(1)), favoriteId, teacher.id, teacher.tenant)
+            .stream().findFirst().orElseThrow(() -> new BusinessException("收藏题不存在"));
+        if (exercise.path("needsFigure").asBoolean() && !exercise.path("shape").isObject() && !exercise.path("figure").isObject()) {
+            throw new BusinessException("该题依赖图形，请先补齐可打印的题图");
+        }
+        var state = json.createObjectNode().put("subject", exercise.path("subject").asText("JHighSchool_Math"));
+        var blueprint = state.putObject("blueprint");
+        blueprint.putArray("rows").addObject().put("id", 1).put("type", exercise.path("type").asText()).put("score", 10);
+        blueprint.putArray("items").addObject().put("id", 1).set("exercise", exercise);
+        questions(state);
+        long id = Long.parseLong(save(null, new Draft(title, state)));
+        db.update("UPDATE t_class_paper_assignment SET published_at=CURRENT_TIMESTAMP,due_at=? WHERE id=?", due, id);
+        var notice = new SimpleJdbcInsert(db).withTableName("t_system_notice")
+                .usingColumns("scope_id", "audience", "title", "body").usingGeneratedKeyColumns("id");
+        for (long studentId : recipients) {
+            if (db.update("""
+                INSERT INTO t_class_paper_submission(assignment_id,student_id,student_name)
+                SELECT ?,id,user_name FROM t_user WHERE id=? AND tenant_id=? AND deleted=0 AND status=1 AND role='STUDENT'
+                """, id, studentId, teacher.tenant) != 1) throw new BusinessException("学生账号已停用或移出机构");
+            long noticeId = notice.executeAndReturnKey(Map.of("scope_id", teacher.tenant, "audience", "STUDENT",
+                    "title", "新练习：" + title.strip(), "body", "请于北京时间 " + due.toString().replace('T', ' ')
+                            + " 前到「智能批改 → 班级试卷与练习」下载并提交纸质练习。")).longValue();
+            db.update("INSERT INTO t_class_paper_notice_target(notice_id,student_id) VALUES (?,?)", noticeId, studentId);
+        }
+        log.info("收藏题分配 tenantId={}, teacherId={}, favoriteId={}, assignmentId={}, recipientCount={}",
+                teacher.tenant, teacher.id, favoriteId, id, recipients.size());
+        return Long.toString(id);
+    }
+
+    private static LocalDateTime shanghaiNow() {
+        return LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
+    }
+
+    public List<Submission> submissions(long id) {
+        Actor teacher = actor("TEACHER");
+        return db.query("""
+            SELECT s.student_id,s.student_name,s.submitted_at FROM t_class_paper_submission s
+            JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+            WHERE a.id=? AND a.tenant_id=? AND a.teacher_id=?
+            ORDER BY s.student_name,s.student_id
+            """, (rs, n) -> new Submission(rs.getString(1), rs.getString(2), rs.getString(3)),
+                id, teacher.tenant, teacher.id);
+    }
+
+    public List<Question> studentQuestions(long id) {
+        Actor student = actor("STUDENT");
+        return db.query("""
+            SELECT a.draft FROM t_class_paper_submission s JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+            WHERE a.id=? AND a.tenant_id=? AND s.student_id=? AND a.published_at IS NOT NULL
+            """, (rs, n) -> questions(parse(rs.getString(1))), id, student.tenant, student.id)
+            .stream().findFirst().orElseThrow(() -> new BusinessException("试卷不存在或未发布给你"));
+    }
+
+    /** 与批改任务登记共用事务，锁定名单行，重复上传只保留第一次提交。 */
+    public Heading lockForUpload(long id) {
+        Actor student = actor("STUDENT");
+        return db.query("""
+            SELECT a.title,s.practice_id,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),p.status
+            FROM t_class_paper_submission s
+            JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+            LEFT JOIN t_practice p ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
+            WHERE a.id=? AND a.tenant_id=? AND s.student_id=? AND a.published_at IS NOT NULL FOR UPDATE
+            """, (rs, n) -> {
+                Long previous = rs.getObject(2, Long.class);
+                if (previous != null && !Integer.valueOf(3).equals(rs.getObject(5, Integer.class)))
+                    throw new BusinessException("这份试卷已经提交，可到批改记录查看");
+                LocalDateTime due = rs.getObject(3, LocalDateTime.class);
+                if (previous == null && due != null && !due.isAfter(shanghaiNow()))
+                    throw new BusinessException("已超过练习截止时间");
+                return new Heading(rs.getString(1), SubjectRules.schoolSubject(
+                        java.util.Objects.toString(rs.getString(4), "JHighSchool_Math")), previous);
+            }, id, student.tenant, student.id).stream().findFirst()
+                .orElseThrow(() -> new BusinessException("试卷不存在或未发布给你"));
+    }
+
+    public void markSubmitted(long id, long practiceId) {
+        markSubmitted(id, practiceId, null);
+    }
+
+    public void markSubmitted(long id, long practiceId, Long previousPracticeId) {
+        Actor student = actor("STUDENT");
+        if (db.update("""
+            UPDATE t_class_paper_submission SET practice_id=?, submitted_at=COALESCE(submitted_at,CURRENT_TIMESTAMP)
+            WHERE assignment_id=? AND student_id=? AND practice_id <=> ?
+            """, practiceId, id, student.id, previousPracticeId) != 1) throw new BusinessException("交卷状态更新失败");
+        log.info("班级试卷交卷 tenantId={}, studentId={}, assignmentId={}, practiceId={}",
+                student.tenant, student.id, id, practiceId);
+    }
+
+    JsonNode parse(String raw) {
+        try {
+            return json.readTree(raw);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("无法读取组卷草稿", e);
+        }
+    }
+
+    /** 学生只接收题干、选项、题型、分值和安全的题图结构。 */
+    private List<Question> questions(JsonNode state) {
+        JsonNode rows = state.path("blueprint").path("rows");
+        JsonNode items = state.path("blueprint").path("items");
+        if (!rows.isArray() || !items.isArray() || rows.isEmpty() || rows.size() > 100 || rows.size() != items.size()) {
+            throw new BusinessException("请生成完整试卷，补齐题位后再发布");
+        }
+        List<Question> result = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            JsonNode row = rows.get(i);
+            JsonNode item = items.get(i);
+            JsonNode exercise = item.path("exercise");
+            String type = row.path("type").asText();
+            double score = row.path("score").asDouble();
+            String stem = exercise.path("stem").asText();
+            if (row.path("id").asInt() != i + 1 || item.path("id").asInt() != i + 1
+                    || stem.isBlank() || exercise.path("answer").asText().isBlank()
+                    || !List.of("选择题", "填空题", "解答题").contains(type) || score <= 0 || score > 1000) {
+                throw new BusinessException("试卷有无效题位，请补齐后再发布");
+            }
+            List<String> choices = new ArrayList<>();
+            exercise.path("choices").forEach(choice -> choices.add(choice.asText()));
+            if ("选择题".equals(type) && (choices.size() != 4 || choices.stream().anyMatch(String::isBlank))) {
+                throw new BusinessException("选择题必须有四个有效选项");
+            }
+            JsonNode shape = exercise.get("shape");
+            if (shape instanceof com.fasterxml.jackson.databind.node.ObjectNode geometry) {
+                var printable = geometry.deepCopy();
+                printable.remove("steps");
+                shape = printable;
+            }
+            result.add(new Question(i + 1, type, score, stem, choices, shape, exercise.get("figure")));
+        }
+        return result;
+    }
+}

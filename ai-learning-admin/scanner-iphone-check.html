@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="app">正在加载相机联调…</div>
+<script>
+  (function () {
+    var run = new URLSearchParams(location.search).get('run') || '';
+    var session = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    var sequence = 0;
+    var delivery = Promise.resolve();
+    // 每次打开页面使用独立会话，按顺序送出诊断，便于定位真机复测。
+    window.scanProbeSend = function (data) {
+      var params = new URLSearchParams(Object.assign({}, data, { run: run, session: session, seq: ++sequence }));
+      delivery = delivery.then(function () {
+        return fetch('/__scan_observe_7162?' + params, { cache: 'no-store', keepalive: true });
+      }).catch(function () {});
+    };
+    function signal(stage) { window.scanProbeSend({stage: stage}); }
+    window.scanProbeSignal = signal;
+    signal('html-ready');
+    window.addEventListener('error', function (event) {
+      signal(event.target && event.target.tagName === 'SCRIPT' ? 'script-load-error' : 'page-script-error');
+    }, true);
+    window.addEventListener('unhandledrejection', function () { signal('page-promise-error'); });
+  })();
+</script>
+<script type="module">
+import {createApp,h,ref} from 'vue'
+import ElementPlus from 'element-plus'
+import 'element-plus/dist/index.css'
+import '/src/styles/mobile.css'
+import Scanner from '/src/components/documentScanner/DocumentScanner.vue'
+window.scanProbeSignal('module-ready')
+const App={setup(){
+ const sample=ref('等待开启相机')
+ return ()=>h('main',{style:'padding:20px'},[
+  h('h1','五彩石相机联调 · run=' + (new URLSearchParams(location.search).get('run') || '未指定')),h('p','对准测试纸张。只记录画面尺寸、边框和对焦能力，不保存或上传图像。'),
+  h(Scanner,{capacity:6,onDiagnostic: data=>{
+    sample.value=JSON.stringify(data)
+    window.scanProbeSend(data)
+  }}),h('p',sample.value)])
+}}
+createApp(App).use(ElementPlus).mount('#app')
+</script>
+</html>

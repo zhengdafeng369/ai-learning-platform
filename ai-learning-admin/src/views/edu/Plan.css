@@ -1,0 +1,13 @@
+/* 页面样式由 Vue scoped 编译限定在当前业务页面。 */
+.plans { padding: var(--admin-list-padding, 20px); }
+.page-head, .head-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.page-head { justify-content: space-between; margin-bottom: 18px; }
+.page-head h2 { margin: 0 0 6px; }
+.page-head p, .context { color: var(--el-text-color-secondary); margin: 0; }
+.context { margin-bottom: 16px; }
+.filters .el-select { width: 160px; }
+.assignment-planned { color: #176340; font-weight: 600; }
+.assignment-changed { color: #ac2727; font-weight: 600; }
+.assignment-tag { margin-left: 8px; }
+.student-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.operation-time { margin-left: 8px; color: var(--el-text-color-secondary); }

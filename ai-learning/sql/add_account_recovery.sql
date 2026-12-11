@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS t_account_recovery (
+    user_id BIGINT NOT NULL PRIMARY KEY,
+    verified_email VARCHAR(100) NOT NULL,
+    password_reset BOOLEAN NOT NULL DEFAULT FALSE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

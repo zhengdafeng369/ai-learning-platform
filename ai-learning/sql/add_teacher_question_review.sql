@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS t_teacher_question_review (
+    id CHAR(36) PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    reviewer_id BIGINT NOT NULL,
+    slot_id INT NOT NULL,
+    original_json JSON NOT NULL,
+    blueprint_json JSON NOT NULL,
+    exercise_json JSON NULL,
+    knowledge_json JSON NULL,
+    primary_knowledge_id BIGINT NULL,
+    topic_key CHAR(64) NULL,
+    question_type VARCHAR(12) NULL,
+    difficulty TINYINT NULL,
+    stem_hash CHAR(64) NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    verified_at DATETIME(6) NULL,
+    UNIQUE KEY uq_reviewed_question_stem (tenant_id, stem_hash),
+    KEY idx_reviewed_topic (tenant_id,topic_key,question_type,difficulty),
+    KEY idx_reviewed_primary (tenant_id,primary_knowledge_id,question_type,difficulty)
+);

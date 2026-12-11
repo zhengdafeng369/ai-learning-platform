@@ -1,0 +1,93 @@
+{
+  "id": "2026-national-ii-four-page-verified",
+  "subject": "SHighSchool_Math",
+  "paper_fingerprints": [
+    "c29e0eea338f15c35b05e84715aaa6c30daadedd0e98317e23eaec8f9013d447"
+  ],
+  "questions": {
+    "4": {
+      "type": "单选题",
+      "score": 5,
+      "material_complete": true,
+      "content": "设双曲线 C：x²/a²−y²/b²=1（a>0，b>0）经过 (1,0) 和 (√7/2,3)，求 C 的渐近线方程。",
+      "options": [
+        {
+          "label": "A",
+          "text": "y=±3√2x"
+        },
+        {
+          "label": "B",
+          "text": "y=±2√3x"
+        },
+        {
+          "label": "C",
+          "text": "y=±√3x/6"
+        },
+        {
+          "label": "D",
+          "text": "y=±√2x/6"
+        }
+      ],
+      "standard_answer": "B",
+      "solution_steps": [
+        "代入 (1,0)，得 a²=1。",
+        "代入 (√7/2,3)，得 7/4−9/b²=1，故 b²=12。",
+        "渐近线为 y=±(b/a)x，即 y=±2√3x。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "双曲线的几何性质"
+        }
+      ]
+    },
+    "16": {
+      "type": "问答题",
+      "score": 15,
+      "material_complete": true,
+      "content": "三棱锥 A−BCD 中，E 在 BD 上，AE⊥CE，AE⊥DE，CD⊥AD。（1）证明 CD⊥AB；（2）若 DE=2，BE=1，AE=√2，CD=2√3，求直线 AD 与平面 ABC 所成角的正弦值。",
+      "figure_description": "E 位于棱 BD 上，AE 垂直于底面 BCD；CD 与 AD 垂直。",
+      "standard_answer": "（1）CD⊥AB；（2）√6/3。",
+      "solution_steps": [
+        "AE 同时垂直底面内相交的 CE、DE，故 AE⊥平面 BCD，从而 CD⊥AE。再由 CD⊥AD，得 CD⊥平面 ABD，因此 CD⊥AB。",
+        "取 D 为原点，令 B=(3,0,0)、C=(0,2√3,0)、A=(2,0,√2)，取平面 ABC 的法向量 n=(2,√3,√2)。",
+        "AD 的方向向量可取 (−2,0,−√2)。向量点积绝对值为 6，模长乘积为 3√6，所求正弦为 √6/3。"
+      ],
+      "knowledge_points": [
+        {
+          "name": "线面垂直的判定"
+        },
+        {
+          "name": "空间向量与线面角"
+        }
+      ]
+    },
+    "1": {
+      "type": "单选题",
+      "score": 5,
+      "material_complete": true,
+      "content": "(1−3i)² =",
+      "options": [
+        {
+          "label": "A",
+          "text": "−8+6i"
+        },
+        {
+          "label": "B",
+          "text": "−8−6i"
+        },
+        {
+          "label": "C",
+          "text": "8+6i"
+        },
+        {
+          "label": "D",
+          "text": "8−6i"
+        }
+      ],
+      "standard_answer": "B",
+      "solution_steps": [
+        "展开 (1−3i)²=1−6i+9i²。由 i²=−1 得 −8−6i，选 B。"
+      ]
+    }
+  }
+}

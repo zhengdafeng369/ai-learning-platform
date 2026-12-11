@@ -1,0 +1,12 @@
+/* Vue 的 scoped 样式限定在当前页面组件。 */
+.class-container { padding:20px; max-width:1400px; .search-card{margin-bottom:16px} .table-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;.table-title{font-size:16px;font-weight:600}} .card-title{font-size:16px;font-weight:600} }
+.class-header-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.class-header-actions .el-button { margin-left:0; }
+
+.class-statistics { margin-bottom: 16px; }
+.class-container.role-workspace {
+  padding: 0;
+  max-width: 1320px;
+  .search-card, .class-statistics { margin-bottom: 0; }
+  .class-statistics { order: 1; }
+}

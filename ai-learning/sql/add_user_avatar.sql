@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS t_user_avatar (
+    user_id BIGINT NOT NULL PRIMARY KEY,
+    avatar_png MEDIUMBLOB NOT NULL
+);
