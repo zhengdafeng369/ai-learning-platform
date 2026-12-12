@@ -360,6 +360,7 @@ def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
             "confidence": 1.0,
             "_page_text": page_text,
             "_handed_text": handed_text,
+            "figures": _figure_regions(cr.get("figure_detection_result")),
         })
 
     logger.info("切题API返回 %d 题 (subject_type=%s, department_type=%s, orientation=%s, dewarp=%s)",
@@ -375,3 +376,48 @@ def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
         "image_width": img_w,
         "image_height": img_h,
     }
+
+
+# ClassName 枚举：0其他/1表格/2流程图/3化学式/4坐标图/5柱状图/6数轴/
+# 7几何图形/8电路图/9竖式/10饼图/11背景
+FIGURE_CLASS_MAP = {
+    "0": "其他", "1": "表格", "2": "流程图", "3": "化学式", "4": "坐标图",
+    "5": "柱状图", "6": "数轴", "7": "几何图形", "8": "电路图", "9": "竖式",
+    "10": "饼图", "11": "背景",
+}
+
+# 表格的单元格文字已在 page_text 里，背景是整页底图，这两类做图形描述没有收益
+FIGURE_SKIP_CLASSES = {"背景"}
+
+
+def _figure_regions(figure_results) -> List[Dict[str, Any]]:
+    """把 figure_detection_result 转成待裁剪的图形区域。
+
+    切题API只给图形类别和置信度，没有图内语义；下游按坐标裁出图形区域，
+    再交给视觉模型描述，图表题才不会因为"看不到图"被判无法作答。
+    """
+    regions = []
+    for item in figure_results or []:
+        if not isinstance(item, dict):
+            continue
+        pts = item.get("figure_points") or []
+        if len(pts) < 4:
+            continue
+        xs = [float(p.get("x", 0)) for p in pts]
+        ys = [float(p.get("y", 0)) for p in pts]
+        class_name = FIGURE_CLASS_MAP.get(str(item.get("class_name", "0")), "其他")
+        if class_name in FIGURE_SKIP_CLASSES:
+            continue
+        try:
+            score = float(item.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score < 0.5:
+            # 低置信度图形区域裁出来多半是噪声，不进入图形描述
+            continue
+        regions.append({
+            "class_name": class_name,
+            "score": score,
+            "bbox": [int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))],
+        })
+    return regions

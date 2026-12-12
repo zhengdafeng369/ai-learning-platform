@@ -57,6 +57,7 @@ has_figure / detect_subject 已抽到 app.utils.text_analysis 公共模块，
 # 标准库导入
 # ============================================================
 import re                     # 正则表达式，用于识别题号模式
+import io                     # 多图拼接时在内存中编码 PNG
 import os                     # 文件/进程操作（子进程隔离用到）
 import sys                    # 解释器路径（子进程启动用当前虚拟环境）
 import time                   # 计时器，记录各阶段处理耗时
@@ -135,6 +136,133 @@ def _pick_student_answer(question_type: str, handed_text: str) -> str:
     return ""
 
 
+# 切题API SubjectType → 图形描述提示词学科（1语文…9政治）
+_CUT_SUBJECT_NAMES = {
+    "1": "语文", "2": "数学", "3": "英语", "4": "物理", "5": "化学",
+    "6": "历史", "7": "地理", "8": "生物", "9": "政治",
+}
+
+# 数据类图形用通用提示词：坐标图/柱状图上没有"仪器、试剂、装置"，
+# 套学科提示词会答非所问
+_CUT_GENERIC_FIGURE_CLASSES = {
+    "坐标图", "柱状图", "饼图", "数轴", "流程图", "几何图形", "电路图", "竖式",
+}
+
+# 图形检测没命中时的兜底触发词：本账号的切题API目前不返回 figure_detection_result，
+# 只能靠题干里的"如图/下表/各图"等线索决定是否调视觉模型补图形描述
+_FIGURE_HINT = re.compile(
+    r"如图|下图|上图|图中|图像|曲线|折线|柱状图|坐标图|示意图|各图|图所|如图所|"
+    r"如表|表所示|下表|关系图|变化规律"
+)
+
+
+def _attach_figure_context(image, question, crop_dir, page_index, subject_type, token_collector=None):
+    """按 figure_detection_result 裁出图形并生成描述。
+
+    切题API只给图形类别和坐标，没有图内语义。不补描述时 DeepSeek 只能看到
+    题干里的"如图"两个字，图表题只能判成无法作答。
+
+    返回 True 表示已写入图形描述。
+    """
+    regions = [r for r in (question.get("figures") or [])
+               if isinstance(r.get("bbox"), list) and len(r["bbox"]) == 4
+               and float(r.get("score") or 0) >= 0.5]
+    height, width = image.shape[:2]
+    saved = []
+    for index, region in enumerate(regions[:4], 1):
+        x1, y1, x2, y2 = (int(v) for v in region["bbox"])
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 - x1 < 20 or y2 - y1 < 20:
+            continue
+        target = crop_dir / f"p{page_index}_第{question.get('number')}题_图{index}.png"
+        if OCRService._imwrite_safe(target, image[y1:y2, x1:x2].copy()):
+            saved.append({"path": target, "class_name": region.get("class_name") or "其他",
+                          "area": (x2 - x1) * (y2 - y1), "top": y1, "left": x1})
+    saved.sort(key=lambda item: (item["top"] // 40, item["left"]))
+    if saved:
+        # 必须是字符串：figure_paths 会 json.dumps 进 t_question.figure_paths
+        question["figure_paths"] = [str(item["path"]) for item in saved]
+        question["has_figure"] = True
+
+    # 描述对象：优先面积最大的检测框；没检测框时用题干切片兜底
+    source = max(saved, key=lambda item: item["area"]) if saved else None
+    if source is None:
+        if not _FIGURE_HINT.search(question.get("content") or ""):
+            return False
+        crop_path = question.get("crop_path")
+        if not crop_path:
+            return False
+        source = {"path": Path(crop_path), "class_name": "其他", "area": 0}
+
+    try:
+        client = OCRService._get_aliyun_client()
+        if not getattr(client, "vision_available", False):
+            logger.warning("图形描述跳过：视觉模型未配置 page=%d question=%s",
+                           page_index + 1, question.get("number"))
+            return False
+        if len(saved) >= 2:
+            # 选择题的选项本身就是多张图，只描述一张等于没给选项；
+            # 拼成一张并按阅读顺序编号，才能让模型把图和 A/B/C/D 对上
+            payload = _figure_montage(saved)
+            if not payload:
+                return False
+            description = (client.analyze_paper(
+                "data:image/png;base64," + base64.b64encode(payload).decode(),
+                f"这是同一道题里的 {len(saved)} 个图形区域，已按阅读顺序在左上角标号为 1..{len(saved)}"
+                "（选择题的选项图通常与 A/B/C/D 一一对应）。"
+                "请逐个描述每个图形的坐标轴、标注、曲线走势和关键数据，保留编号；"
+                "不要解题，不要合并编号，看不清就说看不清。",
+                token_collector=token_collector, stage="vision_figure") or "").strip()
+        else:
+            payload = OCRService._encode_crop_to_png_bytes(cv2.imread(str(source["path"])))
+            if not payload:
+                return False
+            prompt_subject = ("通用" if source["class_name"] in _CUT_GENERIC_FIGURE_CLASSES
+                              else _CUT_SUBJECT_NAMES.get(str(subject_type or ""), "通用"))
+            description = (client.describe_figure(
+                "data:image/png;base64," + base64.b64encode(payload).decode(),
+                prompt_subject, token_collector=token_collector) or "").strip()
+    except Exception as error:
+        logger.warning("图形描述失败 page=%d question=%s error=%s",
+                       page_index + 1, question.get("number"), type(error).__name__)
+        return False
+    if not description:
+        return False
+    question["figure_description"] = description
+    question["use_figure_description"] = True
+    return True
+
+
+def _figure_montage(saved) -> Optional[bytes]:
+    """把多张图形区域横向拼成一张，并在左上角标注序号，便于模型区分选项图。"""
+    from PIL import Image, ImageDraw
+    pieces = []
+    target_h = 320
+    for item in saved:
+        try:
+            with Image.open(item["path"]) as raw:
+                image = raw.convert("RGB")
+        except OSError:
+            continue
+        ratio = target_h / max(1, image.height)
+        pieces.append(image.resize((max(1, int(image.width * ratio)), target_h)))
+    if len(pieces) < 2:
+        return None
+    gap, label_h = 12, 26
+    canvas = Image.new("RGB", (sum(p.width for p in pieces) + gap * (len(pieces) - 1),
+                               target_h + label_h), "white")
+    draw = ImageDraw.Draw(canvas)
+    left = 0
+    for index, piece in enumerate(pieces, 1):
+        canvas.paste(piece, (left, label_h))
+        draw.text((left + 4, 4), str(index), fill=(200, 0, 0))
+        left += piece.width + gap
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 class OCRService:
     @staticmethod
     def recognize_with_seed_pipeline(image, semantic_cutter, recognizers):
@@ -158,7 +286,8 @@ class OCRService:
         return run_seed_pipeline_page(image, subject=subject, page_kind=page_kind)
 
     @staticmethod
-    def _recognize_with_seed(image_paths, *, split_questions=True, subject="", enable_handwriting=True):
+    def _recognize_with_seed(image_paths, *, split_questions=True, subject="", enable_handwriting=True,
+                             token_collector=None):
         """按现有批改结果结构汇总火山引擎 Seed 页面结果。
 
         Seed 链路和旧的整页 OCR 不同：先由模型定位题目，再逐题识别。
@@ -281,6 +410,9 @@ class OCRService:
                                 question["page_region"] = (x, y, right, bottom)
                             else:
                                 logger.warning("Seed 题目切片保存失败 page=%d question=%s", page_index + 1, number)
+                    # 图表题必须补图形描述，否则 DeepSeek 只看到"如图"，只能判无法作答
+                    _attach_figure_context(image, question, crop_dir, page_index,
+                                           cut_result.get("subject_type"), token_collector)
                     questions.append(question)
                 # 切题API本身不返回 page_diagnostics，无需追加；保留兼容旧 Seed 链路
                 if cut_result.get("page_diagnostics"):
@@ -374,6 +506,7 @@ class OCRService:
             return OCRService._recognize_with_seed(
                 image_paths, split_questions=split_questions,
                 subject=subject, enable_handwriting=enable_handwriting,
+                token_collector=token_collector,
             )
 
         # 走阿里云分支：可以处理多图、切题、手写、图形描述
