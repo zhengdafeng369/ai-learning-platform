@@ -118,6 +118,32 @@ def _parse_cut_response(resp: requests.Response) -> Dict[str, Any]:
     return body
 
 
+def _encode_jpeg(image: bytes, quality: int = 92) -> bytes:
+    """把入参图片统一转成 JPEG 再送切题API。
+
+    送 PNG 的 base64 体积约为 JPEG 的 2.3 倍（实测单页 2066KB vs 906KB），
+    文档推荐单图 ≤500KB，体积过大会显著拉长上传时间、提高断连与超时概率。
+    这里只换编码，不缩放、不裁剪，保证 cut_points 与后续本地裁剪
+    用的是同一像素坐标系。
+    """
+    array = np.frombuffer(image, dtype=np.uint8)
+    decoded = cv2.imdecode(array, cv2.IMREAD_COLOR)
+    if decoded is None:
+        return image
+    ok, buf = cv2.imencode(".jpg", decoded, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else image
+
+
+def _image_size(image: bytes) -> tuple:
+    """返回 (宽, 高)，解码失败返回空元组。"""
+    array = np.frombuffer(image, dtype=np.uint8)
+    decoded = cv2.imdecode(array, cv2.IMREAD_COLOR)
+    if decoded is None:
+        return ()
+    height, width = decoded.shape[:2]
+    return width, height
+
+
 def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 60, max_retries: int = 2) -> Dict[str, Any]:
     """调切题API，返回一页的切题结果。
 
@@ -129,17 +155,28 @@ def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 
         "subject_type": int,
         "department_type": int,
         "orientation": int,
+        "dewarp_strength": float,
+        "image_width": int,
+        "image_height": int,
     }
     """
     if not CUT_API_KEY or not CUT_BOT_ID:
         raise RuntimeError("未配置 VOLCENGINE_HOMEWORK_API_KEY 或 VOLCENGINE_HOMEWORK_BOT_ID")
 
-    data_url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
+    jpeg = _encode_jpeg(image)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
     payload = {
         "bot_id": CUT_BOT_ID,
         "image_base64": data_url,
         "cut_type": cut_type,
+        # 显式关闭两项默认开启的预处理：cut_points 基于预处理后的图，
+        # 而本地裁剪用的是送进去的这张原图。一旦矫正/转向生效，
+        # 坐标会整体偏移，切出来的图错位且不会报错。
+        "enable_image_dewarp": False,
+        "enable_orientation_classification": False,
     }
+    logger.info("切题API请求 image=%dx%d jpeg=%dKB",
+                *(_image_size(jpeg) or (0, 0)), len(jpeg) // 1024)
 
     last_error = None
     for attempt in range(max_retries + 1):
@@ -151,7 +188,7 @@ def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 
             if not result:
                 raise RuntimeError(f"切题API返回空: {json.dumps(body, ensure_ascii=False)[:200]}")
 
-            return _convert_cut_result(result, image)
+            return _convert_cut_result(result, jpeg)
 
         except (requests.ConnectionError, requests.Timeout, TruncatedResponseError) as e:
             # 只对"请求未到达"或"真截断"重试
@@ -206,6 +243,10 @@ _CHART_AXIS_LABELS = {
 }
 
 
+# 选项行：A. / B．/ C、/ D：开头，必须保留
+_OPTION_LINE = re.compile(r"^[A-H]\s*[.．、:：]")
+
+
 def _strip_chart_artifacts(text: str) -> str:
     """从切题API的 page_text 中剥离图表标注碎片。
 
@@ -215,36 +256,22 @@ def _strip_chart_artifacts(text: str) -> str:
     - 孤立的选项字母行（"A"、"B"、"C"、"D"）
     - 单独成行的短公式标签（"$T_{1}$"、"$p_{2}$"）
 
-    这些碎片不应该出现在题干正文里。题干正文通常到括号或问号结束。
+    ⚠️ 只做逐行过滤，不再"遇到第一个 () / ？ 就截断后续所有行"：
+    选择题的 A/B/C/D 选项、判断题的 (1)(2) 小问恰好都排在 () 后面，
+    截断会把它们整段丢掉，导致下游拿到"没有选项的选择题"。
     """
     if not text:
         return text
 
-    lines = text.split("\n")
     cleaned = []
-    # 题干正文结束标志：找到第一个完整句子的结尾（问号/括号/句号）
-    # 之后的碎片行大多是图表标注
-    stem_end_idx = -1
-    for i, line in enumerate(lines):
+    for line in text.split("\n"):
         stripped = line.strip()
-        if not stripped:
-            continue
-        # 检测题干正文结束：行末有括号 "()" 或 "（）" 或 "？" 或 "?"
-        if re.search(r"[（(]\s*[)）]\s*$|[？?]\s*$", stripped):
-            stem_end_idx = i
-            break
-
-    # 如果找到了题干结束位置，只保留到那一行
-    if stem_end_idx >= 0:
-        cleaned = lines[:stem_end_idx + 1]
-    else:
-        # 没找到明确结束标志，逐行过滤图表碎片
-        for line in lines:
-            stripped = line.strip()
-            if _is_chart_fragment(stripped):
-                continue
+        if stripped and _OPTION_LINE.match(stripped):
             cleaned.append(line)
-
+            continue
+        if _is_chart_fragment(stripped):
+            continue
+        cleaned.append(line)
     return "\n".join(cleaned).strip()
 
 
@@ -279,12 +306,23 @@ def _is_chart_fragment(line: str) -> bool:
     return False
 
 
+def _line_texts(lines: Any) -> List[str]:
+    """提取 OcrLineResult 列表里的 line_text（文档字段名，兼容旧的 text）。"""
+    texts = []
+    for line in lines or []:
+        if not isinstance(line, dict):
+            continue
+        value = line.get("line_text") or line.get("text") or ""
+        value = str(value).strip()
+        if value:
+            texts.append(value)
+    return texts
+
+
 def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
     """把 cut_results 转成项目内部格式。"""
-    # 取原图尺寸（API坐标基于 preprocessed_image_base64，先按原图处理）
-    array = np.frombuffer(image, dtype=np.uint8)
-    decoded = cv2.imdecode(array, cv2.IMREAD_COLOR)
-    img_h, img_w = decoded.shape[:2] if decoded is not None else (1000, 1000)
+    size = _image_size(image)
+    img_w, img_h = size if len(size) == 2 else (1000, 1000)
 
     cut_results = data.get("cut_results") or []
     questions = []
@@ -296,6 +334,11 @@ def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
         xs = [float(p.get("x", 0)) for p in pts]
         ys = [float(p.get("y", 0)) for p in pts]
         x1, y1, x2, y2 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
+        if x2 > img_w or y2 > img_h or x1 < 0 or y1 < 0:
+            # 坐标越界说明 cut_points 与送进去的图不是同一坐标系，
+            # 静默裁剪只会切出错位的图，必须留痕便于排查
+            logger.warning("切题坐标越界 bbox=(%d,%d,%d,%d) 图片=%dx%d，将按边界裁剪",
+                           x1, y1, x2, y2, img_w, img_h)
 
         ocr_result = cr.get("ocr_result") or {}
         page_text = ocr_result.get("page_text", "") or ""
@@ -306,9 +349,9 @@ def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
         qno_match = re.match(r"^\s*(\d+)[.、．]", page_text)
         qno = int(qno_match.group(1)) if qno_match else len(questions) + 1
 
-        # 学生手写答案实际由独立答题卡 OCR 提供（切题API不返回 handed_lines，只有 machine_lines）
-        # 保留 _handed_text 为空，由下游答题卡链路填充 student_answer
-        handed_text = ""
+        # 学生手写答案：文档 ocr_result.handed_lines 是手写逐行结果，
+        # 卷面直接作答的场景（无独立答题卡）只能从这里取。
+        handed_text = "\n".join(_line_texts(ocr_result.get("handed_lines")))
 
         questions.append({
             "number": qno,
@@ -319,12 +362,16 @@ def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
             "_handed_text": handed_text,
         })
 
-    logger.info("切题API返回 %d 题 (subject_type=%s, department_type=%s)",
-                len(questions), data.get("subject_type"), data.get("department_type"))
+    logger.info("切题API返回 %d 题 (subject_type=%s, department_type=%s, orientation=%s, dewarp=%s)",
+                len(questions), data.get("subject_type"), data.get("department_type"),
+                data.get("orientation"), data.get("dewarp_strength"))
 
     return {
         "questions": questions,
         "subject_type": data.get("subject_type"),
         "department_type": data.get("department_type"),
         "orientation": data.get("orientation", 0),
+        "dewarp_strength": data.get("dewarp_strength"),
+        "image_width": img_w,
+        "image_height": img_h,
     }

@@ -75,6 +75,7 @@ import numpy as np            # OpenCV 图片在内存中就是 np.ndarray
 # ============================================================
 from app.core.config import config                              # 全局配置
 from app.service.ocr import image_crops, question_blocks
+from app.service.ocr.choice_answers import CHOICE_TYPES, normalize_question_type
 from app.service.ocr.paddle_engine import process_paddle_ocr_with_confidence  # 本地 OCR 引擎
 from app.utils.image_preprocessor import ImagePreprocessor      # 图片保存工具
 from app.utils.paddle_text_formatter import format_ocr_text     # 文本排版整理
@@ -108,6 +109,30 @@ MAX_QUESTIONS = config.ocr.MAX_QUESTIONS
 OCR_ENGINE = config.OCR_ENGINE
 
 SHORT_CONTENT_LEN = config.ocr.SHORT_CONTENT_LEN
+
+
+def _pick_student_answer(question_type: str, handed_text: str) -> str:
+    """从切题API的 handed_lines 中提取可判分的作答。
+
+    handed_lines 是"题目区域内识别为手写"的逐行结果，会把图表刻度、
+    三段式表格里的印刷数字一起带出来。整段透传会让客观判分把这些标注
+    当成学生答案判错，所以只接收能确定作答形式的内容：
+    - 选择题：取 A-H 选项字母
+    - 判断题：取 √ / ×
+    - 其他题型：留空，仍由独立答题卡提供
+    """
+    if not handed_text:
+        return ""
+    kind = normalize_question_type(question_type)
+    if kind in CHOICE_TYPES:
+        # 先剔除 LaTeX 片段，避免把公式里的字母（如 $H_{2}O$ 的 H）当成选项
+        plain = re.sub(r"\$[^$\n]*\$", " ", handed_text)
+        letters = re.findall(r"(?<![A-Za-z])[A-H]{1,4}(?![A-Za-z])", plain.upper())
+        return "".join(dict.fromkeys("".join(letters)))
+    if kind == "判断题":
+        marks = re.findall(r"[√×✓✗]", handed_text)
+        return marks[0] if marks else ""
+    return ""
 
 
 class OCRService:
@@ -218,7 +243,11 @@ class OCRService:
                     handed_text = question.get("_handed_text") or ""
                     question.setdefault("content", page_text)
                     question.setdefault("handwriting_text", handed_text)
-                    question.setdefault("student_answer", handed_text)
+                    # handed_lines 会把图表/三段式表格里的印刷数字也当手写识别进来，
+                    # 原样当作答会让客观判分把"图表刻度"判成错误答案。
+                    # 因此只在能确定作答形式时才落 student_answer：
+                    # 选择题取 A-H 选项字母，判断题取 √/×，其余交给独立答题卡。
+                    question.setdefault("student_answer", _pick_student_answer(question.get("type"), handed_text))
                     question.setdefault("options", [])
                     question.setdefault("page_region", True)  # 题干已由切题API给出，不再让 normalize 重新解析题号
 
@@ -233,8 +262,17 @@ class OCRService:
                     if all(key in position for key in ("x", "y", "width", "height")):
                         x = max(0, int(position["x"]))
                         y = max(0, int(position["y"]))
-                        right = min(image.shape[1], x + max(1, int(position["width"])))
-                        bottom = min(image.shape[0], y + max(1, int(position["height"])))
+                        raw_right = x + max(1, int(position["width"]))
+                        raw_bottom = y + max(1, int(position["height"]))
+                        right = min(image.shape[1], raw_right)
+                        bottom = min(image.shape[0], raw_bottom)
+                        # 静默裁剪会把"坐标基准不一致"变成一张错位的图，必须留痕
+                        if right < raw_right or bottom < raw_bottom:
+                            logger.warning(
+                                "切题坐标超出页图范围 page=%d question=%s bbox=(%d,%d,%d,%d) 页图=%dx%d",
+                                page_index + 1, number, x, y, raw_right, raw_bottom,
+                                image.shape[1], image.shape[0],
+                            )
                         if right > x and bottom > y:
                             crop = image[y:bottom, x:right].copy()
                             crop_path = crop_dir / f"p{page_index}_i{question_index}_第{number}题.png"

@@ -105,11 +105,12 @@ def rerun_slice(db, practice, collector):
         "review_reason": material.get("review_reason"),
         "answer_unconfirmed": answer_unconfirmed,
     }, subject)
-    complexity = service.classify_complexity([
-        {"id": 0, "content": material["content"], "options": material["options"],
-         "figure": material.get("figure_description"),
-         "reference_steps": result.get("solution_steps") or reference_steps}
-    ], subject).get(0) if material["content"].strip() else None
+    level_inputs = [{"id": 0, "content": material["content"], "options": material["options"],
+                     "figure": material.get("figure_description"),
+                     "reference_steps": result.get("solution_steps") or reference_steps}] \
+        if material["content"].strip() else []
+    complexity = service.classify_complexity(level_inputs, subject).get(0) if level_inputs else None
+    difficulty = service.classify_difficulty(level_inputs, subject).get(0) if level_inputs else None
     if key and not result.get("solution_steps"):
         result["solution_steps"] = reference_steps
     if key and not result.get("knowledge_points"):
@@ -143,12 +144,15 @@ def rerun_slice(db, practice, collector):
     db.execute(text("""
         UPDATE t_question SET crop_path = :crop, answer = :standard, solution_steps = :steps, type = :type, figure_paths = :figures,
           knowledge_point_id = :point,
+          difficulty = CASE WHEN BINARY content = BINARY :content THEN COALESCE(:difficulty, difficulty)
+                            ELSE :difficulty END,
           cognitive_complexity = CASE WHEN BINARY content = BINARY :content THEN COALESCE(:complexity, cognitive_complexity)
                                       ELSE :complexity END, content = :content, update_time = NOW() WHERE id = :qid
     """), {**args, "standard": result["standard_answer"][:500], "steps": steps,
            "point": point_ids[0][0] if point_ids else None, "content": content, "crop": material["crop_path"],
            "figures": figure_paths if isinstance(figure_paths, (str, type(None))) else json.dumps(figure_paths),
-           "type": map_question_type(question_type), "complexity": complexity})
+           "type": map_question_type(question_type), "complexity": complexity,
+           "difficulty": difficulty if type(difficulty) is int and difficulty in (1, 2, 3) else None})
     db.execute(text("""
         DELETE FROM t_student_answer WHERE exam_activity_id = :pid
           AND question_id = :qid AND student_code = :student

@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.core.logger import logger
 from app.service.ocr.question_blocks import choice_handwriting
-from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice, printed_text, split_stored_question
+from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice, normalize_question_type, printed_text, split_stored_question
 from app.service.ocr.scoring import incomplete_subquestions, same_fill_answer
 from .assignment_reference import stems_match
 from .constants import map_error_type, map_question_type
@@ -179,7 +179,8 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
     paper_matches = paper_matches or {}
     recognition_incomplete = paper_recognition_incomplete(questions)
     for q in questions:
-        if not q.get("review_reason") and q.get("type") not in CHOICE_TYPES and incomplete_subquestions(q.get("content")):
+        kind_norm = normalize_question_type(q.get("type"))
+        if not q.get("review_reason") and kind_norm not in CHOICE_TYPES and incomplete_subquestions(q.get("content")):
             q["review_reason"] = "只识别到第（1）问，需核对后续小问再判分"
     matches = {idx: source for idx, source in matches.items()
                if not questions[idx].get("published_answer") or source.answer == questions[idx]["published_answer"]}
@@ -218,13 +219,15 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
     corrected = service.correct_paper(correction_input, subject_alibaba) if correction_input else []
     corrected_by_gid = {c.get("global_id"): c for c in corrected if c.get("global_id")}
 
-    complexity = service.classify_complexity([
+    level_inputs = [
         {"id": idx, "content": recognized_question_material(q), "options": q.get("options"),
          "reference_steps": q.get("reference_solution_steps")
          or stored_solution_steps(getattr(matches.get(idx), "solution_steps", None))
          or corrected_by_gid.get(q.get("global_id"), {}).get("solution_steps")}
         for idx, q in enumerate(questions) if (q.get("content") or "").strip()
-    ], subject_alibaba)
+    ]
+    complexity = service.classify_complexity(level_inputs, subject_alibaba)
+    difficulty = service.classify_difficulty(level_inputs, subject_alibaba)
 
     reused = {idx: grade_matched_question(service, questions[idx], source, subject_alibaba)
               for idx, source in matches.items() if not questions[idx].get("review_reason")}
@@ -346,6 +349,9 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
         solution_steps = (q.get("reference_solution_steps") or c.get("solution_steps")
                           or stored_solution_steps(getattr(matches.get(idx), "solution_steps", None)))
         q["_reuse_indexable"] = bool(standard_answer.strip()) and status != "ungraded"
+        # 难度只接收大模型的 1/2/3，取不到就留空，不写误导性的默认值
+        level = difficulty.get(idx)
+        level = level if type(level) is int and level in (1, 2, 3) else None
         values = {"eid": practice_id, "qno": qno, "gid": gid or f"p0_q{qno}",
              "page": q["page_index"] + 1 if q.get("page_index") is not None else extract_page_no(q.get("crop_path", "")),
              "crop": q.get("crop_path"),
@@ -354,7 +360,7 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
              "ss": json.dumps(solution_steps, ensure_ascii=False) if solution_steps else None,
              "score": q.get("score"),
              "type": map_question_type(q.get("type", "未知")), "kpid": primary_kp_id,
-             "complexity": complexity.get(idx)}
+             "complexity": complexity.get(idx), "difficulty": level}
         qid = retained.pop((str(qno), content), None)
         if qid is None and q.get("_verified_reference_identity") and number_counts[str(qno)] == 1:
             previous = retained.get((str(qno),))
@@ -381,8 +387,8 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
                 text("""
                  INSERT INTO t_question
                  (exam_activity_id, question_no, global_id, page_no, crop_path, figure_paths, content, answer, solution_steps, score, type,
-                  knowledge_point_id, cognitive_complexity, deleted, create_time, update_time)
-                 VALUES (:eid, :qno, :gid, :page, :crop, :figures, :content, :ans, :ss, :score, :type, :kpid, :complexity, 0, NOW(), NOW())
+                  knowledge_point_id, difficulty, cognitive_complexity, deleted, create_time, update_time)
+                 VALUES (:eid, :qno, :gid, :page, :crop, :figures, :content, :ans, :ss, :score, :type, :kpid, :difficulty, :complexity, 0, NOW(), NOW())
                  """), values,
             )
             qid = result.lastrowid
@@ -390,7 +396,8 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
             db.execute(text("""
                 UPDATE t_question SET global_id=:gid, page_no=:page, crop_path=:crop, figure_paths=:figures,
                     content=:content, answer=:ans, solution_steps=:ss, score=:score, type=:type,
-                    knowledge_point_id=:kpid, cognitive_complexity=COALESCE(:complexity,cognitive_complexity),
+                    knowledge_point_id=:kpid, difficulty=COALESCE(:difficulty, difficulty),
+                    cognitive_complexity=COALESCE(:complexity,cognitive_complexity),
                     update_time=NOW() WHERE id=:qid AND exam_activity_id=:eid
                 """), {**values, "qid": qid})
             db.execute(text("DELETE FROM t_question_knowledge WHERE question_id=:qid"), {"qid": qid})

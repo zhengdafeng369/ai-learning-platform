@@ -45,7 +45,8 @@ export interface QuestionDetail {
     score: number | null
     obtainScore: number | null
     knowledgePoint: string
-    difficultyName: string
+    difficulty?: number | null
+    difficultyName?: string | null
     cognitiveComplexity?: 1 | 2 | 3 | '1' | '2' | '3' | null
     errorType: string
     errorReason: string

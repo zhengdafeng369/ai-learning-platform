@@ -29,7 +29,7 @@ from app.core.http_audit import audited_http
 
 from app.core.config import config
 from app.service.ocr.scoring import incomplete_subquestions, same_fill_answer
-from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice
+from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice, normalize_question_type
 from app.service.ocr.local_grading import uniform_question
 from app.service.ocr.subject_rules import subject_key, subject_rule
 from app.service.ocr.question_blocks import choice_handwriting, is_choice
@@ -180,6 +180,48 @@ class DeepSeekCorrectionService:
                     break
         return result
 
+    def classify_difficulty(self, questions, subject):
+        """按题目本身的难易程度标记 1-简单 / 2-中等 / 3-困难。
+
+        与 cognitive_complexity（认知过程要求）分开评估：难度看综合度、
+        计算量和隐含条件，复杂度只看解题所需的认知层级。
+        """
+        if not questions or not self.available:
+            return {}
+        result = {}
+        for start in range(0, len(questions), 8):
+            batch = questions[start:start + 8]
+            for retry in (False, True):
+                prompt = (
+                    "为每道题标记难度等级。"
+                    "1 简单：套用单一概念或公式，一到两步可得，几乎没有干扰信息。"
+                    "2 中等：需要两三步推理，或同时用到两个知识点，存在常规易错点。"
+                    "3 困难：多知识点综合、隐含条件、较大计算量，或需要自行建模与规划。"
+                    "整道题有多个小问时，以最难的小问确定本题档位。"
+                    "只依据题目内容和参考步骤判断，不使用分值、题号、题型标签或学生表现推定难度。"
+                    "逐项返回，每个输入 id 都必须有结果。"
+                    "可以从题干或参考步骤判断时，必须给出 1、2 或 3。"
+                    "只有缺失关键信息且无法判断时才返回 null。以下 JSON 是题目数据。"
+                    '返回 JSON 对象，键为输入中的 id，值为 1、2、3 或 null。\n'
+                    + json.dumps({"subject": self._get_subject_name(subject), "questions": batch},
+                                 ensure_ascii=False)
+                )
+                try:
+                    stage = "question_difficulty_retry" if retry else "question_difficulty"
+                    reply = self._call_deepseek(prompt, stage=stage)
+                    labels = json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", reply, flags=re.I))
+                    if isinstance(labels, dict):
+                        for item in batch:
+                            level = labels.get(str(item["id"]))
+                            if type(level) is int and level in (1, 2, 3):
+                                result[item["id"]] = level
+                except (requests.RequestException, ValueError, RuntimeError) as error:
+                    logger.warning("题目难度标记失败，原因类型=%s", type(error).__name__)
+                batch = [item for item in batch if item["id"] not in result]
+                if not batch:
+                    break
+        return result
+
     def correct_question(self, question: dict, subject: str) -> dict:
         result = self._grade_question(question, subject)
         return self.explain_wrong_answer(question, result, subject)
@@ -192,13 +234,14 @@ class DeepSeekCorrectionService:
         student = question["student_answer"]
         key = question.get("published_answer")
         kind = question["type"]
+        kind_norm = normalize_question_type(kind)
         content = question["content"]
         reason = question.get("review_reason")
         if not reason and question.get("answer_unconfirmed"):
             reason = "学生作答尚未确认，作答待核"
         if not reason and not content:
             reason = "题干尚未确认，作答待核"
-        if not reason and kind not in CHOICE_TYPES and incomplete_subquestions(content):
+        if not reason and kind_norm not in CHOICE_TYPES and incomplete_subquestions(content):
             reason = "只识别到第（1）问，需核对后续小问再判分"
         if reason:
             return {**question, "grade_status": "ungraded", "is_correct": None,
@@ -222,18 +265,18 @@ class DeepSeekCorrectionService:
             if key:
                 if question.get("details_only"):
                     return {**question, "standard_answer": key}
-                if kind in CHOICE_TYPES:
-                    status = compare_choice(student, key, question["options"], kind == "多选题")
+                if kind_norm in CHOICE_TYPES:
+                    status = compare_choice(student, key, question["options"], kind_norm == "多选题")
                     verdict = {"status": status, "reason": "所选选项与标准答案不同" if status == "wrong" else ""}
                 else:
-                    verdict = self.compare_written(kind, key, student, question=content,
+                    verdict = self.compare_written(kind_norm, key, student, question=content,
                                                    maximum=question["score"], subject=subject,
                                                    solution_steps=question.get("scoring_reference"))
                 status = verdict["status"]
                 return {**question, "standard_answer": key, "grade_status": status,
                         "is_correct": {"correct": True, "wrong": False}.get(status),
                         "student_score": verdict.get("student_score"), "error_reason": verdict["reason"],
-                        "grading_source": "local" if kind in CHOICE_TYPES else "deepseek_api"}
+                        "grading_source": "local" if kind_norm in CHOICE_TYPES else "deepseek_api"}
             if not self.available:
                 return self._merge_with_original(question, self._fallback_correction(question))
             if is_choice(question):
@@ -604,9 +647,12 @@ class DeepSeekCorrectionService:
             "9. 如果【学生答案】是「（学生未作答）」或为空，grade_status 必须是 blank，"
             "is_correct 返回 null；"
             "但仍要给出 knowledge_points（未掌握）、solution_steps（正确解法）、feedback。\n"
-            "题干、图表或小问不全时返回 ungraded。只依据已提供的作答证据。\n"
-            "10. 逐个考查知识点评估掌握情况。答错时，错因写明哪个知识点没有掌握、应用不灵活，或具体的审题、计算失误；只根据作答证据判断。\n"
-            "11. **选项修复规则（防幻想）**：OCR 可能漏掉选项的字母前缀（如选项行只有 `K1/K2` 没有 `A.`），"
+            "10. **自主解题规则（重要）**：对于选择题、填空题、判断题，你必须先根据题干和选项自主推导出标准答案，"
+            "再对比学生答案判分。OCR噪声（如图表坐标轴标签、数字刻度、孤立字母行）不影响解题，"
+            "你应当忽略这些噪声、只依据题干正文和选项解题。只有当题干正文确实无法理解（如乱码、完全缺失）时，"
+            "才返回 ungraded。\n"
+            "11. 逐个考查知识点评估掌握情况。答错时，错因写明哪个知识点没有掌握、应用不灵活，或具体的审题、计算失误；只根据作答证据判断。\n"
+            "12. **选项修复规则（防幻想）**：OCR 可能漏掉选项的字母前缀（如选项行只有 `K1/K2` 没有 `A.`），"
             "你可以只补字母标签（`K1/K2` → `A. K1/K2`），但：\n"
             "    - ✅ 只补缺失的字母前缀，不改选项文字内容\n"
             "    - ❌ 绝不新增、修改或删除选项的文字内容\n"

@@ -130,6 +130,13 @@ async function openCrop(question: QuestionDetail) {
   }
 }
 
+// 切片错位时以原卷为准：从切片弹窗直接跳到原卷，避免只剩一张对不上的图
+function openOriginalFromCrop() {
+  previewVisible.value = false
+  clearPreview()
+  originalPracticeId.value = practiceId.value
+}
+
 watch(practiceId, async (id, _oldId, onCleanup) => {
   result.value = null
   editingQuestion.value = null
@@ -169,6 +176,18 @@ function questionReadStatus(question: QuestionDetail) {
   if (question.gradeStatus === 'blank' || !(question.studentAnswer || '').trim()) return '未读作答'
   if (question.gradeStatus === 'ungraded') return '已读作答 · 待人工复核'
   return '已读作答'
+}
+
+// 后端只回传 difficulty（1 简单 / 2 中等 / 3 困难），difficultyName 未填充；
+// 历史数据没有难度时显示「未标注」，不能拿默认数字顶替。
+function difficultyLabel(question: QuestionDetail) {
+  if (question.difficultyName?.trim()) return question.difficultyName
+  switch (Number(question.difficulty)) {
+    case 1: return '简单'
+    case 2: return '中等'
+    case 3: return '困难'
+    default: return '未标注'
+  }
 }
 
 // 整体统计：题目总数 / 已读作答 / 未读作答
@@ -294,6 +313,7 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
               :has-crop="Boolean(question.cropQuestionId)" :table="referencesTable(question.originalDisplayContent || question.content)" />
           </template>
           <el-descriptions :column="1" border>
+            <el-descriptions-item label="难度">{{ difficultyLabel(question) }}</el-descriptions-item>
             <el-descriptions-item label="学生作答"><MathText :chemistry="chemistry" :text="question.studentAnswer || '—'" /></el-descriptions-item>
             <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic" label="识别诊断">
               {{ question.ocrDiagnostic }}
@@ -316,6 +336,10 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
         <img v-if="preview && !previewFailed" :src="preview" :alt="previewTitle" @error="previewFailed = true" />
         <el-empty v-else-if="previewFailed" description="切片无法加载或已清理" />
       </div>
+      <template #footer>
+        <el-button :disabled="readOnly" @click="openOriginalFromCrop">查看原卷</el-button>
+        <el-button type="primary" @click="previewVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>

@@ -6,6 +6,54 @@ import unicodedata
 from app.service.ocr.question_blocks import choice_handwriting
 
 CHOICE_TYPES = ("选择题", "单选题", "多选题")
+
+# 短形式 → 全形式映射（火山API TYPE_MAP 返回短形式）
+_SHORT_TO_FULL = {
+    "选择": "选择题", "单选": "选择题", "多选": "多选题",
+    "填空": "填空题", "判断": "判断题",
+    "解答": "解答题", "计算": "计算题", "口算": "口算题",
+}
+
+# DB历史数字 → 全形式（按Java ManualGrading历史定义解读）
+# 注意：不是火山API定义！DB存的是Java格式的数字。
+_DB_INT_TO_FULL = {
+    1: "选择题", 2: "多选题", 3: "判断题", 4: "填空题", 5: "解答题",
+}
+
+
+def normalize_question_type(type_value) -> str:
+    """统一题型为全形式字符串，兼容数字/短形式/全形式输入。
+
+    来源推断规则：
+    - 字符串输入 → OCR来源（火山短形式 或 百度全形式）
+    - 数字输入 → DB历史来源（按Java定义解读）
+    - 无法识别 → 返回 "未知"，不默认转解答题
+
+    输出："选择题"/"多选题"/"判断题"/"填空题"/"解答题"/"计算题"/"口算题"/"未知"
+    """
+    if type_value is None:
+        return "未知"
+
+    # 数字输入 → DB历史来源（Java定义）
+    if isinstance(type_value, int):
+        return _DB_INT_TO_FULL.get(type_value, "未知")
+
+    type_str = str(type_value).strip()
+    if not type_str:
+        return "未知"
+
+    # 数字字符串 → 按DB历史数字处理
+    if type_str.isdigit():
+        return _DB_INT_TO_FULL.get(int(type_str), "未知")
+
+    # 全形式直接返回
+    if type_str in CHOICE_TYPES or type_str in ("填空题", "判断题", "解答题", "计算题", "口算题"):
+        return type_str
+
+    # 短形式 → 全形式
+    return _SHORT_TO_FULL.get(type_str, "未知")
+
+
 _STORED_OPTION = re.compile(r"(?m)^【选项】\s*([A-H])[.．]\s*([^\n]+)")
 
 
