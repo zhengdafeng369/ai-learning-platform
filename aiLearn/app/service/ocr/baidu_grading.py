@@ -12,6 +12,7 @@ import requests
 from app.core.http_audit import audited_http
 
 from app.core.logger import logger
+from app.service.ocr import image_crops
 from app.service.ocr.provider_diagnostics import baidu_failure, network_reason, record_failure
 
 from app.service.ocr.baidu_ocr import (
@@ -731,7 +732,7 @@ def recognize_original_question(image, number, handwriting, collector, service, 
     directory = service._make_crop_batch_dir("baidu_question")
 
     def save(number, pixels):
-        path = directory / f"p{page_index}_i{number}_第{number}题.png"
+        path = image_crops.question_crop_path(directory, page_index, number)
         if not service._imwrite_safe(path, pixels):
             raise ValueError("百度切片保存失败")
         return str(path)

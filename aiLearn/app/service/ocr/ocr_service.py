@@ -48,7 +48,7 @@ has_figure / detect_subject 已抽到 app.utils.text_analysis 公共模块，
   P1   小切片按需上采样：整页缩到 20MP 后小框切出来偏小，OCR/模型在小字上掉识别率。
   P2   图形描述触发放宽：原逻辑只认 content 里的"如图/△"关键词，content 残缺时
        该兜底的题反而漏调视觉模型；改为"命中关键词 或 content 偏短且裁剪图有墨迹"。
-  附带 裁剪文件名改用"页码_卷内序号"，不再用阿里云识别错的原始题号，排查时不会再对不上。
+  附带 裁剪文件名改用"页码_题号"（p{页}_第{题}题），不再用返回序号或阿里云识别错的原始题号，排查时不会再对不上。
   ⚠️ 刻意去掉：deskew 倾斜校正 / 去阴影 / CLAHE / 去噪 / 二值化——夸克已全部做完，
      叠加只会过度处理、放大伪影，二值化还会丢手写与铅笔笔画。
 """
@@ -275,7 +275,7 @@ class OCRService:
                             )
                         if right > x and bottom > y:
                             crop = image[y:bottom, x:right].copy()
-                            crop_path = crop_dir / f"p{page_index}_i{question_index}_第{number}题.png"
+                            crop_path = image_crops.question_crop_path(crop_dir, page_index, number)
                             if OCRService._imwrite_safe(crop_path, crop):
                                 question["crop_path"] = str(crop_path)
                                 question["page_region"] = (x, y, right, bottom)
@@ -830,8 +830,7 @@ class OCRService:
                 raise ValueError("无法读取试卷原图")
 
             def save(number, pixels):
-                name = f"p{index}_i{number}_第{number}题.png"
-                path = crop_dir / name
+                path = image_crops.question_crop_path(crop_dir, index, number)
                 if not OCRService._imwrite_safe(path, pixels):
                     raise ValueError("切片保存失败")
                 return str(path)

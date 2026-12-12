@@ -26,10 +26,10 @@ def clean_student_answer(q_type: str, sa: str) -> str:
 
 
 def extract_page_no(crop_path: str) -> int:
-    """从切片路径中提取页码"""
+    """从切片路径中提取页码（兼容旧的 p{页}_i{序}_第{题}题 与新的 p{页}_第{题}题）"""
     if not crop_path:
         return 0
-    m = re.search(r'/p(\d+)_i', crop_path)
+    m = re.search(r'/p(\d+)_', crop_path)
     return int(m.group(1)) + 1 if m else 0
 
 

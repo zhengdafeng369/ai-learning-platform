@@ -5,6 +5,7 @@
 """
 
 import base64
+from pathlib import Path
 from typing import Optional, Tuple
 
 import cv2
@@ -249,3 +250,28 @@ def _encode_crop_to_base64(crop: np.ndarray) -> Optional[str]:
     except Exception as e:
         logger.warning("Base64 编码失败: %s", e)
         return None
+
+
+def question_crop_name(page_index: int, number) -> str:
+    """切片文件名：p{页码}_第{题号}题.png。
+
+    只用"页码 + 卷面题号"命名，不再带返回顺序 i{n}：两者并不一致
+    （第 3 页第 1 个返回框是第 16 题），按序号命名时核对切片容易对错文件。
+    """
+    text = str(number)
+    if text.startswith("qwen_"):
+        return f"p{page_index}_qwen_第{text[len('qwen_'):]}题.png"
+    return f"p{page_index}_第{text}题.png"
+
+
+def question_crop_path(crop_dir, page_index: int, number) -> Path:
+    """按题号生成切片路径，同页题号重复时追加 (2)、(3) 避免覆盖。"""
+    directory = Path(crop_dir)
+    path = directory / question_crop_name(page_index, number)
+    if not path.exists():
+        return path
+    for seq in range(2, 100):
+        candidate = directory / f"{path.stem}({seq}){path.suffix}"
+        if not candidate.exists():
+            return candidate
+    return path
