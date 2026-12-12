@@ -86,11 +86,19 @@ def question_hash(question: Dict[str, Any], subject: str) -> str:
 # 客观题本地比对（与 pipeline.local_compare 规则一致）
 # ============================================================================
 _OBJECTIVE_TYPES = ("选择题", "单选题", "多选题", "填空题", "判断题")
+# 切题API等来源可能返回短形式（选择/多选/判断/填空），本地判分同样按客观题处理
+_OBJECTIVE_TYPE_ALIASES = {
+    "选择": "选择题", "单选题": "单选题", "单选": "单选题",
+    "多选": "多选题", "多选题": "多选题",
+    "判断": "判断题", "判断题": "判断题",
+    "填空": "填空题", "填空题": "填空题",
+}
 
 
 def is_objective(question_type: str) -> bool:
-    """是否客观题（可完全本地判分，不消耗 AI）"""
-    return str(question_type or "") in _OBJECTIVE_TYPES
+    """是否客观题（可完全本地判分，不消耗 AI）。兼容短形式与全形式。"""
+    t = str(question_type or "").strip()
+    return t in _OBJECTIVE_TYPES or t in _OBJECTIVE_TYPE_ALIASES
 
 
 def local_compare(student_answer: str, standard_answer: str, question_type: str) -> str:
@@ -100,6 +108,7 @@ def local_compare(student_answer: str, standard_answer: str, question_type: str)
     Returns:
         "correct" / "wrong" / "blank" / "ungraded"
     """
+    # None 安全处理
     sa = (student_answer or "").strip()
     std = (standard_answer or "").strip()
     if not sa:
@@ -112,10 +121,13 @@ def local_compare(student_answer: str, standard_answer: str, question_type: str)
         return "correct" if same_fill_answer(sa, std) else "wrong"
 
     if is_objective(question_type):
-        s_match = re.search(r"\b([A-H])\b", sa.upper())
-        a_match = re.search(r"\b([A-H])\b", std.upper())
-        if s_match and a_match:
-            return "correct" if s_match.group(1) == a_match.group(1) else "wrong"
+        # 提取所有 A-H 字母，排序后比较（支持多选，忽略顺序）
+        def _extract_letters(text: str) -> str:
+            return "".join(sorted(set(re.findall(r"[A-H]", text.upper()))))
+        s_letters = _extract_letters(sa)
+        a_letters = _extract_letters(std)
+        if s_letters and a_letters:
+            return "correct" if s_letters == a_letters else "wrong"
 
     def norm(value: str) -> str:
         value = value.upper()

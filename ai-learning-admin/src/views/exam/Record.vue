@@ -10,6 +10,7 @@ import { computed, reactive, ref, onActivated, onDeactivated, onUnmounted, watch
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { practiceRecords, practiceDelete, practiceRerun, practiceManagedStudents } from '@/api/exam'
+import { cancelPractice } from '@/api/practice'
 import type { ManagedStudent, PracticeFilters, PracticeRecord } from '@/api/exam'
 import { practiceFailure } from './practiceFailure'
 import { practiceSubjects } from '@/api/practiceSubjects'
@@ -93,7 +94,10 @@ const handleDetail = (row: RecordItem, edit = false) => {
 
 // ---------- 删除 ----------
 const handleDelete = (row: RecordItem) => {
-  ElMessageBox.confirm(`确定删除「${row.title || row.examName}」的批改记录？`, '确认删除', { type: 'warning' })
+  const tip = row.status === 1
+    ? `该任务正在批改中，删除前会先停止批改。确定删除「${row.title || row.examName}」的批改记录？`
+    : `确定删除「${row.title || row.examName}」的批改记录？`
+  ElMessageBox.confirm(tip, '确认删除', { type: 'warning' })
       .then(async () => {
         await practiceDelete(row.id)
         ElMessage.success('删除成功')
@@ -115,16 +119,29 @@ const handleRerun = async (row: RecordItem) => {
   finally { retrying.value = undefined }
 }
 
+const handleStop = async (row: RecordItem) => {
+  const isProcessing = row.status === 1
+  const action = isProcessing ? '停止批改' : '取消待批改'
+  try {
+    await ElMessageBox.confirm(`确定${action}「${row.title}」吗？${isProcessing ? '批改过程会立即中断。' : '任务将从待处理队列移除。'}${isProcessing ? '停止后可重新发起。' : ''}`, action, { type: 'warning' })
+    await cancelPractice(row.id)
+    ElMessage.success(`已${action}`)
+    await fetchList()
+  } catch { /* 请求错误由请求层显示 */ }
+}
+
 const handleRecorrect = () => {
   router.push({ name: 'ExamUpload', query: { from: 'ExamRecord', start: '1' } })
 }
 
 const realtime = usePracticeEvents(() => { if (active) void fetchList() }, studentId)
+// Fallback 轮询：即使 WebSocket 已连接，有批改中/待批改记录时也每 5 秒兜底刷新一次
+// （防止 WebSocket 连接成功但后端不推送事件导致数据不更新）
 const fallback = setInterval(() => {
-  if (active && !realtime.value && !loading.value && recordList.value.some(row => row.status === 0 || row.status === 1)) {
+  if (active && !loading.value && recordList.value.some(row => row.status === 0 || row.status === 1)) {
     void fetchList()
   }
-}, 4000)
+}, 5000)
 onUnmounted(() => clearInterval(fallback))
 onDeactivated(() => { active = false; listRequest++ })
 // 路由保存学生筛选，详情返回、菜单跳转及浏览器前进后退使用同一状态。
@@ -237,7 +254,8 @@ onActivated(async () => {
             <el-button v-if="permissions.role === ROLE.SUPER_ADMIN && !row.similarWritten && row.status === 2"
               type="primary" size="small" link @click="handleDetail(row, true)">修改结果</el-button>
             <el-button v-if="row.manageable && !row.similarWritten && (row.status === 2 || row.status === 3)" link type="warning" size="small" :loading="retrying === row.id" @click="handleRerun(row)">{{ row.status === 3 ? '重新批改' : '重跑整卷' }}</el-button>
-            <el-button v-if="row.manageable" :disabled="row.status === 1" type="danger" size="small" link @click="handleDelete(row)">删除</el-button>
+            <el-button v-if="row.manageable && (row.status === 0 || row.status === 1)" link type="danger" size="small" @click="handleStop(row)">{{ row.status === 1 ? '停止批改' : '取消待批改' }}</el-button>
+            <el-button v-if="row.manageable" type="danger" size="small" link @click="handleDelete(row)">{{ row.status === 1 ? '删除（先停止批改）' : '删除' }}</el-button>
           </template>
         </el-table-column>
       </el-table>

@@ -69,6 +69,9 @@ export interface ExamResultDetail {
     overallComment?: string
     submitTime: string
     questions: QuestionDetail[]
+    processedPages?: number
+    totalPages?: number
+    status?: number
 }
 
 // ============ 接口函数 ============

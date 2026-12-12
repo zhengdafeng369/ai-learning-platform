@@ -39,9 +39,10 @@
           </template>
         </el-table-column>
         <el-table-column prop="createTime" label="上传时间" width="160" />
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="viewResult(row.id)">查看结果</el-button>
+            <el-button v-if="Number(row.status) === 1" link type="danger" @click="stopGrading(row)">停止批改</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -61,8 +62,9 @@
 import AppPagination from '@/components/AppPagination.vue'
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getPracticeRecords } from '@/api/practice'
+import { getPracticeRecords, cancelPractice } from '@/api/practice'
 import { useRouter } from 'vue-router'
+import { ElMessageBox } from 'element-plus'
 
 const router = useRouter()
 const loading = ref(false)
@@ -107,6 +109,23 @@ const fetchRecords = async () => {
 
 const viewResult = (id: number) => {
   router.push(`/practice/result/${id}`)
+}
+
+const stopGrading = async (row: any) => {
+  try {
+    await ElMessageBox.confirm(`确定停止这份练习的批改吗？停止后可重新发起。`, '停止批改', {
+      type: 'warning', confirmButtonText: '停止', cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
+  try {
+    await cancelPractice(row.id)
+    ElMessage.success('已停止批改')
+    fetchRecords()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.msg || '停止失败')
+  }
 }
 
 onMounted(() => {

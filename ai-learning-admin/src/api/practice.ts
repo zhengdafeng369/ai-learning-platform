@@ -23,3 +23,9 @@ export function getPracticeRecords(pageNum: number, pageSize: number) {
     })
 }
 
+// 停止批改中任务（强制标记为失败）
+// id 必须传字符串：雪花 ID 超过 JS MAX_SAFE_INTEGER，Number() 会精度丢失
+export function cancelPractice(id: string | number) {
+    return request({ url: `/api/practice/${id}/cancel`, method: 'post' })
+}
+

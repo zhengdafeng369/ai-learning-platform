@@ -419,12 +419,13 @@ public class PracticeController {
             result.setManageable(source == null && access.canManage(actor, practice));
             result.setCanManualGrade(source == null && manualGrading.canGrade(actor, practice));
             result.setRerunFailed(Byte.valueOf((byte) 3).equals(practice.getStatus()));
+            // 所有用户都能看到失败原因（不只是平台管理员）
+            result.setGradingFailure(visibleFailure(practice));
             if ((actor.platform() || actor.institutionAdmin()) && result.getQuestions() != null) {
                 var diagnostics = operations.ocrDiagnostics(practiceId);
                 result.getQuestions().forEach(question -> question.setOcrDiagnostic(diagnostics.get(question.getQuestionId())));
             }
             if (actor.platform()) {
-                result.setGradingFailure(visibleFailure(practice));
                 if (result.getQuestions() != null && result.getQuestions().stream().anyMatch(question ->
                         "ungraded".equals(question.getGradeStatus()) || "未作答".equals(question.getErrorReason())
                                 || "未识别到完整有效作答".equals(question.getErrorReason()))) {
@@ -566,6 +567,14 @@ public class PracticeController {
             return Result.fail("该识别版本已提交反馈、正在处理或已达到反馈次数，请刷新结果");
         }
         return Result.success();
+    }
+
+    @PostMapping("/{id}/cancel")
+    public Result<Void> cancel(@PathVariable Long id) {
+        var account = access.current();
+        boolean cancelled = operations.cancel(id, account);
+        log.info("停止批改请求，practiceId={}, actorId={}, cancelled={}", id, account.user(), cancelled);
+        return cancelled ? Result.success() : Result.fail("无权停止，或任务不在批改中");
     }
 
     @DeleteMapping("/{id}")

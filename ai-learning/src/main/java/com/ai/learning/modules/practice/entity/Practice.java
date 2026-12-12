@@ -74,6 +74,8 @@ public class Practice extends BaseEntity {
     private java.math.BigDecimal totalScore;
     private String failedPages;
     private String errorMsg;
+    private Integer processedPages;
+    private Integer totalPages;
 
 
     /**

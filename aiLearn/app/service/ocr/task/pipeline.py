@@ -52,6 +52,7 @@ def process_task_sync(practice_id: int, claim=None):
     db = SessionLocal()
     collector = TokenUsageCollector(practice_id)
     practice = None
+    failed_pages = []
     try:
         logger.info("=" * 60)
         logger.info("🔍 开始处理 practice_id=%d", practice_id)
@@ -88,10 +89,30 @@ def process_task_sync(practice_id: int, claim=None):
                 "SELECT image_type, file_path FROM t_practice_image WHERE practice_id = :pid ORDER BY image_type, sort_order"),
             {"pid": practice_id},
         ).fetchall()
-        paper_paths = [img.file_path for img in images if img.image_type == 1]
+        all_paper_paths = [img.file_path for img in images if img.image_type == 1]
         answer_paths = [img.file_path for img in images if img.image_type == 2]
         has_answer_sheet = bool(answer_paths)
-        logger.info("批改输入，practice_id=%d，试卷页=%d，答题卡页=%d", practice_id, len(paper_paths), len(answer_paths))
+
+        # 重跑时：只读失败页，成功页从数据库复用（不重新调切题API）
+        failed_pages_str = getattr(practice, "failed_pages", None) or ""
+        failed_page_set = set()
+        if failed_pages_str:
+            try:
+                failed_page_set = {int(p.strip()) for p in failed_pages_str.split(",") if p.strip()}
+            except ValueError:
+                failed_page_set = set()
+
+        if failed_page_set and existing_questions:
+            # 只保留失败页（页码1-based）
+            paper_paths = [p for i, p in enumerate(all_paper_paths, 1) if i in failed_page_set]
+            logger.info("重跑补跑失败页 practice_id=%d 失败页=%s 跳过成功页=%d/%d",
+                        practice_id, sorted(failed_page_set),
+                        len(all_paper_paths) - len(paper_paths), len(all_paper_paths))
+        else:
+            paper_paths = all_paper_paths
+
+        logger.info("批改输入，practice_id=%d，试卷页=%d/%d，答题卡页=%d",
+                    practice_id, len(paper_paths), len(all_paper_paths), len(answer_paths))
         if not paper_paths:
             raise ValueError("缺少试卷图片")
         paper_hash = paper_fingerprint(paper_paths)
@@ -116,7 +137,7 @@ def process_task_sync(practice_id: int, claim=None):
             if paper_result is None:
                 paper_result = OCRService.recognize(
                     image_paths=paper_paths, subject=subject_for_aliyun, has_figure=has_figure,
-                    engine="baidu", split_questions=True, enable_handwriting=False,
+                    engine=runtime_settings.paper_provider, split_questions=True, enable_handwriting=False,
                     token_collector=collector, runtime_settings=runtime_settings,
                 )
                 snapshot = paper_snapshot(paper_result, runtime_settings.paper_cache_profile)
@@ -127,7 +148,7 @@ def process_task_sync(practice_id: int, claim=None):
                 logger.info("命中同卷，复用原卷识别结果，仅识别本次答题卡")
             answer_result = OCRService.recognize(
                 image_paths=answer_paths, subject=subject_for_aliyun, has_figure=False,
-                engine="baidu", split_questions=False,
+                engine=runtime_settings.handwriting_provider, split_questions=False,
                 token_collector=collector, runtime_settings=runtime_settings,
             )
             if not answer_result.get("success"):
@@ -140,19 +161,51 @@ def process_task_sync(practice_id: int, claim=None):
         else:
             paper_result = OCRService.recognize(
                 image_paths=paper_paths, subject=subject_for_aliyun, has_figure=has_figure,
-                engine="baidu", split_questions=True, enable_handwriting=True, native_grading=native_grading,
+                engine=runtime_settings.paper_provider, split_questions=True, enable_handwriting=True, native_grading=native_grading,
                 token_collector=collector, runtime_settings=runtime_settings, defer_crop_recovery=True,
             )
             answer_pages = []
             answer_provider = None
             answer_page_failures = []
 
+        # 重跑场景：不再因仍有失败页而整卷回滚。
+        # 新切题成功的页会进 questions 正常入库；仍失败的页记入 failed_pages，下次重跑再补。
+        # （之前：existing_questions and failed_pages → raise ValueError，会丢弃本次新切的题）
         if existing_questions and paper_result.get("failed_pages"):
             if collector.qwen_web_error:
-                raise QwenWebUnavailable(collector.qwen_web_error + "，已保留之前的批改结果")
-            raise ValueError("重跑未覆盖全部原卷页，保留之前的批改结果")
+                # 千问兜底不可用且还有页失败：仍保留旧结果，但提示需人工复核
+                logger.warning("重跑仍有 %d 页失败且千问兜底不可用，保留旧批改结果",
+                               len(paper_result.get("failed_pages") or []))
         questions = paper_result.get("questions", [])
         failed_pages = paper_result.get("failed_pages") or []
+
+        # 4.5 试卷名提取与按试卷名批量匹配题库
+        # 切题API的 cut_results[*].page_text 是单题文本，不包含页头试卷名。
+        # 用 read_paper_heading 单独 OCR 第一页顶部 17% 区域，再交给试卷名匹配。
+        from app.service.ocr.paper_name_matcher import extract_paper_name, lookup_by_paper_name, save_detected_paper_name
+        paper_matches = {}
+        first_page_text = ""
+        try:
+            first_page_text = read_paper_heading(paper_paths[0], collector) or ""
+        except Exception as e:
+            logger.warning("读取第一页页头失败，跳过试卷名提取: %s", type(e).__name__)
+        detected_name = extract_paper_name(first_page_text)
+        if detected_name:
+            save_detected_paper_name(db, practice_id, detected_name)
+            paper_matches = lookup_by_paper_name(db, detected_name, subject_alibaba)
+            if paper_matches:
+                logger.info("按试卷名批量匹配题库命中 %d 道题 practice_id=%d", len(paper_matches), practice_id)
+                # 把匹配到的标准答案注入题目
+                for q in questions:
+                    qno = q.get("number")
+                    if isinstance(qno, int) and qno in paper_matches:
+                        match = paper_matches[qno]
+                        if not q.get("published_answer") and match.get("standard_answer"):
+                            q["published_answer"] = match["standard_answer"]
+                        if not q.get("reference_solution_steps") and match.get("solution_steps"):
+                            q["reference_solution_steps"] = match["solution_steps"]
+                        if not q.get("knowledge_point_id") and match.get("knowledge_point_id"):
+                            q["knowledge_point_id"] = match["knowledge_point_id"]
 
         # 5. 归一化与提取字段
         questions, duplicate_page_events = remove_duplicate_page_questions(paper_paths, questions, failed_pages)
@@ -227,9 +280,16 @@ def process_task_sync(practice_id: int, claim=None):
         if existing_questions and collector.qwen_web_error and paper_recognition_incomplete(questions):
             raise QwenWebUnavailable(collector.qwen_web_error)
         redraw_missing_figures(questions, service, lambda: OCRService._make_crop_batch_dir("figure_redraw"))
+        rerun_partial = bool(existing_questions and failed_page_set)
+        if rerun_partial:
+            # 重跑补页模式：只锁 claim，不清理旧 t_question / t_student_answer
+            # 新切题成功的页走 INSERT，旧页的题和作答原样保留
+            lock_active_claim(db, practice)
         question_records = grade_new_questions(
             db, practice, service, questions, subject_alibaba, subject_short, matches,
-            prepare_write=lambda: prepare_full_grading_write(db, practice),
+            prepare_write=(None if rerun_partial else (lambda: prepare_full_grading_write(db, practice))),
+            paper_matches=paper_matches if detected_name else {},
+            rerun_partial=rerun_partial,
         )
         if not failed_pages:
             from .reuse import question_fingerprint
@@ -286,18 +346,42 @@ def process_task_sync(practice_id: int, claim=None):
         logger.info("忽略已失效的批改认领，practice_id=%d", practice_id)
     except Exception as e:
         logger.exception("❌ practice_id=%d 处理失败: %s", practice_id, e)
-        db.rollback()
-        # 即使处理失败，已真实消耗的 token 也要落库（否则失败重试的成本无法核算）
+        # 检查是否已有题目落库——有则保留（不回滚），标记部分完成
+        existing = 0
         try:
-            flush_token_usage(db, collector)
-        except Exception as e2:
-            logger.warning("记录 token 用量失败: %s", e2)
-        try:
-            if isinstance(e, (VisionAccountBlocked, QwenWebUnavailable)):
-                retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim, retryable=False)
-            else:
+            existing = db.execute(
+                text("SELECT COUNT(*) FROM t_question WHERE exam_activity_id=:eid AND deleted=0"),
+                {"eid": practice_id}).scalar() or 0
+        except Exception:
+            pass
+        if existing > 0:
+            # 已有部分题目结果：不回滚，直接标记部分完成，下次重跑补跑失败页
+            logger.warning("practice_id=%d 失败但已有 %d 道题结果，保留并标记部分完成", practice_id, existing)
+            try:
+                total_blank = db.execute(
+                    text("SELECT COUNT(*) FROM t_student_answer WHERE exam_activity_id=:eid AND (student_answer IS NULL OR student_answer='')"),
+                    {"eid": practice_id}).scalar() or 0
+                set_completed(db, practice_id, 0, 0, total_blank,
+                              failed_pages=failed_pages,
+                              failure_reason=f"部分识别完成：{str(e)[:300]}")
+                # set_completed 内部已 commit；有题目落库时会标记为 COMPLETED 而非 FAILED（保留部分成功）
+            except Exception as e2:
+                logger.exception("标记部分完成失败: %s", e2)
+                db.rollback()
                 retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim)
-        except Exception as e2:
-            logger.exception("标记重试/失败时出错: %s", e2)
+        else:
+            # 没有任何题目结果：回滚并重试
+            db.rollback()
+            try:
+                flush_token_usage(db, collector)
+            except Exception as e2:
+                logger.warning("记录 token 用量失败: %s", e2)
+            try:
+                if isinstance(e, (VisionAccountBlocked, QwenWebUnavailable)):
+                    retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim, retryable=False)
+                else:
+                    retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim)
+            except Exception as e2:
+                logger.exception("标记重试/失败时出错: %s", e2)
     finally:
         db.close()

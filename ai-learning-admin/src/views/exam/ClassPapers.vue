@@ -2,7 +2,7 @@
 import ExamTimeInput from '@/components/ExamTimeInput.vue'
 import DocumentScanner from '@/components/documentScanner/DocumentScanner.vue'
 import { uploadScan } from '@/components/documentScanner/uploadScan'
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type UploadUserFile } from 'element-plus'
 import { paperQuestions, studentPapers, type ClassPaper } from '@/api/classPapers'
@@ -35,6 +35,14 @@ async function refresh() {
   finally { loading.value = false }
 }
 onMounted(refresh)
+
+// 有批改中/待批改试卷时自动轮询刷新状态（每5秒）
+const polling = setInterval(() => {
+  if (!loading.value && list.value.some(row => row.practiceStatus === 0 || row.practiceStatus === 1)) {
+    void refresh()
+  }
+}, 5000)
+onUnmounted(() => clearInterval(polling))
 
 function overdue(row: ClassPaper) {
   return Boolean(row.dueAt && Date.parse(row.dueAt + '+08:00') <= Date.now())

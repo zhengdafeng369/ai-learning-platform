@@ -23,7 +23,18 @@ def split_stored_question(content):
 
 
 def option_map(options):
-    entries = [(str(item.get("label", "")).strip().upper(), printed_text(item.get("text"))) for item in options or []]
+    # 兼容两种格式：dict {"label":"A","text":"..."} 或纯字符串 "A. ..."
+    entries = []
+    for item in options or []:
+        if isinstance(item, str):
+            text = item.strip()
+            m = re.match(r"^([A-H])[\.、\s]\s*(.*)$", text)
+            label = m.group(1).upper() if m else ""
+            body = m.group(2) if m else text
+            entries.append((label, printed_text(body)))
+        elif isinstance(item, dict):
+            entries.append((str(item.get("label", "")).strip().upper(),
+                            printed_text(item.get("text"))))
     labels = {label for label, _ in entries}
     contents = {content for _, content in entries}
     if (len(entries) < 2 or len(labels) != len(entries) or len(contents) != len(entries)

@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.ai.learning.framework.util.FileStorageService;
+import com.ai.learning.framework.util.TextEncoding;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -114,12 +115,14 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
     @Override
     public ExamResultVO getResultDetail(Long practiceId) {
         Practice practice = getById(practiceId);
-        if (practice == null || practice.getFinishTime() == null) {
+        if (practice == null) {
             return null;
         }
         boolean finished = Byte.valueOf((byte) 2).equals(practice.getStatus())
                 || Byte.valueOf((byte) 3).equals(practice.getStatus());
-        if (!finished && !questionMapper.hasPendingRecognitionFeedback(practiceId)) {
+        // 处理中（status=1）也返回结果，让前端能显示进度
+        boolean processing = Byte.valueOf((byte) 1).equals(practice.getStatus());
+        if (!finished && !processing && !questionMapper.hasPendingRecognitionFeedback(practiceId)) {
             return null;
         }
 
@@ -135,6 +138,9 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
         vo.setStudentScore(null);
         vo.setFailedPages(practice.getFailedPages());
         vo.setTotalScore(practice.getTotalScore());
+        vo.setProcessedPages(practice.getProcessedPages());
+        vo.setTotalPages(practice.getTotalPages());
+        vo.setStatus(practice.getStatus() != null ? practice.getStatus().intValue() : null);
         if (practice.getTotalScore() == null && practice.getFailedPages() == null && !questions.isEmpty()
                 && questions.stream().allMatch(question -> question.getScore() != null)) {
             vo.setTotalScore(questions.stream().map(Question::getScore)
@@ -157,46 +163,50 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
                 .divide(java.math.BigDecimal.valueOf(judged), 2, java.math.RoundingMode.HALF_UP));
 
         List<QuestionVO> details = new ArrayList<>();
+        // 先把 answers 按 questionId 建索引，方便遍历时关联
+        var answersByQuestionId = new java.util.HashMap<Long, StudentAnswer>();
         for (StudentAnswer ans : answers) {
-            Question q = questionsById.get(ans.getQuestionId());
-            if (q != null) {
-                QuestionVO detail = new QuestionVO();
-                detail.setQuestionId(q.getId().toString());
-                detail.setFigureCount(gradingFields.steps(q.getFigurePaths()).size());
-                detail.setQuestionNo(q.getQuestionNo());
-                if (q.getCropPath() != null && !q.getCropPath().isBlank()) {
-                    detail.setCropQuestionId(q.getId().toString());
-                }
-                detail.setContent(q.getContent());
-                detail.setType(q.getType());
-                if (q.getType() != null) {
-                    detail.setTypeName(switch (q.getType()) {
-                        case 1 -> "单选题";
-                        case 2 -> "多选题";
-                        case 3 -> "判断题";
-                        case 4 -> "填空题";
-                        case 5 -> "问答题";
-                        default -> null;
-                    });
-                }
-                detail.setCorrectAnswer(q.getAnswer());
-                detail.setStudentAnswer(ans.getStudentAnswer());
-                detail.setIsCorrect(ans.getIsCorrect());
-                detail.setGradeStatus(ans.getGradeStatus());
-                detail.setFeedback(ans.getFeedback());
-                detail.setKnowledgePoints(gradingFields.points(ans.getKnowledgePoints()));
-                var referenceSteps = gradingFields.steps(q.getReferenceSolutionJson());
-                detail.setSolutionSteps(referenceSteps.isEmpty()
-                        ? gradingFields.steps(ans.getSolutionSteps()) : referenceSteps);
-                detail.setScore(q.getScore());
-                detail.setObtainScore(null);
-                detail.setKnowledgePoint(getKnowledgePointName(q.getKnowledgePointId()));
-                detail.setDifficulty(q.getDifficulty());
-                detail.setCognitiveComplexity(q.getCognitiveComplexity());
-                detail.setErrorType(ans.getErrorType() != null ? ans.getErrorType().toString() : "");
-                detail.setErrorReason(ans.getErrorReason());
-                details.add(detail);
+            answersByQuestionId.put(ans.getQuestionId(), ans);
+        }
+        // 遍历所有题目（而不是只有有作答的题）
+        for (Question q : questions) {
+            StudentAnswer ans = answersByQuestionId.get(q.getId());
+            QuestionVO detail = new QuestionVO();
+            detail.setQuestionId(q.getId().toString());
+            detail.setFigureCount(gradingFields.steps(q.getFigurePaths()).size());
+            detail.setQuestionNo(q.getQuestionNo());
+            if (q.getCropPath() != null && !q.getCropPath().isBlank()) {
+                detail.setCropQuestionId(q.getId().toString());
             }
+            detail.setContent(TextEncoding.repairMojibake(q.getContent()));
+            detail.setType(q.getType());
+            if (q.getType() != null) {
+                detail.setTypeName(switch (q.getType()) {
+                    case 1 -> "单选题";
+                    case 2 -> "多选题";
+                    case 3 -> "判断题";
+                    case 4 -> "填空题";
+                    case 5 -> "问答题";
+                    default -> null;
+                });
+            }
+            detail.setCorrectAnswer(TextEncoding.repairMojibake(q.getAnswer()));
+            detail.setStudentAnswer(ans != null ? TextEncoding.repairMojibake(ans.getStudentAnswer()) : null);
+            detail.setIsCorrect(ans != null ? ans.getIsCorrect() : null);
+            detail.setGradeStatus(ans != null ? ans.getGradeStatus() : "ungraded");
+            detail.setFeedback(ans != null ? TextEncoding.repairMojibake(ans.getFeedback()) : null);
+            detail.setKnowledgePoints(ans != null ? gradingFields.points(ans.getKnowledgePoints()) : new java.util.ArrayList<>());
+            var referenceSteps = gradingFields.steps(q.getReferenceSolutionJson());
+            detail.setSolutionSteps(referenceSteps.isEmpty() && ans != null
+                    ? gradingFields.steps(ans.getSolutionSteps()) : referenceSteps);
+            detail.setScore(q.getScore());
+            detail.setObtainScore(null);
+            detail.setKnowledgePoint(getKnowledgePointName(q.getKnowledgePointId()));
+            detail.setDifficulty(q.getDifficulty());
+            detail.setCognitiveComplexity(q.getCognitiveComplexity());
+            detail.setErrorType(ans != null && ans.getErrorType() != null ? ans.getErrorType().toString() : "");
+            detail.setErrorReason(ans != null ? TextEncoding.repairMojibake(ans.getErrorReason()) : null);
+            details.add(detail);
         }
         details.sort(java.util.Comparator.comparing(QuestionVO::getQuestionNo));
         vo.setQuestions(details);

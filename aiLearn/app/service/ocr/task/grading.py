@@ -171,11 +171,12 @@ def paper_recognition_incomplete(questions):
                 and sum(not (q.get("content") or "").strip() for q in questions) * 2 > len(questions))
 
 
-def grade_new_questions(db, practice, service, questions, subject_alibaba, subject_short, matches=None, *, prepare_write=None):
+def grade_new_questions(db, practice, service, questions, subject_alibaba, subject_short, matches=None, *, prepare_write=None, paper_matches=None, rerun_partial=False):
     """按 OCR 全局题号关联模型答复，保证缺失的批改结果不会错配到其他题。"""
     practice_id = practice.id
     question_records = []
     matches = matches or {}
+    paper_matches = paper_matches or {}
     recognition_incomplete = paper_recognition_incomplete(questions)
     for q in questions:
         if not q.get("review_reason") and q.get("type") not in CHOICE_TYPES and incomplete_subquestions(q.get("content")):
@@ -239,6 +240,25 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
             c = reused[idx]
         else:
             c = corrected_by_gid.get(gid, {})
+
+        # DeepSeek 批改时顺便返回了清洗后的题干（去除图表坐标轴标签等OCR噪声）
+        cleaned = (c.get("cleaned_content") or "").strip()
+        if cleaned and len(cleaned) >= 10:
+            q["content"] = cleaned
+            q["content_cleaned_by_llm"] = True
+
+        # DeepSeek 返回的修复后选项列表（只补标签，不改内容；空数组=无法补全）
+        repaired_opts = c.get("options_repaired")
+        if repaired_opts and isinstance(repaired_opts, list) and len(repaired_opts) >= 2:
+            # 防幻想：只在修复后的选项数 >= 原选项数时采用（不删选项）
+            original_opts = q.get("options") or []
+            if len(repaired_opts) >= len(original_opts):
+                q["options"] = [
+                    {"label": str(o.get("label", "")).strip(), "text": str(o.get("text", "")).strip()}
+                    for o in repaired_opts if isinstance(o, dict)
+                ]
+                q["options_repaired_by_llm"] = True
+
         sa = q.get("student_answer") or ""
         qno = q.get("number", idx + 1)
 
@@ -352,6 +372,10 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
                 long_match = len(old_text) >= 24 and (new_text.startswith(old_text) or stems_match(new_stem, old_stem))
                 if options_match and (exact_continuation or long_match):
                     qid = previous[0]
+        # 试卷名匹配到的题：直接复用 question_id，不重复 INSERT
+        reused_qid = paper_matches.get(qno, {}).get("question_id") if isinstance(qno, int) else None
+        if reused_qid:
+            qid = reused_qid
         if qid is None:
             result = db.execute(
                 text("""
@@ -395,7 +419,7 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
                  """),
             {"eid": practice_id, "sc": practice.student_code, "qid": qid,
              "sa": sa[:1000], "ic": is_correct, "gs": status, "os": None,
-             "er": (c.get("error_reason") or "")[:200] if c else "",
+             "er": str(c.get("error_reason") or "")[:200] if c else "",
              "et": map_error_type(c.get("error_type", "")) if c else None,
              "kp": json.dumps(kp_list, ensure_ascii=False) if kp_list else None,
              "ss": json.dumps(solution_steps, ensure_ascii=False) if solution_steps else None,
@@ -404,8 +428,10 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
         )
         question_records.append((idx, (qid, qno, q, sa, status, None)))
 
-    for old_id in old_ids - {record[0] for _, record in question_records}:
-        db.execute(text("UPDATE t_question SET deleted=1 WHERE id=:id"), {"id": old_id})
+    # 重跑补页模式：不软删除未出现在本次 questions 里的旧题（那些是其他已成功页的结果）
+    if not rerun_partial:
+        for old_id in old_ids - {record[0] for _, record in question_records}:
+            db.execute(text("UPDATE t_question SET deleted=1 WHERE id=:id"), {"id": old_id})
 
     # 标记已批改
     db.execute(text("UPDATE t_practice SET graded_before = 1 WHERE id = :id"), {"id": practice_id})

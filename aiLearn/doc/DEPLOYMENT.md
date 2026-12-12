@@ -227,7 +227,7 @@ python -m scripts.download_zxxk https://www.zxxk.com/soft/123456.html   --title 
 
 Python SQLAlchemy 执行日志包含 SQL 摘要、耗时和驱动行数。驱动行数可能为 -1，表示未知。千问等待失败时记录请求标识、等待秒数、读取范围和观测文字长度。日志省略作答正文和 SQL 参数。
 
-Python 的百度鉴权、OCR、判分、百炼、DeepSeek、原卷 HTTP 下载和诊断请求记录调用编号、操作、响应状态与耗时，失败可按异常类型定位。阿里云 OCR SDK 记录公开调用的边界，SDK 内部重试由供应商库处理。日志省略请求地址、凭证和正文。事务事件记录提交或回滚开始，实际结果仍要结合业务层日志判定。
+Python 的百度鉴权、OCR、判分、百炼、DeepSeek、原卷 HTTP 下载和诊断请求记录调用编号、操作、响应状态与耗时，失败可按异常类型定位。阿里云 OCR SDK 记录公开调用的边界，SDK 内部重试由供应商库处理。路线探测（含 `route_volcengine`）会额外记录开始、通过/失败、耗时和脱敏原因，便于管理端显示“链路不通”时按同一 `trace_id` 排查。日志省略请求地址、凭证和正文。事务事件记录提交或回滚开始，实际结果仍要结合业务层日志判定。
 
 `ALIYUN_OCR_HTTPS_PROXY` 可为 Python 阿里云 OCR SDK 指定独立的 HTTPS 代理，默认留空。仅在本机 ClashX 的 HTTP 代理监听 7890 时，可在本地开发环境设为 `http://127.0.0.1:7890`。正式服务器应验证 OCR 域名的 DNS 和 HTTPS 连通性，并按服务器的实际出站网络决定是否填写。修改后重启 Python worker。
 

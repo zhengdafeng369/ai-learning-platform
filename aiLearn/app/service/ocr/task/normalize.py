@@ -185,9 +185,25 @@ def _merge_into_current(current: dict, q: dict, content: str):
 
     current.setdefault("figure_paths", []).extend(q.get("figure_paths") or [])
 
-    # 合并选项
+    # 合并选项（兼容 dict 格式 {"A": "text"} 和 list 格式 ["A. text", ...]）
     if q.get("options"):
-        current.setdefault("options", []).extend(q["options"])
+        opts = q["options"]
+        if isinstance(opts, dict):
+            # dict 转 list：[{"label": "A", "text": "..."}]
+            opts_list = [{"label": k, "text": str(v)} for k, v in opts.items()]
+        elif isinstance(opts, list):
+            opts_list = opts
+        else:
+            opts_list = []
+        # current["options"] 可能已经是 dict，需要先转 list
+        cur_opts = current.get("options")
+        if isinstance(cur_opts, dict):
+            cur_list = [{"label": k, "text": str(v)} for k, v in cur_opts.items()]
+            current["options"] = cur_list + opts_list
+        elif isinstance(cur_opts, list):
+            cur_opts.extend(opts_list)
+        else:
+            current["options"] = opts_list
 
     # 合并公式
     if q.get("formulas"):
@@ -227,7 +243,13 @@ def normalize_questions(raw_questions: list) -> list:
     # These entries already have an authoritative printed number and region.
     # Legacy text merging would allow material to cross those boundaries.
     if all("page_region" in question for question in raw_questions):
-        return [dict(question, number=int(question["number"])) for question in raw_questions]
+        result = []
+        for idx, question in enumerate(raw_questions, start=1):
+            # Seed 切题可能漏标题号（number 为空串），用列表序号兜底，避免 int('') 崩溃
+            raw_num = str(question.get("number") or "").strip()
+            number = int(raw_num) if raw_num.isdecimal() else idx
+            result.append(dict(question, number=number))
+        return result
 
     merged = []  # 最终结果
     current = None  # 当前正在累积的大题

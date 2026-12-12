@@ -14,6 +14,8 @@
 7. 解答题步骤 —— standard_answer 只存最终答案，solution_steps 单独存步骤
 """
 
+from __future__ import annotations  # 允许 Python 3.9 下使用 `str | list` 等 PEP 604 注解（运行环境为 3.9）
+
 import json
 import math
 import re
@@ -35,6 +37,7 @@ from app.core.logger import submit_with_trace
 from app.core.logger import logger
 from app.service.ocr.provider_diagnostics import network_reason, record_failure
 from app.service.ocr.task.constants import SUBJECT_CN_NAME
+from app.service.ocr.llm_json import parse_loose_json
 
 # ============================================================
 # 常量（统一从 app.core.config.deepseek 读取，值在 .env 中维护）
@@ -119,13 +122,18 @@ class DeepSeekCorrectionService:
                 "写明错误代入或推理及所得结果，以‘可能错因：’开头；只列最有依据的一条。"
                 "如果无法复现，不编造过程，写明仅凭答案无法定位，并具体说明本题应检查哪一步及正确结果。"
                 "若参考答案与题干冲突，说明具体冲突，不推定学生有错。"
-                "用简洁中文，公式用 LaTeX，总长度不超过200字符。"
-                '只返回 JSON {"reason":"错因说明"}。\n' + json.dumps(material, ensure_ascii=False)
+                "用简洁中文，公式用 LaTeX，总长度不超过200字符。\n"
+                "【输出要求】必须严格返回以下格式的纯 JSON，不要使用 markdown 代码块包裹，"
+                "不要在 JSON 前后添加任何说明文字，不要使用 ``` 符号：\n"
+                '{"reason":"错因说明"}\n'
+                + json.dumps(material, ensure_ascii=False)
             )
             try:
-                response = self._call_deepseek(prompt, stage="wrong_answer_diagnosis", thinking=True)
-                payload = json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", response, flags=re.I))
-                detail = payload.get("reason", "").strip()
+                response = self._call_deepseek(prompt, stage="wrong_answer_diagnosis", thinking=True, json_output=True)
+                payload = parse_loose_json(response, context=f"wrong_answer_diagnosis_q{question.get('number')}")
+                if not isinstance(payload, dict):
+                    raise ValueError("解析后非 JSON 对象")
+                detail = (payload.get("reason") or "").strip()
                 if detail and len(detail) <= 200 and detail.rstrip("。") not in (
                     "与标准答案不符", "所选选项与标准答案不同", "答案错误",
                 ):
@@ -563,6 +571,11 @@ class DeepSeekCorrectionService:
             "{answer_hint}\n"
             "请严格返回 JSON（不要 markdown 代码块，不要任何解释）：\n"
             "{{\n"
+            '    "cleaned_content": "清洗后的题干正文（去除图表坐标轴标签、数字刻度、孤立选项字母等OCR噪声，只保留真正的题干文字）",\n'
+            '    "options_repaired": [\n'
+            '        {{"label": "选项字母 A/B/C/D", "text": "选项文字内容（OCR原样，不要改）"}}\n'
+            "    ],\n"
+            '    "options_repair_note": "对选项做了哪些修复（如只补了D前缀），没修复的选项说明原因（如A/B/C原文缺失无法补）",\n'
             '    "grade_status": "correct 或 wrong 或 blank 或 ungraded",\n'
             '    "is_correct": true 或 false,\n'
             '    "standard_answer": "标准答案（只写最终答案，不要写解题过程）",\n'
@@ -593,6 +606,12 @@ class DeepSeekCorrectionService:
             "但仍要给出 knowledge_points（未掌握）、solution_steps（正确解法）、feedback。\n"
             "题干、图表或小问不全时返回 ungraded。只依据已提供的作答证据。\n"
             "10. 逐个考查知识点评估掌握情况。答错时，错因写明哪个知识点没有掌握、应用不灵活，或具体的审题、计算失误；只根据作答证据判断。\n"
+            "11. **选项修复规则（防幻想）**：OCR 可能漏掉选项的字母前缀（如选项行只有 `K1/K2` 没有 `A.`），"
+            "你可以只补字母标签（`K1/K2` → `A. K1/K2`），但：\n"
+            "    - ✅ 只补缺失的字母前缀，不改选项文字内容\n"
+            "    - ❌ 绝不新增、修改或删除选项的文字内容\n"
+            "    - ❌ 绝不凭空编造选项（如果 A/B/C 原文缺失，返回空数组并在 options_repair_note 说明）\n"
+            "    - ❌ 绝不根据标准答案反推缺失的选项是什么\n"
         ).format(
             subject_name=self._get_subject_name(subject),
             subject_rules=subject_rule(subject, "grading"),

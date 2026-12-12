@@ -76,4 +76,7 @@ package com.ai.learning.modules.examResult.vo;
       private boolean rerunFailed;
       private List<QuestionVO> questions;
       private com.ai.learning.modules.practice.service.SimilarWrittenReview.Source similarSource;
+      private Integer processedPages;
+      private Integer totalPages;
+      private Integer status;
   }

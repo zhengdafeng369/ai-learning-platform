@@ -197,6 +197,7 @@ def match_answers(questions: List[dict], answer_text: str | List[str], *, target
     # 作用：逐页提取题号和文本区间，使用整卷题号计数核对唯一对应关系。
     # 目的：避免把重号或跨页续答错误归给其他题，缺少证据时保留未确认。
     targets = questions if targets is None else targets
+    answer_text = answer_text or ""
     pages = [answer_text] if isinstance(answer_text, str) else answer_text
     pattern = re.compile(r"(?:^|\n)[^\S\n]*(\d{1,3})[^\S\n]*(?:[.．](?!\d)|[、)）])[^\S\n]*")
     page_number = r"第\s*\d+\s*页(?:\s*[/／]\s*共?\s*\d+\s*页)?|共\s*\d+\s*页"

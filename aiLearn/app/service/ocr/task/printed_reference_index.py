@@ -24,7 +24,15 @@ def fragment_hashes(question):
     stem, inline_options = split_stored_question(question.get("content"))
     options = question.get("options") or inline_options
     fragments = set()
-    for value in (stem, *(option.get("text") for option in options)):
+
+    def _option_text(option):
+        if isinstance(option, str):
+            return option
+        if isinstance(option, dict):
+            return str(option.get("text") or option.get("label") or "")
+        return ""
+
+    for value in (stem, *(_option_text(option) for option in options)):
         normalized = re.sub(r"[^\w+=×÷<>^−-]", "", unicodedata.normalize("NFKC", value or "").casefold())
         for size, stride in ((8, 1), (16, 2)):
             fragments.update(normalized[i:i + size] for i in range(0, min(len(normalized) - size + 1, 160), stride))

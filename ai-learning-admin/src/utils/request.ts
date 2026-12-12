@@ -122,7 +122,10 @@ request.interceptors.response.use(
         const message = transportMessage(error)
         if (status === 402 && isCurrentSession) window.dispatchEvent(new Event('billing-access-restricted'))
         error.message = message
-        if (!isLoginRequest(error.config?.url)) ElMessage.error(message)
+        // 文件下载类请求（responseType=blob，如题目切片图片）由调用方自行处理失败状态，
+        // 不弹全局错误提示，避免"切片未生成"这类正常边界情况刷屏红条。
+        const isBlobDownload = error.config?.responseType === 'blob'
+        if (!isLoginRequest(error.config?.url) && !isBlobDownload) ElMessage.error(message)
         return Promise.reject(error)
     }
 )

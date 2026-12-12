@@ -540,6 +540,10 @@ def read_region(route, image, number, subject, handwriting, collector, ocr_servi
         return _vision_region(ocr_service._encode_crop_to_base64(image), number, handwriting, collector)
     if route == "qwen_web":
         return _vision_region(ocr_service._encode_crop_to_base64(image), number, handwriting, collector, _web_vision)
+    if route == "volcengine":
+        # Seed 2.1 是整页语义切题链路，不做逐区域转写；页级入口已整体接管，
+        # 走到这里说明调用方误用，抛出明确错误而非静默落到“未知 OCR 链路”。
+        raise ValueError("火山引擎 Seed 链路不支持逐区域转写，请使用整页入口")
     raise ValueError("未知 OCR 链路")
 
 
@@ -692,6 +696,26 @@ def _recognize_qwen_web_page(image, handwriting, collector, service, save_crop, 
 
 def recognize_page(route, image, subject, handwriting, collector, ocr_service, save_crop, page_index, *,
                    vision_fallback=False):
+    if route == "volcengine":
+        from app.service.ocr.ocr_service import OCRService
+        result = OCRService.recognize_seed_page(
+            image, subject=subject, page_kind="试卷")
+        questions = result.get("questions", [])
+        if not questions:
+            raise ValueError("原卷未定位到印刷题号")
+        for index, q in enumerate(questions, 1):
+            q.setdefault("page_index", page_index)
+            q.setdefault("global_id", f"volcengine_p{page_index}_q{q.get('number', '')}")
+            q.setdefault("anchor_source", "volcengine")
+            position = q.get("position") or {}
+            if all(key in position for key in ("x", "y", "width", "height")):
+                left, top = max(0, int(position["x"])), max(0, int(position["y"]))
+                right = min(image.shape[1], left + max(1, int(position["width"])))
+                bottom = min(image.shape[0], top + max(1, int(position["height"])))
+                if right > left and bottom > top:
+                    q["crop_path"] = save_crop(str(q.get("number") or index), image[top:bottom, left:right].copy())
+                    q["page_region"] = (left, top, right, bottom)
+        return questions, []
     if route == "qwen_web":
         return _recognize_qwen_web_page(image, handwriting, collector, ocr_service, save_crop, page_index, subject)
 
@@ -853,6 +877,25 @@ def recognize_card(route, image, ocr_service, collector):
         raw = _aliyun("RecognizeHandwriting", ocr_service._encode_crop_to_png_bytes(image), collector)
         height, width = image.shape[:2]
         return spatial_card_text(image, aliyun_lines(raw, width, height))
+    if route == "volcengine":
+        # Seed 答题卡使用与试卷相同的火山账号，避免路由名虽为 volcengine
+        # 却悄悄调用百炼视觉模型。
+        from app.service.ocr.volcengine_seed import recognize as seed_recognize
+        encoded = ocr_service._encode_crop_to_png_bytes(image)
+        data = seed_recognize(encoded, (
+            "这是独立答题卡图片。只识别学生明确填写或勾选的答案，忽略姓名、学号、注意事项、"
+            "页脚、印刷题干、分值和未标记选项；空白或不确定时不要猜测。"
+            '严格只返回 JSON：{"answers":[{"number":"1","answer":"A"}]}。'
+        ))
+        rows = []
+        for item in (data.get("answers") or []) if isinstance(data, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            number = str(item.get("number") or "").strip()
+            answer = str(item.get("answer") or "").strip()
+            if re.fullmatch(r"[1-9]\d{0,3}", number) and answer:
+                rows.append(card_answer_line(number, answer))
+        return "\n".join(rows)
     if route in ("dashscope", "qwen_web"):
         vision = _web_vision if route == "qwen_web" else _vision
         data = vision(

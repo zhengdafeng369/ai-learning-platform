@@ -127,34 +127,134 @@ class OCRService:
         return results
 
     @staticmethod
-    def recognize_seed_page(image):
+    def recognize_seed_page(image, *, subject="", page_kind="试卷"):
         """运行单页 Seed V2.0 默认链路，供灰度发布入口调用。"""
         from app.service.ocr.intelligent_pipeline import run_seed_pipeline_page
-        return run_seed_pipeline_page(image)
+        return run_seed_pipeline_page(image, subject=subject, page_kind=page_kind)
 
     @staticmethod
-    def _recognize_with_seed(image_paths, *, split_questions=True):
-        """按现有批改结果结构汇总火山引擎 Seed 页面结果。"""
+    def _recognize_with_seed(image_paths, *, split_questions=True, subject="", enable_handwriting=True):
+        """按现有批改结果结构汇总火山引擎 Seed 页面结果。
+
+        Seed 链路和旧的整页 OCR 不同：先由模型定位题目，再逐题识别。
+        因此这里必须把定位框对应的原图切片落盘，否则批改结果只能显示
+        “未取得题目切片”。答题卡则走同一个 Seed 账号的结构化整页识别，
+        不再静默落到其他视觉供应商。
+        """
         if not split_questions:
-            raise ValueError("火山引擎 Seed 链路当前只支持试卷切题模式")
+            from app.service.ocr.volcengine_seed import recognize as seed_recognize
+
+            answers = []
+            failures = []
+            prompt = (
+                "这是独立答题卡图片。请只识别学生明确填写或勾选的答案，忽略姓名、学号、"
+                "注意事项、页脚、印刷题干、分值和未标记选项。按题号合并同一题的全部小问。"
+                "空白或无法确认时不要猜测。严格只返回 JSON："
+                '{"answers":[{"number":"1","answer":"A"}]}。'
+            )
+            for page_index, path in enumerate(image_paths):
+                try:
+                    image, _ = OCRService._safe_imread(path)
+                    if image is None:
+                        raise ValueError("image_read_failed")
+                    encoded = OCRService._encode_crop_to_png_bytes(image)
+                    if not encoded:
+                        raise ValueError("image_encode_failed")
+                    result = seed_recognize(encoded, prompt)
+                    rows = result.get("answers") if isinstance(result, dict) else None
+                    if not isinstance(rows, list):
+                        raise ValueError("invalid_answer_card_result")
+                    page_answers = []
+                    for row in rows:
+                        if not isinstance(row, dict):
+                            continue
+                        number = str(row.get("number") or "").strip()
+                        answer = str(row.get("answer") or "").strip()
+                        if number and answer and re.fullmatch(r"[1-9]\d{0,3}", number):
+                            page_answers.append(f"{number}: {answer}")
+                    answers.append("\n".join(page_answers))
+                except Exception as error:
+                    logger.warning("Seed 答题卡识别失败 page=%d error=%s", page_index + 1, type(error).__name__)
+                    answers.append("")
+                    failures.append({"page": page_index + 1, "reason": type(error).__name__})
+            answer_text = "\n".join(item for item in answers if item)
+            # 允许答题卡部分页失败，交给后续匹配逻辑保留成功页并记录失败页；
+            # 只有所有答题卡页都失败时才让批改任务进入失败状态。
+            return {"success": bool(image_paths) and len(failures) < len(image_paths),
+                    "engine": "volcengine", "method": "handwriting",
+                    "answer_text": answer_text, "answer_pages": answers,
+                    "answer_page_failures": failures, "total_lines": len(answer_text.splitlines())}
+
         questions = []
         page_diagnostics = []
+        failed_pages = []
+        crop_dir = OCRService._make_crop_batch_dir(f"{subject}_volcengine")
+        # split_questions 表示原卷切题；答题卡走整页答案结构化识别。
+        # 原卷+独立答题卡场景会把 enable_handwriting=False 传给原卷，不能据此
+        # 把原卷误标成答题卡。
+        page_kind = "试卷" if split_questions else "答题卡"
         for page_index, path in enumerate(image_paths):
-            image, _ = OCRService._safe_imread(path)
-            if image is None:
-                page_diagnostics.append({"page": page_index + 1, "reason": "image_read_failed"})
-                continue
-            result = OCRService.recognize_seed_page(image)
-            for question in result.get("questions", []):
-                question.setdefault("page_index", page_index)
-                question.setdefault("global_id", f"volcengine_p{page_index}_q{question.get('number', '')}")
-                questions.append(question)
-            if result.get("page_diagnostics"):
-                page_diagnostics.append({"page": page_index + 1,
-                                         "reason": result["page_diagnostics"]})
+            try:
+                image, _ = OCRService._safe_imread(path)
+                if image is None:
+                    raise ValueError("image_read_failed")
+                # 改用切题API（EduQuestionCut），不再走作业批改API
+                from app.service.ocr.volcengine_cut import cut_page as volc_cut_page
+                encoded = OCRService._encode_crop_to_png_bytes(image)
+                if not encoded:
+                    raise ValueError("image_encode_failed")
+                cut_result = volc_cut_page(encoded)
+                page_questions = cut_result.get("questions", [])
+                for question_index, question in enumerate(page_questions, 1):
+                    question.setdefault("page_index", page_index)
+                    # 切题API返回的题号是"页内题号"（每页都从1开始）。
+                    # 用户可能上传多套试卷的混合页，题号重复是真实数据特征，不是bug。
+                    # 保留页内题号原样，由前端用"页码+题号"区分展示。
+                    number = str(question.get("number") or question_index)
+                    question.setdefault("global_id", f"volcengine_p{page_index}_q{number}")
+                    # 切题API返回 _page_text（题干）和 _handed_text（学生手写），
+                    # 下游 normalize/grading 期望 content / handwriting_text / student_answer。
+                    page_text = question.get("_page_text") or ""
+                    handed_text = question.get("_handed_text") or ""
+                    question.setdefault("content", page_text)
+                    question.setdefault("handwriting_text", handed_text)
+                    question.setdefault("student_answer", handed_text)
+                    question.setdefault("options", [])
+                    question.setdefault("page_region", True)  # 题干已由切题API给出，不再让 normalize 重新解析题号
+
+                    # intelligent_pipeline 返回 position={x,y,width,height}；兼容旧结果中的 bbox。
+                    position = question.get("position") or {}
+                    if not all(key in position for key in ("x", "y", "width", "height")):
+                        bbox = question.get("bbox") or []
+                        if len(bbox) == 4:
+                            x1, y1, x2, y2 = (int(value) for value in bbox)
+                            position = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
+                            question["position"] = position
+                    if all(key in position for key in ("x", "y", "width", "height")):
+                        x = max(0, int(position["x"]))
+                        y = max(0, int(position["y"]))
+                        right = min(image.shape[1], x + max(1, int(position["width"])))
+                        bottom = min(image.shape[0], y + max(1, int(position["height"])))
+                        if right > x and bottom > y:
+                            crop = image[y:bottom, x:right].copy()
+                            crop_path = crop_dir / f"p{page_index}_i{question_index}_第{number}题.png"
+                            if OCRService._imwrite_safe(crop_path, crop):
+                                question["crop_path"] = str(crop_path)
+                                question["page_region"] = (x, y, right, bottom)
+                            else:
+                                logger.warning("Seed 题目切片保存失败 page=%d question=%s", page_index + 1, number)
+                    questions.append(question)
+                # 切题API本身不返回 page_diagnostics，无需追加；保留兼容旧 Seed 链路
+                if cut_result.get("page_diagnostics"):
+                    page_diagnostics.append({"page": page_index + 1,
+                                             "reason": cut_result["page_diagnostics"]})
+            except Exception as error:
+                failed_pages.append(page_index + 1)
+                page_diagnostics.append({"page": page_index + 1, "reason": type(error).__name__})
+                logger.warning("Seed 试卷识别失败 page=%d error=%s", page_index + 1, type(error).__name__)
         return {"success": bool(questions), "engine": "volcengine",
                 "questions": questions, "page_diagnostics": page_diagnostics,
-                "total_questions": len(questions)}
+                "failed_pages": failed_pages, "total_questions": len(questions)}
     """
     OCR服务类，支持本地 + 阿里云双引擎
 
@@ -217,6 +317,7 @@ class OCRService:
             runtime_settings=None,
             native_grading=False,
             defer_crop_recovery=False,
+            progress_callback=None,
             **kwargs                           # 其余参数透传给本地流程
     ) -> Dict[str, Any]:
         """OCR识别主函数（支持试卷和答题卡双模式）"""
@@ -232,7 +333,10 @@ class OCRService:
         logger.info("🔧 OCR引擎选择: %s", engine)
 
         if engine == "volcengine":
-            return OCRService._recognize_with_seed(image_paths, split_questions=split_questions)
+            return OCRService._recognize_with_seed(
+                image_paths, split_questions=split_questions,
+                subject=subject, enable_handwriting=enable_handwriting,
+            )
 
         # 走阿里云分支：可以处理多图、切题、手写、图形描述
         if engine in ("baidu", "aliyun", "dashscope", "qwen_web"):
@@ -253,6 +357,7 @@ class OCRService:
                 token_collector=token_collector,
                 native_grading=native_grading,
                 defer_crop_recovery=defer_crop_recovery,
+                progress_callback=progress_callback,
             )
 
         # 走本地分支：本地引擎按单图处理，这里按页循环后合并（支持多页试卷）
@@ -339,7 +444,8 @@ class OCRService:
                 following = questions[index + 1]
                 next_number = str(following.get("number") or "").strip()
                 if (following.get("page_index") == q.get("page_index") and next_number.isdecimal()
-                        and int(next_number) > int(str(prev["number"])) + 1):
+                        and str(prev.get("number") or "").strip().isdecimal()
+                        and int(next_number) > int(str(prev["number"]).strip()) + 1):
                     logger.warning("跨页续题前存在题号缺口，保留为未关联块: %s", num)
                     q["unlinked_continuation"] = True
                     merged.append(q)
@@ -646,6 +752,7 @@ class OCRService:
         native_grading=False,
         recovery_only=False,
         defer_crop_recovery=False,
+        progress_callback=None,
     ) -> Dict[str, Any]:
         """Capture one route for the whole task, including independent answer sheets."""
         from app.service.ocr.independent_routes import recognize_page
@@ -725,36 +832,18 @@ class OCRService:
             if not has_vision:
                 return page_questions, page_rules
 
+            if initial_error is not None:
+                raise initial_error
+            # defer_crop_recovery=True 时 pipeline 后续会统一处理按题兜底
+            if defer_crop_recovery:
+                return page_questions, page_rules
+
+            # 未 defer 模式下，才需要每页内的"切片兜底"（针对已切出的题缺图）
             def needs_web(question):
                 return question_needs_vision(question, enable_handwriting) or (
                     ("chem" in subject.lower() or "化学" in subject) and re.search(
                         r"(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）]", question.get("content") or ""))
             pending = [q for q in page_questions if needs_web(q)]
-            if initial_error or not page_questions or any(not q.get("crop_path") for q in pending):
-                logger.info("启动千问原页兜底 route=%s page=%d", route, index + 1)
-                try:
-                    recovered, vision_rules = recognize_page(
-                        "qwen_web", image, subject, enable_handwriting, token_collector, OCRService, save_vision, index,
-                        vision_fallback=True)
-                    verified = {str(q["number"]): q for q in recovered if q.get("content") and not q.get("review_reason")}
-                    if not page_questions and not verified:
-                        raise ValueError("千问网页版整页未返回通过核验的题干") from initial_error
-                    if initial_error or (not page_questions and verified):
-                        logger.info("千问原页兜底完成 route=%s page=%d verified=%d", route, index + 1, len(verified))
-                        return recovered, vision_rules
-                    for q in pending:
-                        replacement = verified.get(str(q["number"]))
-                        if not q.get("crop_path") and replacement:
-                            merge_vision_question(q, replacement, enable_handwriting)
-                except Exception as error:
-                    logger.warning("千问原页兜底失败 route=%s page=%d error=%s reason=%s",
-                                   route, index + 1, type(error).__name__, safe_field(str(error)))
-                    if initial_error or not page_questions:
-                        raise
-
-            if defer_crop_recovery:
-                return page_questions, page_rules
-
             targets = {}
             crops = []
             for q in pending:
@@ -786,8 +875,11 @@ class OCRService:
             return page_questions, page_rules
 
         questions, rules, failed_pages = [], [], []
+        failed_page_images = {}  # {page_index_1based: image_ndarray}
         web_error = None
         page_error = None
+        total_pages = len(image_paths)
+        processed_pages = 0
         with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_PAPERS, len(image_paths))) as pool:
             futures = [submit_with_trace(pool, process, index) for index in range(len(image_paths))]
             for index, future in enumerate(futures, 1):
@@ -802,6 +894,83 @@ class OCRService:
                         web_error = str(error)
                     elif "上游拒绝访问" in str(error) and page_error is None:
                         page_error = f"第{index}页识别失败。{safe_field(str(error))}"
+                    # 缓存失败页原图，供统一千问兜底使用
+                    try:
+                        img, _ = OCRService._safe_imread(image_paths[index - 1])
+                        if img is not None:
+                            failed_page_images[index] = img
+                    except Exception:
+                        pass
+                processed_pages += 1
+                if progress_callback:
+                    try:
+                        progress_callback(processed_pages, total_pages)
+                    except Exception:
+                        pass
+
+        # ===== 统一千问兜底：把所有失败页拼成一张大图，一次送千问 =====
+        if failed_page_images and web_recovery_enabled() and route != "qwen_web":
+            logger.info("🔧 统一千问兜底：失败页=%s，拼图一次送千问", sorted(failed_page_images.keys()))
+            try:
+                import cv2
+                # 把失败页按顺序竖向拼接，加页码水印方便千问区分
+                target_w = 1200
+                resized = []
+                for pg_idx in sorted(failed_page_images.keys()):
+                    img = failed_page_images[pg_idx]
+                    h, w = img.shape[:2]
+                    new_h = int(h * target_w / w)
+                    img_r = cv2.resize(img, (target_w, new_h))
+                    # 在左上角加水印"第X页"
+                    cv2.putText(img_r, f"Page {pg_idx}", (20, 60),
+                                cv2.FONT_HERSHEY_SIMPLEX, 2.0, (0, 0, 255), 4, cv2.LINE_AA)
+                    resized.append(img_r)
+                combined = cv2.vconcat(resized)
+
+                # 用临时文件保存拼图
+                import tempfile, os
+                tmp_dir = tempfile.mkdtemp(prefix="qwen_combined_")
+                combined_path = os.path.join(tmp_dir, "combined_failed_pages.jpg")
+                ok, buf = cv2.imencode(".jpg", combined, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ok:
+                    with open(combined_path, "wb") as f:
+                        f.write(buf.tobytes())
+                    # 转 base64 给 qwen_web
+                    import base64
+                    with open(combined_path, "rb") as f:
+                        b64 = base64.b64encode(f.read()).decode()
+                    data_url = f"data:image/jpeg;base64,{b64}"
+
+                    # 调一次千问（带科目提示）
+                    from app.service.ocr.qwen_web import request_json as qwen_request
+                    # 把"失败页是哪几页"告诉千问
+                    failed_list = sorted(failed_page_images.keys())
+                    pages_desc = "、".join(f"第{p}页" for p in failed_list)
+                    # 千问协议要求返回 {"request_id":"...","result":{...}}，
+                    # 所以让千问把题目列表放在 result.questions 字段里
+                    prompt = (
+                        f"这是{subject}科目的试卷扫描图，包含以下失败页（已竖向拼接，每页左上角有 Page N 数字水印）：{pages_desc}。"
+                        f"请识别这些页面中的所有题目和学生手写答案。"
+                        f"对每道题输出题号(number)、题型(type)、题干(content)、学生作答(student_answer)。"
+                        f"请按题目实际所在页对应的 Page N 水印识别。"
+                        f"严格输出单个 JSON 对象，result 字段为对象，其中 questions 字段为题目列表。"
+                    )
+                    recovered = qwen_request(data_url, prompt, "combined_fallback", token_collector, 6000)
+                    # recovered 是 result dict，里面应有 questions 列表
+                    q_list = recovered.get("questions") if isinstance(recovered, dict) else None
+                    if q_list and isinstance(q_list, list):
+                        for q in q_list:
+                            if isinstance(q, dict) and q.get("content"):
+                                questions.append(q)
+                        logger.info("✅ 统一千问兜底返回 %d 道题", len(q_list))
+                        failed_pages = []
+                    else:
+                        logger.warning("统一千问兜底返回格式异常：%s", str(recovered)[:200])
+            except Exception as error:
+                logger.warning("统一千问兜底失败：%s: %s", type(error).__name__, safe_field(str(error)))
+                if isinstance(error, QwenWebUnavailable):
+                    web_error = str(error)
+
         if not questions:
             web_error = getattr(token_collector, "qwen_web_error", None) or web_error
             return {"success": False, "engine": route, "questions": [], "failed_pages": failed_pages,
@@ -818,13 +987,17 @@ class OCRService:
             logger.info("检测到不同原卷页的同号题，已使用页码区分，题数=%d",
                         sum(bool(q.get("page_qualified_number")) for q in by_number.values()))
             rules = []
-        questions = sorted(by_number.values(), key=lambda item: int(item["number"]))
+        # Seed 切题可能漏标题号（number 为空串），排序时兜底为大值，避免 int('') 崩溃
+        def _sort_key(item):
+            raw = str(item.get("number") or "").strip()
+            return int(raw) if raw.isdecimal() else 10 ** 9
+        questions = sorted(by_number.values(), key=_sort_key)
         return {"success": True, "engine": route, "method": "ocr+handwriting",
                 "total_questions": len(questions), "questions": questions, "failed_pages": failed_pages,
                 "scoring_rules": [(start, size, kind, str(points) if points is not None else None)
                                   for start, size, kind, points in rules],
                 "question_summary": [{
-                    "number": q["number"], "original_number": q["original_number"],
+                    "number": q["number"], "original_number": q.get("original_number", q.get("number")),
                     "type": q.get("type", "未知"), "has_figure": bool(q.get("figure_paths")),
                     "has_handwriting": bool(q.get("handwriting_text")),
                     "handwriting_status": q.get("handwriting_status"),

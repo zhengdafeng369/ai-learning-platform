@@ -1,0 +1,330 @@
+"""火山引擎切题API适配器。
+
+按PDF文档 EduQuestionCut 实现：
+- 只做切题 + OCR（题干、手写、坐标）
+- 不做评判（标准答案、对错交给DeepSeek）
+- 一次调用 = 一页图片，返回该页所有切题结果
+
+与作业批改API的区别：
+- 切题API不返回 solution（解析）和 answer_results（对错）
+- 切题API返回 cut_results[]，每题含 cut_points/question_type/ocr_result
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import random
+import re
+import time
+from typing import Any, Dict, List
+
+import requests
+
+import cv2
+import numpy as np
+
+import app.core.env  # noqa: F401
+
+logger = logging.getLogger("ailearn")
+
+# 复用作业批改API的 Key/Bot（同一套鉴权）
+CUT_API_KEY = os.getenv("VOLCENGINE_HOMEWORK_API_KEY", "")
+CUT_BOT_ID = os.getenv("VOLCENGINE_HOMEWORK_BOT_ID", "")
+CUT_URL = "https://open.feedcoopapi.com/agent_api/agent/edu_question/cut"
+
+# 学科映射：PDF枚举 0=未知, 1=语文, 2=数学, 3=英语, 4=物理, 5=化学, 6=历史, 7=地理, 8=生物, 9=政治
+SUBJECT_MAP = {
+    "1": "JHighSchool_Chinese", "2": "JHighSchool_Math", "3": "JHighSchool_English",
+    "4": "JHighSchool_Physics", "5": "JHighSchool_Chemistry", "6": "JHighSchool_History",
+    "7": "JHighSchool_Geography", "8": "JHighSchool_Biology", "9": "JHighSchool_Politics",
+}
+
+# 题型映射：PDF枚举 1=选择题, 2=填空题, 3=判断题, 4=解答题, 5=计算题, 6=口算题,
+#          7=竖式计算题, 8=脱式计算题, 9=代数式化简题, 10=解方程, 11=解方程组, 12=其他
+TYPE_MAP = {
+    "0": "未知", "1": "选择", "2": "填空", "3": "判断", "4": "解答",
+    "5": "计算", "6": "口算", "7": "竖式计算", "8": "脱式计算",
+    "9": "代数式化简", "10": "解方程", "11": "解方程组", "12": "其他",
+}
+
+
+def _headers() -> Dict[str, str]:
+    return {
+        "Authorization": f"Bearer {CUT_API_KEY}",
+        "Content-Type": "application/json",
+        "ServiceName": "ask_echo",
+    }
+
+
+class TruncatedResponseError(Exception):
+    """响应体在传输中被截断（Content-Length 与实际长度不一致）。"""
+
+
+def _is_html_or_error_page(raw: bytes) -> bool:
+    """判断响应是不是网关错误页 / HTML 跳转（不应重试）。"""
+    if not raw:
+        return False
+    head = raw[:200].lstrip().lower()
+    return (
+        head.startswith(b"<!doctype") or head.startswith(b"<html")
+        or head.startswith(b"<?xml") or head.startswith(b"<!")
+    )
+
+
+def _parse_cut_response(resp: requests.Response) -> Dict[str, Any]:
+    """两段式解析：先校验完整性，再判定是否非JSON错误页，最后解析JSON。"""
+    raw = resp.content or b""
+
+    # 1) Content-Length 校验：明确判定"真截断"
+    expected = resp.headers.get("Content-Length")
+    if expected is not None:
+        try:
+            expected_int = int(expected)
+            if len(raw) != expected_int:
+                raise TruncatedResponseError(
+                    f"body truncated: got {len(raw)}/{expected_int} bytes"
+                )
+        except ValueError:
+            pass  # Content-Length 不是数字，忽略（可能是 chunked）
+
+    # 2) HTML / 错误页：不应重试，是 4xx 或网关问题
+    if _is_html_or_error_page(raw):
+        snippet = raw[:300].decode("utf-8", errors="replace")
+        raise RuntimeError(f"切题API返回非JSON错误页 (http={resp.status_code}): {snippet}")
+
+    # 3) 尝试解析 JSON
+    try:
+        body = resp.json()
+    except ValueError as json_err:
+        # Content-Length 一致但仍解析失败 → 服务端返回了非法 JSON（不是截断）
+        snippet = raw[:300].decode("utf-8", errors="replace") if raw else ""
+        if expected is not None and len(raw) == int(expected):
+            # body 完整但不是合法 JSON → 非截断错误，不应重试
+            raise RuntimeError(
+                f"切题API返回非法JSON (http={resp.status_code}, body完整={len(raw)}B): {snippet}"
+            ) from json_err
+        # 没有 Content-Length 但解析失败 → 可能是截断，抛 TruncatedResponseError 让上层重试
+        raise TruncatedResponseError(f"body 无法解析为JSON: {snippet}") from json_err
+
+    if body.get("ResponseMetadata", {}).get("Error"):
+        err = body["ResponseMetadata"]["Error"]
+        code = err.get("Code", "")
+        # 4xx 不重试（参数错、鉴权失败）；5xx 可重试
+        if 400 <= resp.status_code < 500:
+            raise RuntimeError(f"切题API客户端错误: {code} {err.get('Message')}")
+    return body
+
+
+def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 60, max_retries: int = 2) -> Dict[str, Any]:
+    """调切题API，返回一页的切题结果。
+
+    切题API是幂等读（同图同结果，无副作用），可安全重试。
+
+    返回：
+    {
+        "questions": [{number, bbox, type, _page_text, _handed_text, ...}],
+        "subject_type": int,
+        "department_type": int,
+        "orientation": int,
+    }
+    """
+    if not CUT_API_KEY or not CUT_BOT_ID:
+        raise RuntimeError("未配置 VOLCENGINE_HOMEWORK_API_KEY 或 VOLCENGINE_HOMEWORK_BOT_ID")
+
+    data_url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
+    payload = {
+        "bot_id": CUT_BOT_ID,
+        "image_base64": data_url,
+        "cut_type": cut_type,
+    }
+
+    last_error = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = requests.post(CUT_URL, headers=_headers(), json=payload, timeout=timeout)
+            body = _parse_cut_response(resp)
+            result = body.get("Result") or {}
+
+            if not result:
+                raise RuntimeError(f"切题API返回空: {json.dumps(body, ensure_ascii=False)[:200]}")
+
+            return _convert_cut_result(result, image)
+
+        except (requests.ConnectionError, requests.Timeout, TruncatedResponseError) as e:
+            # 只对"请求未到达"或"真截断"重试
+            last_error = e
+            if attempt < max_retries:
+                # 指数退避 + 抖动：1.5s, 3.0s, 4.5s (+随机0~0.5s)
+                backoff = 1.5 * (attempt + 1) + random.random() * 0.5
+                logger.warning("切题API可重试异常，第 %d/%d 次重试 (%.1fs): %s",
+                               attempt + 1, max_retries + 1, backoff, e)
+                time.sleep(backoff)
+            else:
+                raise
+    raise last_error
+
+
+def _clean_latex_boundaries(text: str) -> str:
+    """清洗切题API返回的 page_text 中的 LaTeX 边界问题。
+
+    切题API常把相邻的两个行内公式直接拼接：`$...$$...$`，中间的 `$$` 会被
+    前端 MathJax/KaTeX 误判为块级公式 `$$...$$` 的开始，导致整个公式串断裂。
+
+    规则：在 `$$` 中（前一个 `$` 是行内公式结尾、后一个 `$` 是行内公式开头）
+    插入空格分隔，避免被误判为块级公式。
+    """
+    if not text:
+        return text
+    # 把 `$$` 中"前面是公式内容结尾、后面是公式内容开头"的情况插入空格
+    # 简单规则：如果 $$ 前面不是空白也不是公式开始符，且 $$ 后面也不是空白，加空格
+    # 例：`$H_2S(g)$$K_1S(s)$` → `$H_2S(g)$ $K_1S(s)$`
+    result = []
+    i = 0
+    while i < len(text):
+        if text[i:i+2] == "$$":
+            prev_char = text[i-1] if i > 0 else ""
+            next_char = text[i+2] if i+2 < len(text) else ""
+            # 前一个字符是公式内容（非空白、非$），后一个字符也是公式内容（非空白、非$）
+            # 说明是两个行内公式拼接，插入空格
+            if prev_char and prev_char not in " \t\n$" and next_char and next_char not in " \t\n$":
+                result.append("$ $")
+                i += 2
+                continue
+        result.append(text[i])
+        i += 1
+    return "".join(result)
+
+
+# 图表标注碎片：坐标轴标签词
+_CHART_AXIS_LABELS = {
+    "速率", "温度", "时间", "压强", "浓度", "转化率", "百分含量",
+    "体积分数", "物质的量", "百分率", "正反应", "逆反应", "生成物",
+    "反应物", "平衡", "速率v正", "速率v逆", "v正", "v逆",
+}
+
+
+def _strip_chart_artifacts(text: str) -> str:
+    """从切题API的 page_text 中剥离图表标注碎片。
+
+    切题API把题目区域内所有可见文字都 OCR 进 page_text，包括：
+    - 图表坐标轴标签（"温度"、"时间"、"压强"）
+    - 图表数字刻度（"100.00"、"500°C"）
+    - 孤立的选项字母行（"A"、"B"、"C"、"D"）
+    - 单独成行的短公式标签（"$T_{1}$"、"$p_{2}$"）
+
+    这些碎片不应该出现在题干正文里。题干正文通常到括号或问号结束。
+    """
+    if not text:
+        return text
+
+    lines = text.split("\n")
+    cleaned = []
+    # 题干正文结束标志：找到第一个完整句子的结尾（问号/括号/句号）
+    # 之后的碎片行大多是图表标注
+    stem_end_idx = -1
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # 检测题干正文结束：行末有括号 "()" 或 "（）" 或 "？" 或 "?"
+        if re.search(r"[（(]\s*[)）]\s*$|[？?]\s*$", stripped):
+            stem_end_idx = i
+            break
+
+    # 如果找到了题干结束位置，只保留到那一行
+    if stem_end_idx >= 0:
+        cleaned = lines[:stem_end_idx + 1]
+    else:
+        # 没找到明确结束标志，逐行过滤图表碎片
+        for line in lines:
+            stripped = line.strip()
+            if _is_chart_fragment(stripped):
+                continue
+            cleaned.append(line)
+
+    return "\n".join(cleaned).strip()
+
+
+def _is_chart_fragment(line: str) -> bool:
+    """判断一行是否是图表标注碎片（应从正文剥离）。"""
+    if not line:
+        return True
+
+    s = line.strip()
+
+    # 纯数字行（如 "100.00"、"500"、"1 000"）
+    if re.match(r"^[\d\s.,/%-]+$", s):
+        return True
+
+    # 纯坐标轴标签词
+    if s in _CHART_AXIS_LABELS:
+        return True
+
+    # 单个字母行（A/B/C/D 但不是选项开头 "A. xxx"）
+    if re.match(r"^[A-H]$", s):
+        return True
+
+    # 单独成行的短公式（如 "$T_{1}$"、"$p_{2}$"、"$K^{2}$"）
+    # 但排除包含中文/选项内容的公式行
+    if re.match(r"^\$[^$\n]{1,30}\$$", s) and not re.search(r"[\u4e00-\u9fff]", s):
+        return True
+
+    # 纯下划线/填空符行
+    if re.match(r"^[_\s]+$", s):
+        return True
+
+    return False
+
+
+def _convert_cut_result(data: Dict[str, Any], image: bytes) -> Dict[str, Any]:
+    """把 cut_results 转成项目内部格式。"""
+    # 取原图尺寸（API坐标基于 preprocessed_image_base64，先按原图处理）
+    array = np.frombuffer(image, dtype=np.uint8)
+    decoded = cv2.imdecode(array, cv2.IMREAD_COLOR)
+    img_h, img_w = decoded.shape[:2] if decoded is not None else (1000, 1000)
+
+    cut_results = data.get("cut_results") or []
+    questions = []
+    for cr in cut_results:
+        pts = cr.get("cut_points") or []
+        if len(pts) < 4:
+            continue
+
+        xs = [float(p.get("x", 0)) for p in pts]
+        ys = [float(p.get("y", 0)) for p in pts]
+        x1, y1, x2, y2 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
+
+        ocr_result = cr.get("ocr_result") or {}
+        page_text = ocr_result.get("page_text", "") or ""
+        page_text = _clean_latex_boundaries(page_text)
+        page_text = _strip_chart_artifacts(page_text)
+
+        # 从 page_text 开头解析题号
+        qno_match = re.match(r"^\s*(\d+)[.、．]", page_text)
+        qno = int(qno_match.group(1)) if qno_match else len(questions) + 1
+
+        # 学生手写答案实际由独立答题卡 OCR 提供（切题API不返回 handed_lines，只有 machine_lines）
+        # 保留 _handed_text 为空，由下游答题卡链路填充 student_answer
+        handed_text = ""
+
+        questions.append({
+            "number": qno,
+            "bbox": [x1, y1, x2, y2],
+            "type": TYPE_MAP.get(str(cr.get("question_type", "0")), "其他"),
+            "confidence": 1.0,
+            "_page_text": page_text,
+            "_handed_text": handed_text,
+        })
+
+    logger.info("切题API返回 %d 题 (subject_type=%s, department_type=%s)",
+                len(questions), data.get("subject_type"), data.get("department_type"))
+
+    return {
+        "questions": questions,
+        "subject_type": data.get("subject_type"),
+        "department_type": data.get("department_type"),
+        "orientation": data.get("orientation", 0),
+    }

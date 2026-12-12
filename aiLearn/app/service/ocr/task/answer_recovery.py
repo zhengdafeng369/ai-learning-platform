@@ -102,7 +102,7 @@ def recover_inline_answers(questions, subject, correction, ocr, collector):
                 continue
             pending = [(question, pixels) for question, pixels in targets
                        if printed_material_pending(question) or response_uncertain(question)
-                       or chemistry and re.search(r"(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）",
+                       or chemistry and re.search(r"(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）]",
                                                   question.get("content") or "")
                        or (not question.get("student_answer") and question.get("handwriting_status") != "blank")]
             if not pending:

@@ -143,11 +143,35 @@ def validate_config():  # 无返回值；生产环境发现问题时抛 RuntimeE
             issues.append("数据库 URL 读取失败: %s" % e)  # 读取失败也是配置缺陷
 
     # ----------------------------------------------------------
-    # 5. 第三方服务 key（仅提示，不阻塞）
+    # 5. 当前链路凭证（仅提示，不阻塞）
     # ----------------------------------------------------------
-    from app.service.ocr.baidu_ocr import configured as baidu_configured
-    if not baidu_configured():
-        warnings.append("百度 OCR 凭证未配置，批改主线路无法读取试卷")
+    # 设计说明：只校验"当前生效链路"对应的凭证，不再无条件 import 各 OCR 模块。
+    # 原因：import baidu_ocr 会连带 paddle/cv2 等重依赖首次加载，启动阻塞 20+ 秒；
+    #       链路已切走时去 import 并校验闲置通道毫无意义。
+    # 实现：从 DB 读当前 route，只对该 route 的 env 变量做轻量非空检查（不 import OCR 模块）。
+    try:
+        from sqlalchemy import text as _sql_text
+        from app.db.database import engine as _engine
+        with _engine.connect() as _conn:
+            _row = _conn.execute(_sql_text(
+                "SELECT paper_provider FROM t_ai_runtime_settings WHERE id=1"
+            )).mappings().first()
+        _route = (_row or {}).get("paper_provider", "baidu") if _row else "baidu"
+    except Exception:
+        _route = "baidu"
+
+    _credential_checks = {
+        # route: (env变量列表, 缺失时的提示)
+        "baidu": (("BAIDU_OCR_API_KEY", "BAIDU_OCR_SECRET_KEY"), "百度 OCR 凭证未配置"),
+        "aliyun": (("ALIYUN_OCR_ACCESS_KEY_ID", "ALIYUN_OCR_ACCESS_KEY_SECRET"), "阿里云 OCR 凭证未配置"),
+        "volcengine": (("VOLCENGINE_ARK_API_KEY",), "火山方舟 API Key 未配置"),
+    }
+    _env_names, _missing_hint = _credential_checks.get(
+        _route, (("BAIDU_OCR_API_KEY", "BAIDU_OCR_SECRET_KEY"), "未知链路凭证未配置")
+    )
+    import os as _os
+    if not all((_os.getenv(n) or "").strip() for n in _env_names):
+        warnings.append(f"{_missing_hint}（当前链路: {_route}）")
 
     # ----------------------------------------------------------
     # 6. 输出结果

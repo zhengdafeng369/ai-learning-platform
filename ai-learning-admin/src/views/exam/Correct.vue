@@ -76,6 +76,10 @@ const gradingIssueGroups = computed(() => {
 })
 const expandedQuestions = ref<number[]>([])
 const pendingRecognition = computed(() => !!result.value?.questions.some(q => q.recognitionPending))
+const processing = computed(() => result.value?.status === 1)
+const failed = computed(() => result.value?.status === 3)
+// 处理中时所有操作只读（手动打分、类似练习、收藏原题、查看切片等都禁用）
+const readOnly = computed(() => processing.value)
 let recognitionTimer: ReturnType<typeof setTimeout> | undefined
 let activeView = true
 
@@ -86,7 +90,9 @@ async function refreshRecognition(id: string) {
 
 function scheduleRecognitionRefresh() {
   clearTimeout(recognitionTimer)
-  if (!activeView || !pendingRecognition.value || !practiceId.value) return
+  if (!activeView || !practiceId.value) return
+  // 处理中或有待识别题目时都需要轮询
+  if (!pendingRecognition.value && !processing.value) return
   const id = practiceId.value
   recognitionTimer = setTimeout(async () => {
     try { await refreshRecognition(id) } catch { /* Allow a transient request failure. */ }
@@ -94,7 +100,7 @@ function scheduleRecognitionRefresh() {
   }, 3000)
 }
 
-watch([pendingRecognition, practiceId], scheduleRecognitionRefresh)
+watch([pendingRecognition, processing, practiceId], scheduleRecognitionRefresh)
 
 let previewController: AbortController | undefined
 
@@ -158,68 +164,19 @@ function referencesTable(content: string) {
   return /表中|表内|下表|如表|见表/.test(content) || /任务一[\s\S]*任务二/.test(content)
 }
 
-function masteryTag(level: string): 'success' | 'warning' | 'danger' | 'info' {
-  if (level === '熟练掌握' || level === '基本掌握') return 'success'
-  if (level === '部分掌握') return 'warning'
-  if (level === '未掌握') return 'danger'
-  return 'info'
+// 不打分模式：只显示"已读作答 / 未读作答"两种状态
+function questionReadStatus(question: QuestionDetail) {
+  if (question.gradeStatus === 'blank' || !(question.studentAnswer || '').trim()) return '未读作答'
+  if (question.gradeStatus === 'ungraded') return '已读作答 · 待人工复核'
+  return '已读作答'
 }
 
-function questionStatus(question: QuestionDetail) {
-  if (question.gradeStatus === 'blank') return '未作答'
-  if (showGradingDiagnostics.value && gradingOverview.value.blocked && question.gradeStatus === 'wrong'
-      && question.gradingIssues?.some(issue => issue.step === '学生作答识别')) return '暂无法判定'
-  if (question.isCorrect === false && (!question.studentAnswer?.trim()
-      || question.studentAnswer.trim() === '未作答'
-      || ['未识别到完整有效作答', '未作答'].includes(question.errorReason?.trim()))) return '暂无法判定'
-  if (question.gradeStatus === 'ungraded' || question.isCorrect == null) return '暂无法判定'
-  return question.isCorrect ? '正确' : '错误'
-}
-
-const complexityLabels = {
-  1: '低复杂度 · 直接应用',
-  2: '中复杂度 · 变形',
-  3: '高复杂度 · 拓展'
-}
-function complexityLevel(question: QuestionDetail): keyof typeof complexityLabels | undefined {
-  const level = Number(question.cognitiveComplexity)
-  if (level === 1 || level === 2 || level === 3) return level
-}
-function complexityLabel(question: QuestionDetail) {
-  const level = complexityLevel(question)
-  return level ? complexityLabels[level]
-    : question.content?.trim() ? '复杂度待标记' : '复杂度待标记 · 题干缺失'
-}
-const counts = () => ({ correct: 0, wrong: 0, blank: 0, uncertain: 0 })
-type Counts = ReturnType<typeof counts>
-const paperAnalysis = computed(() => {
-  const levels = ([1, 2, 3] as const).map(level => ({ level, ...counts() }))
-  const totals = counts()
-  let unclassified = 0
-  for (const question of result.value?.questions ?? []) {
-    const status = questionStatus(question)
-    const outcome = status === '正确' ? 'correct' : status === '未作答' ? 'blank'
-      : status === '错误' ? 'wrong' : 'uncertain'
-    totals[outcome]++
-    const level = complexityLevel(question)
-    const complexity = levels.find(row => row.level === level)
-    if (complexity) complexity[outcome]++
-    else unclassified++
-  }
-  return { levels, totals, unclassified }
+// 整体统计：题目总数 / 已读作答 / 未读作答
+const readStats = computed(() => {
+  const questions = result.value?.questions ?? []
+  const answered = questions.filter(q => (q.studentAnswer || '').trim()).length
+  return { total: questions.length, answered, blank: questions.length - answered }
 })
-const outcomes = [
-  { key: 'correct', label: '答对' },
-  { key: 'wrong', label: '答错' },
-  { key: 'blank', label: '未作答（计错）' },
-  { key: 'uncertain', label: '暂无法判定' }
-] as const
-const assessedCount = (row: Counts) => row.correct + row.wrong + row.blank
-function accuracy(row: Counts) {
-  const total = assessedCount(row)
-  return total ? `${Math.round(100 * row.correct / total)}%（${row.correct}/${total}）` : '—'
-}
-const barPercent = (count: number) => 100 * count / (result.value?.questions.length || 1) + '%'
 
 onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognitionTimer) })
 </script>
@@ -227,12 +184,29 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
 <template>
   <div class="result-container" :class="{ 'has-original-viewer': result }" v-loading="loading">
     <div class="result-header">
-      <h2>批改结果</h2>
+      <h2>识别结果</h2>
       <div>
         <el-button @click="returnToList">{{ listRoute === 'ExamRecord' ? '返回批改记录' : '返回学情报告' }}</el-button>
       </div>
     </div>
-    <el-empty v-if="!loading && !result" :description="loadFailed ? '无法加载批改结果' : '暂无批改结果'" />
+    <el-empty v-if="!loading && !result" :description="loadFailed ? '无法加载识别结果' : '暂无识别结果'" />
+    <!-- 处理中：显示进度条 -->
+    <div v-if="processing && result?.totalPages" class="progress-section">
+      <el-progress
+        :percentage="Math.round((result.processedPages ?? 0) / result.totalPages * 100)"
+        :status="result.processedPages === result.totalPages ? 'success' : ''"
+      />
+      <p class="progress-text">正在批改：已处理 {{ result.processedPages ?? 0 }} / {{ result.totalPages }} 页，已识别 {{ result.questions?.length ?? 0 }} 题…</p>
+      <p class="progress-hint">批改完成前，题目操作暂时不可用。</p>
+    </div>
+    <!-- 失败：显示错误信息 -->
+    <el-alert
+      v-if="failed && result?.gradingFailure"
+      type="error"
+      :closable="false"
+      :title="result.gradingFailure"
+      description="已保留部分识别结果，可查看下方题目。"
+    />
     <p v-if="result?.similarSource" class="similar-action">
       同类解答练习 · 仿照
       <router-link :to="{ name: 'ExamResult', query: { practiceId: result.similarSource.practiceId, questionId: result.similarSource.questionId } }">
@@ -247,15 +221,8 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
     </p>
     <el-alert v-if="showGradingDiagnostics && result?.gradingFailure" type="error" :closable="false"
       :title="result.gradingFailure" />
-    <el-alert v-if="paperAnalysis.totals.uncertain" type="warning" :closable="false"
-      :title="`已判定 ${paperAnalysis.totals.correct + paperAnalysis.totals.wrong + paperAnalysis.totals.blank} / ${gradingOverview.total} 题，其余暂无法判定`" />
     <el-card v-if="showGradingDiagnostics && gradingIssueGroups.length" class="grading-diagnostics">
-      <template #header>为什么没有正常批改</template>
-      <el-alert v-if="gradingOverview.blocked" type="error" :closable="false"
-        title="问题出在识别阶段，系统无法可靠判断这份试卷的对错">
-        <p>系统建立了 {{ gradingOverview.total }} 条题目记录，其中 {{ gradingOverview.withoutStem }} 条没有题干，整卷只读到 {{ gradingOverview.withAnswer }} 条学生作答。</p>
-        <p v-if="gradingOverview.countedBlankAsWrong">旧批改把 {{ gradingOverview.countedBlankAsWrong }} 条未读到作答的记录当成未答并判错。这些记录在管理员详情中显示为「暂无法判定」。</p>
-      </el-alert>
+      <template #header>识别诊断</template>
       <ul>
         <li v-for="group in gradingIssueGroups" :key="JSON.stringify([group.step, group.reason])">
           <strong>{{ group.step }} · {{ group.numbers.length }} 题</strong>
@@ -266,38 +233,27 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
     </el-card>
     <el-card v-loading="loading" v-if="result">
       <el-row :gutter="24">
-        <el-col v-for="outcome in outcomes" :key="outcome.key" :xs="12" :sm="6">
+        <el-col :xs="12" :sm="8">
           <div class="stat-item">
-            <div class="stat-value">{{ paperAnalysis.totals[outcome.key] }}</div>
-            <div class="stat-label">{{ outcome.label }}</div>
+            <div class="stat-value">{{ readStats.total }}</div>
+            <div class="stat-label">题目总数</div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="8">
+          <div class="stat-item">
+            <div class="stat-value">{{ readStats.answered }}</div>
+            <div class="stat-label">已读到作答</div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="8">
+          <div class="stat-item">
+            <div class="stat-value">{{ readStats.blank }}</div>
+            <div class="stat-label">未读到作答</div>
           </div>
         </el-col>
       </el-row>
-      <p>整卷 {{ result.questions.length }} 题 · 正确率 {{ accuracy(paperAnalysis.totals) }}</p>
 
-      <section v-if="result.questions.length" class="paper-analysis">
-        <h3>按题目难度统计</h3>
-        <p>条幅长度表示该档题数占整卷的比例。正确率按已判定题计算，未作答计错。</p>
-        <p v-if="paperAnalysis.unclassified === result.questions.length">这份记录还没有可用的复杂度标记。</p>
-        <div v-for="row in (paperAnalysis.unclassified < result.questions.length ? paperAnalysis.levels : [])" :key="row.level" class="complexity-row">
-          <div class="complexity-heading">
-            <strong>{{ complexityLabels[row.level] }}</strong>
-            <span>共 {{ assessedCount(row) + row.uncertain }} 题 · 已判定 {{ assessedCount(row) }} 题 · 正确率 {{ accuracy(row) }}</span>
-          </div>
-          <div class="complexity-bar" aria-hidden="true">
-            <span v-for="outcome in outcomes" :key="outcome.key" :data-outcome="outcome.key"
-                  :style="{ width: barPercent(row[outcome.key]) }" />
-          </div>
-          <div class="complexity-legend">
-            <span v-for="outcome in outcomes" :key="outcome.key">
-              <i :data-outcome="outcome.key" aria-hidden="true" />{{ outcome.label }} {{ row[outcome.key] }}
-            </span>
-          </div>
-        </div>
-        <p v-if="paperAnalysis.unclassified">未标记复杂度 {{ paperAnalysis.unclassified }} 题。</p>
-      </section>
       <h3>逐题详情</h3>
-      <p v-if="canEditVerdict && route.query.edit === '1'">在要更正的题号旁点击「修改批改结果」。</p>
       <el-empty v-if="!result.questions.length" description="暂无逐题结果" />
       <el-collapse v-else v-model="expandedQuestions">
         <el-collapse-item
@@ -308,25 +264,21 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
           <template #title>
             <div class="question-title">
               <strong>第 {{ question.questionNo }} 题</strong>
-              <el-tag effect="plain" size="small">
-                {{ complexityLabel(question) }}
+              <el-tag size="small" :type="questionReadStatus(question) === '未读作答' ? 'info' : 'success'">
+                {{ questionReadStatus(question) }}
               </el-tag>
-              <el-tag size="small" :type="questionStatus(question) === '正确' ? 'success' : questionStatus(question) === '错误' ? 'danger' : 'info'">
-                {{ questionStatus(question) === '未作答' ? '未作答（计错）' : questionStatus(question) }}
-              </el-tag>
-              <el-button v-if="canEditVerdict && question.questionId" link type="primary"
-                @click.stop="editingQuestion = question">修改批改结果</el-button>
             </div>
           </template>
           <div v-if="canGenerateSimilar && question.questionId" class="similar-action">
               <SimilarExercise v-if="canGenerateSimilar && practiceId && question.questionId"
-                :key="`${practiceId}:${question.questionId}`" :practice-id="practiceId" :question-id="question.questionId" :disabled="!permissions.effective.similarExercise" />
+                :key="`${practiceId}:${question.questionId}`" :practice-id="practiceId" :question-id="question.questionId" :disabled="readOnly || !permissions.effective.similarExercise" />
           </div>
           <el-button v-if="permissions.role === ROLE.TEACHER && question.questionId &&
             !permissions.effective.hiddenPages.includes('/exam/question-bank') &&
             !permissions.effective.readOnlyPages.includes('/exam/question-bank')" link type="primary"
+            :disabled="readOnly"
             @click="router.push({ name: 'TeacherQuestionBank', query: { practiceId, questionId: question.questionId } })">收藏原题</el-button>
-          <template v-if="(useOriginalQuestion || !question.content?.trim()) && !question.originalDisplayContent">
+          <template v-if="!question.originalDisplayContent && !question.content?.trim()">
             <QuestionFigures v-if="expandedQuestions.includes(index) && question.questionId && question.cropQuestionId"
               :practice-id="practiceId" :question-id="question.questionId" :count="0" :has-crop="true" original-only />
             <el-button v-else-if="!question.cropQuestionId && practiceId" link type="primary"
@@ -342,46 +294,12 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
               :has-crop="Boolean(question.cropQuestionId)" :table="referencesTable(question.originalDisplayContent || question.content)" />
           </template>
           <el-descriptions :column="1" border>
-            <el-descriptions-item label="作答"><MathText :chemistry="chemistry" :text="question.studentAnswer || '—'" /></el-descriptions-item>
-            <el-descriptions-item label="标准答案">
-              <div v-if="question.correctAnswer" class="standard-answer"><MathText :chemistry="chemistry" :text="question.correctAnswer" /></div>
-              <span v-else>—</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="考查知识点">
-              <ul v-if="question.knowledgePoints?.length" class="knowledge-points">
-                <li v-for="point in question.knowledgePoints" :key="point.name">
-                  <strong>{{ point.name }}</strong>
-                  <el-tag v-if="point.masteryLevel" :type="masteryTag(point.masteryLevel)" size="small">
-                    {{ point.masteryLevel }}
-                  </el-tag>
-                </li>
-              </ul>
-              <strong v-else-if="question.knowledgePoint">{{ question.knowledgePoint }}</strong>
-              <span v-else>—</span>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="question.knowledgePoints?.some(point => ['未掌握', '部分掌握'].includes(point.masteryLevel || ''))" label="待巩固">
-              {{ question.knowledgePoints.filter(point => ['未掌握', '部分掌握'].includes(point.masteryLevel || '')).map(point => point.name).join('、') }}
-            </el-descriptions-item>
-            <el-descriptions-item v-if="question.solutionSteps?.length" label="标准解题步骤">
-              <ol class="standard-solution">
-                <li v-for="(step, stepIndex) in question.solutionSteps" :key="stepIndex"><MathText :chemistry="chemistry" :text="step" /></li>
-              </ol>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="question.feedback && question.gradeStatus !== 'ungraded'" label="学习建议"><MathText :chemistry="chemistry" :text="question.feedback" /></el-descriptions-item>
-            <el-descriptions-item v-if="questionStatus(question) === '未作答'" label="判定">未作答，计为错误。本题相关知识点未展示掌握。</el-descriptions-item>
-            <el-descriptions-item v-if="question.errorReason && questionStatus(question) === '错误'" label="错因"><div class="error-reason"><MathText :chemistry="chemistry" :text="question.errorReason" /></div></el-descriptions-item>
-            <el-descriptions-item v-if="showGradingDiagnostics && question.gradingIssues?.length" label="未完成批改的环节">
-              <ul class="knowledge-points">
-                <li v-for="issue in question.gradingIssues" :key="issue.step">
-                  <strong>{{ issue.step }}</strong> · {{ issue.reason }}
-                </li>
-              </ul>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic && !question.gradingIssues?.length" label="识别诊断">
+            <el-descriptions-item label="学生作答"><MathText :chemistry="chemistry" :text="question.studentAnswer || '—'" /></el-descriptions-item>
+            <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic" label="识别诊断">
               {{ question.ocrDiagnostic }}
             </el-descriptions-item>
             <el-descriptions-item label="试卷切片">
-              <el-button v-if="question.cropQuestionId" link type="primary" @click="openCrop(question)">查看切片</el-button>
+              <el-button v-if="question.cropQuestionId" link type="primary" :disabled="readOnly" @click="openCrop(question)">查看切片</el-button>
               <span v-else>无切片</span>
             </el-descriptions-item>
           </el-descriptions>
@@ -389,8 +307,8 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
       </el-collapse>
     </el-card>
     <el-button v-if="result && practiceId" class="original-viewer-trigger" type="primary" round
-      aria-haspopup="dialog" @click="originalPracticeId = practiceId">查看原卷</el-button>
-    <ManualGradeDialog v-if="canEditVerdict && editingQuestion" :practice-id="practiceId"
+      aria-haspopup="dialog" :disabled="readOnly" @click="originalPracticeId = practiceId">查看原卷</el-button>
+    <ManualGradeDialog v-if="canEditVerdict && !readOnly && editingQuestion" :practice-id="practiceId"
       :question="editingQuestion" verdict-only @close="editingQuestion = null" @saved="onVerdictSaved" />
     <PracticeOriginalImages v-model="originalPracticeId" />
     <el-dialog v-model="previewVisible" :title="previewTitle" width="min(90vw, 900px)" @close="clearPreview">
@@ -419,6 +337,9 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
 .stat-value { font-size: 32px; font-weight: bold; color: #409eff; }
 .stat-label { color: #999; font-size: 14px; margin-top: 4px; }
 .similar-action { margin-bottom: 10px; }
+.progress-section { margin: 16px 0; padding: 16px; background: var(--el-fill-color-light); border-radius: 8px; }
+.progress-text { margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 14px; }
+.progress-hint { margin: 4px 0 0; color: var(--el-color-warning); font-size: 13px; }
 .result-header, .question-title { display: flex; align-items: center; gap: 12px; }
 .result-header { justify-content: space-between; }
 .crop-preview { min-height: 80px; text-align: center; }

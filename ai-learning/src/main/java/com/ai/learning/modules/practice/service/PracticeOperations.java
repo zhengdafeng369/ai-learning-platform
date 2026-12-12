@@ -2,6 +2,7 @@ package com.ai.learning.modules.practice.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import com.ai.learning.framework.util.TextEncoding;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -142,7 +143,7 @@ public class PracticeOperations {
                     question_id VARCHAR(32) PATH '$.question_id',
                     content VARCHAR(16000) PATH '$.original_display_content')) AS j
                 WHERE j.content IS NOT NULL AND j.content <> ''
-                """, rs -> { originals.put(rs.getString(1), rs.getString(2)); }, practiceId);
+                """, rs -> { originals.put(rs.getString(1), TextEncoding.repairMojibake(rs.getString(2))); }, practiceId);
         return originals;
     }
 
@@ -258,7 +259,46 @@ public class PracticeOperations {
     }
 
     @Transactional
+    public boolean cancel(Long id, PracticeAccess.Account account) {
+        // 允许取消"待批改(0)"和"批改中(1)"的任务，统一标记为失败，前端即可脱离处理状态。
+        // Python scanner 下次心跳发现 grading_claim 已清空也不会再处理；
+        // 待批改任务因未被领取，直接置 status=3 即可从待处理队列移除。
+        // 设置 finish_time 和 graded_before=1，让前端详情按钮可点击（finish_time IS NOT NULL）
+        int updated = db.update("""
+                UPDATE t_practice
+                SET status = 3, error_msg = '用户手动停止批改',
+                    grading_claim = NULL, grading_heartbeat_at = NULL,
+                    graded_before = 1, finish_time = COALESCE(finish_time, NOW()),
+                    update_time = NOW()
+                WHERE id = ? AND status IN (0, 1) AND COALESCE(deleted, 0) = 0
+                  AND (? OR (tenant_id <=> ? AND (? OR user_id = ?)))
+                """, id, account.platform(), account.tenant(), account.institutionAdmin(), account.user());
+        if (updated == 0) return false;
+        // 释放预留的计费额度
+        packageUsage.releaseGrading(id);
+        return true;
+    }
+
+    @Transactional
     public boolean delete(Long id, PracticeAccess.Account account) {
+        // 批改中(status=1)的任务：先 cancel 停止批改，再继续删除流程
+        // cancel 会把 status 改为 3、清空 grading_claim/heartbeat，Python 端下次心跳感知后退出
+        var processing = db.query("""
+                SELECT id FROM t_practice
+                WHERE id = ? AND COALESCE(deleted, 0) = 0 AND status = 1
+                  AND (? OR (tenant_id <=> ? AND (? OR user_id = ?)))
+                """, (rs, n) -> rs.getLong(1), id,
+                account.platform(), account.tenant(), account.institutionAdmin(), account.user());
+        if (!processing.isEmpty()) {
+            int cancelled = db.update("""
+                    UPDATE t_practice
+                    SET status = 3, error_msg = '用户删除前手动停止批改',
+                        grading_claim = NULL, grading_heartbeat_at = NULL, update_time = NOW()
+                    WHERE id = ? AND status = 1
+                    """, id);
+            if (cancelled == 0) return false;
+            packageUsage.releaseGrading(id);
+        }
         // Lock the same row that the scanner locks when it claims a task.
         var allowed = db.query("""
                 SELECT id FROM t_practice WHERE id = ? AND (? OR (tenant_id <=> ? AND (? OR (user_id = ? AND (student_code = CAST(user_id AS CHAR)

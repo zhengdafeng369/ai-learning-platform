@@ -53,6 +53,7 @@ def _create_engine_safe():
             pool_recycle=config.database.POOL_RECYCLE,    # 定时回收，避免 MySQL 服务端主动断开
             echo=config.database.ECHO,
             hide_parameters=True,
+            connect_args={"charset": "utf8mb4"} if "mysql" in DATABASE_URL else {},
         ), False
     except Exception as exc:
         if config.IS_PRODUCTION:

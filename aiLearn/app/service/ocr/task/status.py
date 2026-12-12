@@ -26,12 +26,25 @@ def lock_active_claim(db, practice):
 def set_completed(db, practice_id: int, correct: int, wrong: int, blank: int = 0,
                   failed_pages: Optional[list] = None, declared_total=None, *, failure_reason=None):
     fp = ",".join(str(p) for p in failed_pages) if failed_pages else None
-    summary = db.execute(text("""
-        SELECT COUNT(*) AS question_count,
-               CASE WHEN COUNT(q.score) = COUNT(*) THEN SUM(q.score) END AS maximum
+    # 以 t_student_answer 为真相对 correct/wrong/blank 做全局聚合。
+    # 调用方传入的 correct/wrong/blank 只代表"本次批次"，重跑时会偏小，前端展示会失真。
+    agg = db.execute(text("""
+        SELECT
+          COUNT(*) AS question_count,
+          COALESCE(SUM(q.score), 0) AS maximum,
+          SUM(CASE WHEN sa.grade_status = 'correct' THEN 1 ELSE 0 END) AS correct_actual,
+          SUM(CASE WHEN sa.grade_status = 'wrong' THEN 1 ELSE 0 END) AS wrong_actual,
+          SUM(CASE WHEN sa.grade_status = 'blank' THEN 1 ELSE 0 END) AS blank_actual
         FROM t_question q
+        LEFT JOIN t_student_answer sa ON sa.question_id = q.id AND sa.exam_activity_id = q.exam_activity_id
         WHERE q.exam_activity_id = :id AND q.deleted = 0
     """), {"id": practice_id}).one()
+    question_count = agg.question_count or 0
+    maximum = agg.maximum or 0
+    correct = agg.correct_actual or 0
+    wrong = agg.wrong_actual or 0
+    blank = agg.blank_actual or 0
+    summary = type("S", (), {"question_count": question_count, "maximum": maximum})()
     printed_total = Decimal(declared_total) if declared_total is not None else None
     mismatch = printed_total is not None and summary.maximum != printed_total
     if mismatch:
@@ -39,13 +52,29 @@ def set_completed(db, practice_id: int, correct: int, wrong: int, blank: int = 0
                        practice_id, printed_total, summary.maximum)
     unresolved = max(0, summary.question_count - correct - wrong - blank)
     completion_note = None
-    if not failure_reason and (unresolved or failed_pages):
-        parts = []
-        if unresolved:
-            parts.append(f"{unresolved} 题暂无法判定")
-        if failed_pages:
-            parts.append(f"{len(failed_pages)} 页未完整识别")
-        completion_note = "部分完成，" + "，".join(parts)
+    # 只要有题目已落库，就视为已完成（部分成功也要保留）；只有"整卷完全没识别出任何有效题"才标记失败。
+    has_results = summary.question_count > 0
+    if not has_results:
+        status = TaskStatus.FAILED
+        if failure_reason:
+            completion_note = failure_reason
+        else:
+            completion_note = "未识别到任何有效题目"
+    else:
+        status = TaskStatus.COMPLETED
+        if failure_reason:
+            # 部分成功：保留已有题目，用 completion_note 提示哪些页未完成，不回滚
+            parts = [failure_reason]
+            if failed_pages:
+                parts.append(f"{len(failed_pages)} 页未完整识别")
+            completion_note = "部分完成：" + "，".join(p for p in parts if p)
+        elif unresolved or failed_pages:
+            parts = []
+            if unresolved:
+                parts.append(f"{unresolved} 题暂无法判定")
+            if failed_pages:
+                parts.append(f"{len(failed_pages)} 页未完整识别")
+            completion_note = "部分完成，" + "，".join(parts)
     db.execute(
         text("""
              UPDATE t_practice
@@ -65,8 +94,10 @@ def set_completed(db, practice_id: int, correct: int, wrong: int, blank: int = 0
                  update_time   = NOW()
              WHERE id = :id
              """),
-        {"s": TaskStatus.FAILED if failure_reason else TaskStatus.COMPLETED, "error": failure_reason or completion_note,
-         "cc": correct, "wc": wrong, "bc": blank, "fp": fp, "total": printed_total if printed_total is not None else (summary.maximum if not failed_pages else None), "id": practice_id},
+        {"s": status, "error": completion_note,
+         "cc": correct, "wc": wrong, "bc": blank, "fp": fp,
+         "total": printed_total if printed_total is not None else (summary.maximum if not failed_pages else None),
+         "id": practice_id},
     )
     reservation = db.execute(text("""
         SELECT id,state FROM t_package_usage
@@ -83,8 +114,8 @@ def set_completed(db, practice_id: int, correct: int, wrong: int, blank: int = 0
     release_grading_reservation(db, practice_id)
     db.commit()
     logger.info(
-        "✅ practice_id=%d 完成，得分=%s，正确=%d，错误=%d，未作答=%d",
-        practice_id, summary.awarded, correct, wrong, blank,
+        "✅ practice_id=%d 完成，题目=%d，正确=%d，错误=%d，未作答=%d",
+        practice_id, summary.question_count, correct, wrong, blank,
     )
 
 
@@ -136,6 +167,23 @@ def retry_or_fail(db, practice_id: int, error_msg: str, claimed_at=None, *, clai
                 WHERE practice_id=:id AND question_id=:qid AND pending=TRUE
             """), {"id": practice_id, "qid": task.rerun_question_id})
         set_failed(db, practice_id, error_msg)
+
+
+def update_progress(practice_id: int, processed_pages: int, total_pages: int):
+    """使用独立会话实时更新进度，不受主事务回滚影响。"""
+    from app.db.database import SessionLocal
+    db = SessionLocal()
+    try:
+        db.execute(
+            text("UPDATE t_practice SET processed_pages = :p, total_pages = :t, update_time = NOW() WHERE id = :id"),
+            {"p": processed_pages, "t": total_pages, "id": practice_id},
+        )
+        db.commit()
+    except Exception as e:
+        logger.warning("更新进度失败 practice_id=%d: %s", practice_id, e)
+        db.rollback()
+    finally:
+        db.close()
 
 
 def cleanup_existing_questions(db, practice_id: int, keep_questions: bool = False):

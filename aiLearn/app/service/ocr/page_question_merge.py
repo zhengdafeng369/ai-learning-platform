@@ -56,7 +56,14 @@ def merge_page_questions(questions):
         by_page = defaultdict(list)
         for question in group:
             by_page[question.get("page_index", 0)].append(question)
-        candidates = [max(page_group, key=_quality) for page_group in by_page.values()]
+
+        # 同一页同一题号的多条记录：取 content 最长的那条（Seed 切题可能把同一题拆成多段）
+        deduped_by_page = {}
+        for page_idx, page_group in by_page.items():
+            best = max(page_group, key=lambda q: len(q.get("content") or ""))
+            deduped_by_page[page_idx] = best
+
+        candidates = list(deduped_by_page.values())
         complete = []
         for question in candidates:
             if not _complete(question):

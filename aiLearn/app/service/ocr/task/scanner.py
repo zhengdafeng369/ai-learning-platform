@@ -38,6 +38,9 @@ class TaskScanner:
                     MAX_RETRY_COUNT, PROCESSING_TIMEOUT_MINUTES)
         logger.info("=" * 60)
 
+        # 启动时立即回收所有崩溃前残留的"批改中"任务，避免前端长时间卡在"批改中"
+        await asyncio.to_thread(self._recover_processing_on_startup)
+
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
         logger.info("🧹 文件清理任务已启动（每 %d 小时清理一次）",
                     config.task.CLEANUP_INTERVAL_HOURS)
@@ -117,7 +120,9 @@ class TaskScanner:
                 if subdir.is_symlink() or not subdir.is_dir():
                     continue
                 try:
-                    if subdir.stat(follow_symlinks=False).st_mtime < cutoff:
+                    # pathlib.Path.stat 的 follow_symlinks 参数在 Python 3.9 不可用；
+                    # 前面已排除符号链接，使用 lstat 兼容当前运行时并保留安全语义。
+                    if subdir.lstat().st_mtime < cutoff:
                         subdir.rmdir()
                 except OSError:
                     pass
@@ -135,6 +140,32 @@ class TaskScanner:
             task = asyncio.create_task(self._process_task(pid, claim))
             self._running_tasks.add(task)
             task.add_done_callback(self._running_tasks.discard)
+
+    def _recover_processing_on_startup(self):
+        """服务启动时回收所有残留的 PROCESSING 任务（崩溃前未完成）。"""
+        db = SessionLocal()
+        try:
+            rows = db.execute(text("""
+                SELECT id FROM t_practice
+                WHERE status=:processing AND COALESCE(deleted,0)=0
+                ORDER BY id LIMIT 200
+            """), {"processing": TaskStatus.PROCESSING}).scalars().all()
+            if not rows:
+                return
+            db.execute(text("""
+                UPDATE t_practice
+                SET status=:failed, error_msg='服务重启，批改中断',
+                    grading_claim=NULL, grading_heartbeat_at=NULL, update_time=NOW()
+                WHERE id IN :ids
+            """).bindparams(bindparam("ids", expanding=True)),
+                {"ids": rows, "failed": TaskStatus.FAILED})
+            db.commit()
+            logger.warning("启动回收：将 %d 个残留批改中任务标记为失败: %s", len(rows), rows)
+        except Exception as e:
+            db.rollback()
+            logger.exception("启动回收任务失败: %s", e)
+        finally:
+            db.close()
 
     def _claim_tasks(self, available):
         db = SessionLocal()
