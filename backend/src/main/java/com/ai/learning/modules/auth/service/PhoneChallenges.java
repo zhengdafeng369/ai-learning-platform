@@ -60,8 +60,13 @@ public class PhoneChallenges {
     public Mode mode() {
         var configured = db.queryForList("SELECT enabled FROM t_sms_runtime_settings WHERE id=1", Boolean.class);
         if (!configured.isEmpty()) return Boolean.TRUE.equals(configured.get(0)) ? Mode.LIVE : Mode.DISABLED;
-        if (smsEnabled || (localSwitch && Files.isRegularFile(Path.of(".sms-local.enabled")))) return Mode.LIVE;
+        if (smsEnabled || (localSwitch && localSwitchFilePresent())) return Mode.LIVE;
         return localSwitch ? Mode.SIMULATED : Mode.DISABLED;
+    }
+
+    /** 本机真实短信开关文件；独立成方法便于测试排除本机文件影响。 */
+    boolean localSwitchFilePresent() {
+        return Files.isRegularFile(Path.of(".sms-local.enabled"));
     }
 
     public Mode setEnabled(boolean enabled, long userId) {

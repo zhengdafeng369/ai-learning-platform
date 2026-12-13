@@ -44,7 +44,7 @@ class ManualGradingWebReviewTest {
         when(db.query(contains("q.question_no"),
                 org.mockito.ArgumentMatchers.<RowMapper<Object>>any(), eq(10L), eq(20L), eq(false)))
                 .thenAnswer(call -> List.of(call.<RowMapper<Object>>getArgument(1).mapRow(row, 0)));
-        when(db.queryForObject(contains("SELECT CASE WHEN COUNT"),
+        when(db.queryForObject(contains("SUM(CASE WHEN a.grade_status IN"),
                 org.mockito.ArgumentMatchers.<RowMapper<ManualGrading.Totals>>any(), eq(10L)))
                 .thenReturn(new ManualGrading.Totals(BigDecimal.valueOf(5), 0, 1, 0, 0));
     }

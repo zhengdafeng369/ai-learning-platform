@@ -30,7 +30,12 @@ class SmsAccountFlowTest {
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     private final AliyunPhoneVerification aliyun = mock(AliyunPhoneVerification.class);
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(4);
-    private final PhoneChallenges phones = new PhoneChallenges(aliyun, limits, redis, db);
+    private final PhoneChallenges phones = new PhoneChallenges(aliyun, limits, redis, db) {
+        @Override
+        boolean localSwitchFilePresent() {
+            return false;
+        }
+    };
     @SuppressWarnings("unchecked")
     private final com.ai.learning.modules.billing.CooperationService cooperation = mock(com.ai.learning.modules.billing.CooperationService.class);
     private final AccountRecovery accounts = new AccountRecovery(auth, phones, cooperation, limits, db, encoder);
@@ -43,6 +48,7 @@ class SmsAccountFlowTest {
     @Test
     void disabledSmsAcceptsSixDigitsWithoutSendingOrCreatingAChallenge() {
         ReflectionTestUtils.setField(phones, "smsEnabled", false);
+        ReflectionTestUtils.setField(phones, "localSwitch", true);
 
         phones.send(PHONE, "register", "127.0.0.1");
         assertNull(phones.verify(PHONE, "register", "012345"));
@@ -54,6 +60,7 @@ class SmsAccountFlowTest {
     @Test
     void simulatedRegistrationDoesNotMarkPhoneVerified() {
         ReflectionTestUtils.setField(phones, "smsEnabled", false);
+        ReflectionTestUtils.setField(phones, "localSwitch", true);
 
         accounts.register(new AccountRecovery.Registration("测试学生", PHONE, PASSWORD,
                 "INDEPENDENT_STUDENT", "012345", null), "127.0.0.1");
