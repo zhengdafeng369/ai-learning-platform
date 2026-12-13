@@ -677,6 +677,17 @@ class DeepSeekCorrectionService:
         return (self.available and bool(config.deepseek.VISION_MODEL)
                 and endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com")
 
+    def describe_image(self, image, prompt, *, stage="vision_figure", json_output=False):
+        """用同一个 DeepSeek 视觉模型描述图片，避免再引入第二家视觉供应商。"""
+        if not self.supports_image_transcription():
+            return ""
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": image, "detail": "original"}},
+        ]
+        return self._call_deepseek(content, model=config.deepseek.VISION_MODEL, stage=stage,
+                                   json_output=json_output, image_input=True)
+
     def transcribe_answer_images(self, tiles):
         """Read handwritten evidence without sending an answer key."""
         if not self.supports_image_transcription():

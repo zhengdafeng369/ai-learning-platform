@@ -34,7 +34,7 @@ export interface QuestionDetail {
     gradeStatus?: string
     feedback?: string
     solutionSteps?: string[]
-    knowledgePoints?: { name: string; masteryLevel?: string }[]
+    knowledgePoints?: { name: string; masteryLevel?: string; outcome?: string }[]
     content: string
     originalDisplayContent?: string | null
     type?: number | null
@@ -173,6 +173,7 @@ export interface WeeklyStudy {
     paperMaps?: { practiceId: string; title: string; questions: StudyObservation[]; notice: string }[]
     subjectResults?: { subject: string; graded: number; correct: number; blank: number; review: number }[]
     complexityResults?: { level: number; graded: number; correct: number; blank: number; review: number }[]
+    difficultyResults?: { level: number; graded: number; correct: number; blank: number; review: number }[]
     current: StudyPeriod
     previous: StudyPeriod
     causes: { name: string; current: number; previous: number; evidence: StudyEvidence[] }[]
@@ -203,6 +204,7 @@ export async function weeklyStudy(params: StudyFilters): Promise<{ data: WeeklyS
     return { data: { ...report,
         current: normalizeStudyPeriod(report.current), previous: normalizeStudyPeriod(report.previous),
         complexityResults: report.complexityResults?.map(normalizeComplexity),
+        difficultyResults: report.difficultyResults?.map(normalizeComplexity),
         pointTrends: report.pointTrends?.map(trend => ({ ...trend,
             complexityResults: trend.complexityResults.map(normalizeComplexity),
         })),

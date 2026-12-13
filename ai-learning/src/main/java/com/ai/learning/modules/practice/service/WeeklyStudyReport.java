@@ -59,6 +59,7 @@ public class WeeklyStudyReport {
     public record PointTrend(String id, String name, List<PointObservation> observations,
                              List<ComplexityResult> complexityResults) {}
     public record Report(LocalDate week, LocalDate latestAnswerDate, List<String> subjects, List<SubjectResult> subjectResults, List<ComplexityResult> complexityResults,
+                         List<ComplexityResult> difficultyResults,
                          Period current, Period previous,
                          List<Cause> causes, List<Point> points, Latest latest, List<PointHistory> histories, List<PaperMap> paperMaps,
                          ReviewActivity reviewActivity, List<ReviewEvidence> reviewEvidence, List<PointTrend> pointTrends) {}
@@ -130,7 +131,7 @@ public class WeeklyStudyReport {
             var knowledge = fields.points(rs.getString("knowledge_points"));
             String fallback = rs.getString("point_name");
             if (knowledge.isEmpty() && fallback != null && !fallback.isBlank()) {
-                knowledge = List.of(new KnowledgeAssessment(fallback, ""));
+                knowledge = List.of(new KnowledgeAssessment(fallback, "", ""));
             }
             String status = rs.getString("grade_status");
             String answer = rs.getString("student_answer");
@@ -173,7 +174,8 @@ public class WeeklyStudyReport {
             return new SubjectResult(code, assessed, correct(rows), blank, rows.size() - assessed - blank);
         }).toList();
         LocalDate latestAnswerDate = answers.isEmpty() ? null : answers.get(0).time().toLocalDate();
-        return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers), currentPeriod, previousPeriod, causes(previousAnswers, currentAnswers),
+        return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers),
+                difficultyResults(currentAnswers), currentPeriod, previousPeriod, causes(previousAnswers, currentAnswers),
                 points(currentAnswers, previousAnswers, historical), latest(latestPaper, answers),
                 selected == null ? List.of() : histories(answers, week),
                 selected == null ? List.of() : paperMaps(currentAnswers),
@@ -212,8 +214,18 @@ public class WeeklyStudyReport {
     }
 
     private List<ComplexityResult> complexityResults(List<Answer> answers) {
+        return distribution(answers, Answer::complexity);
+    }
+
+    /** 按题目难度（1 简单 / 2 中等 / 3 困难）分组统计对错；未标注难度单列为 0。 */
+    private List<ComplexityResult> difficultyResults(List<Answer> answers) {
+        return distribution(answers, Answer::difficulty);
+    }
+
+    private List<ComplexityResult> distribution(List<Answer> answers,
+                                                 java.util.function.Function<Answer, Integer> levelOf) {
         var byLevel = answers.stream().collect(java.util.stream.Collectors.groupingBy(answer -> {
-            Integer level = answer.complexity();
+            Integer level = levelOf.apply(answer);
             return level != null && level >= 1 && level <= 3 ? level : 0;
         }));
         return List.of(1, 2, 3, 0).stream().map(level -> {

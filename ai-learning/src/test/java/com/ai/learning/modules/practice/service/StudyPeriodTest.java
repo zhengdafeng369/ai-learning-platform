@@ -39,6 +39,7 @@ class StudyPeriodTest {
         when(row.getString("student_answer")).thenReturn("学生作答");
         when(row.getObject("is_correct", Boolean.class)).thenReturn(false);
         when(row.getObject("cognitive_complexity", Integer.class)).thenReturn(2);
+        when(row.getObject("difficulty", Integer.class)).thenReturn(2);
         var date = LocalDate.of(2024, 2, 29);
         when(row.getObject("study_time", java.time.LocalDateTime.class)).thenReturn(date.atStartOfDay());
         when(row.getString("knowledge_points")).thenReturn("""
@@ -71,6 +72,8 @@ class StudyPeriodTest {
                 .report(null, 1L, date, null, "month");
         assertEquals(1, report.current().wrong());
         assertEquals(1, report.complexityResults().get(1).graded());
+        assertEquals(1, report.difficultyResults().get(1).graded());
+        assertEquals(0, report.difficultyResults().get(0).graded());
         var trend = report.pointTrends().get(0);
         assertEquals("8", trend.id());
         assertEquals(List.of("correct", "wrong"), trend.observations().stream()
@@ -82,5 +85,6 @@ class StudyPeriodTest {
         assertEquals(LocalDate.parse(from), report.current().from());
         assertEquals(LocalDate.parse(to), report.current().to());
         assertEquals(4, report.complexityResults().size());
+        assertEquals(4, report.difficultyResults().size());
     }
 }

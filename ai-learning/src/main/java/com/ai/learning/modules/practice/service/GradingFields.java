@@ -20,7 +20,8 @@ public class GradingFields {
         for (JsonNode item : array(value)) {
             String name = (item.isTextual() ? item.asText() : item.path("name").asText()).strip();
             String level = item.path("mastery_level").asText("").strip();
-            if (!name.isEmpty()) result.putIfAbsent(name, new KnowledgeAssessment(name, level));
+            String outcome = item.path("outcome").asText("").strip();
+            if (!name.isEmpty()) result.putIfAbsent(name, new KnowledgeAssessment(name, level, outcome));
         }
         return List.copyOf(result.values());
     }

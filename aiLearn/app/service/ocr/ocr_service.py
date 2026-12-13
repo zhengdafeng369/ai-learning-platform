@@ -142,12 +142,6 @@ _CUT_SUBJECT_NAMES = {
     "6": "历史", "7": "地理", "8": "生物", "9": "政治",
 }
 
-# 数据类图形用通用提示词：坐标图/柱状图上没有"仪器、试剂、装置"，
-# 套学科提示词会答非所问
-_CUT_GENERIC_FIGURE_CLASSES = {
-    "坐标图", "柱状图", "饼图", "数轴", "流程图", "几何图形", "电路图", "竖式",
-}
-
 # 图形检测没命中时的兜底触发词：本账号的切题API目前不返回 figure_detection_result，
 # 只能靠题干里的"如图/下表/各图"等线索决定是否调视觉模型补图形描述
 _FIGURE_HINT = re.compile(
@@ -192,15 +186,15 @@ def _transcribe_missing_options(question, token_collector=None):
     if not crop or not Path(crop).exists():
         return False
     try:
-        client = OCRService._get_aliyun_client()
-        if not getattr(client, "vision_available", False):
+        service = _deepseek_vision_service(token_collector)
+        if service is None:
             return False
         payload = OCRService._encode_crop_to_png_bytes(cv2.imread(str(crop)))
         if not payload:
             return False
-        raw = client.analyze_paper(
+        raw = service.describe_image(
             "data:image/png;base64," + base64.b64encode(payload).decode(),
-            _OPTION_PROMPT, token_collector=token_collector, stage="vision_options") or ""
+            _OPTION_PROMPT, stage="vision_options", json_output=True) or ""
     except Exception as error:
         logger.warning("选项转写失败 question=%s error=%s", question.get("number"), type(error).__name__)
         return False
@@ -228,6 +222,13 @@ def _transcribe_missing_options(question, token_collector=None):
     question["content"] = "\n".join(kept).strip() or content
     question["options"] = options
     return True
+
+
+def _deepseek_vision_service(token_collector=None):
+    """图形描述与选项转写统一走 DeepSeek 视觉模型，不再引入第二家视觉供应商。"""
+    from app.service.ocr.deepseek_correction_service import DeepSeekCorrectionService
+    service = DeepSeekCorrectionService(token_collector=token_collector)
+    return service if service.supports_image_transcription() else None
 
 
 def _attach_figure_context(image, question, crop_dir, page_index, subject_type, token_collector=None):
@@ -270,9 +271,9 @@ def _attach_figure_context(image, question, crop_dir, page_index, subject_type, 
         source = {"path": Path(crop_path), "class_name": "其他", "area": 0}
 
     try:
-        client = OCRService._get_aliyun_client()
-        if not getattr(client, "vision_available", False):
-            logger.warning("图形描述跳过：视觉模型未配置 page=%d question=%s",
+        service = _deepseek_vision_service(token_collector)
+        if service is None:
+            logger.warning("图形描述跳过：DeepSeek 视觉模型不可用 page=%d question=%s",
                            page_index + 1, question.get("number"))
             return False
         if len(saved) >= 2:
@@ -281,22 +282,24 @@ def _attach_figure_context(image, question, crop_dir, page_index, subject_type, 
             payload = _figure_montage(saved)
             if not payload:
                 return False
-            description = (client.analyze_paper(
+            description = (service.describe_image(
                 "data:image/png;base64," + base64.b64encode(payload).decode(),
                 f"这是同一道题里的 {len(saved)} 个图形区域，已按阅读顺序在左上角标号为 1..{len(saved)}"
                 "（选择题的选项图通常与 A/B/C/D 一一对应）。"
                 "请逐个描述每个图形的坐标轴、标注、曲线走势和关键数据，保留编号；"
                 "不要解题，不要合并编号，看不清就说看不清。",
-                token_collector=token_collector, stage="vision_figure") or "").strip()
+                stage="vision_figure") or "").strip()
         else:
             payload = OCRService._encode_crop_to_png_bytes(cv2.imread(str(source["path"])))
             if not payload:
                 return False
-            prompt_subject = ("通用" if source["class_name"] in _CUT_GENERIC_FIGURE_CLASSES
-                              else _CUT_SUBJECT_NAMES.get(str(subject_type or ""), "通用"))
-            description = (client.describe_figure(
+            description = (service.describe_image(
                 "data:image/png;base64," + base64.b64encode(payload).decode(),
-                prompt_subject, token_collector=token_collector) or "").strip()
+                f"这是一道{_CUT_SUBJECT_NAMES.get(str(subject_type or ''), '')}题的图形区域"
+                f"（图形类型：{source['class_name']}）。"
+                "请描述图中的坐标轴、单位、标注、曲线走势和关键数据点；"
+                "不要解题，不要补图中没有的内容，看不清就说看不清。",
+                stage="vision_figure") or "").strip()
     except Exception as error:
         logger.warning("图形描述失败 page=%d question=%s error=%s",
                        page_index + 1, question.get("number"), type(error).__name__)

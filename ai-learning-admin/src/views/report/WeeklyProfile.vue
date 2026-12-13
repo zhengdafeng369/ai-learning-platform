@@ -93,6 +93,16 @@ const complexityRows = computed(() => (report.value?.complexityResults ?? []).ma
   assessed: row.graded + row.blank,
   total: row.graded + row.blank + row.review,
 })))
+// 题目难度（1 简单 / 2 中等 / 3 困难），未标注难度单列为 0
+const difficultyLabels = ['未标注', '简单', '中等', '困难']
+const difficultyRows = computed(() => (report.value?.difficultyResults ?? []).map(row => ({
+  ...row,
+  wrong: row.graded - row.correct,
+  assessed: row.graded + row.blank,
+  total: row.graded + row.blank + row.review,
+})))
+// 没有题目的难度档位不占行，避免出现整行 0 的干扰项
+const visibleDifficultyRows = computed(() => difficultyRows.value.filter(row => row.total > 0))
 const complexityFocus = computed(() => {
   const basic = complexityRows.value.find(row => row.level === 1)
   const intermediate = complexityRows.value.find(row => row.level === 2)
@@ -457,6 +467,27 @@ const poll = setInterval(() => {
             <p>{{ complexityFocus.advice }}</p>
             <small class="muted">按所选范围的本期表现生成。每档至少 5 道可统计题，80% 为阶段参考线。</small>
           </div>
+        </template>
+      </section>
+      <section class="panel">
+        <div class="section-head"><h3>按难度统计对错</h3></div>
+        <p v-if="!report.current.graded && !report.current.blank && !report.current.review" class="muted">所选周期暂无作答数据。可以切换月份或季度查看更多记录。</p>
+        <p v-else-if="!visibleDifficultyRows.length" class="muted">当前报告未返回题目难度数据。</p>
+        <template v-else>
+          <el-table :data="visibleDifficultyRows" row-key="level" size="small">
+            <el-table-column label="难度" min-width="100">
+              <template #default="{ row }">{{ difficultyLabels[row.level] }}</template>
+            </el-table-column>
+            <el-table-column prop="total" label="题数" width="80" align="center" />
+            <el-table-column prop="correct" label="正确" width="80" align="center" />
+            <el-table-column prop="wrong" label="错误" width="80" align="center" />
+            <el-table-column prop="blank" label="未作答" width="90" align="center" />
+            <el-table-column prop="review" label="未判定" width="90" align="center" />
+            <el-table-column label="正确率" width="90" align="center">
+              <template #default="{ row }">{{ percent(row.correct, row.assessed) }}</template>
+            </el-table-column>
+          </el-table>
+          <p class="muted">正确率按已判定作答与确认未作答合计计算（未作答计错），未判定单列。</p>
         </template>
       </section>
       <section v-if="pointTrend" class="panel">

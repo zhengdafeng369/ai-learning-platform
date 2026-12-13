@@ -57,7 +57,7 @@ public class QuestionVO {
     private java.util.List<String> solutionSteps;
     private java.util.List<KnowledgeAssessment> knowledgePoints;
 
-    public record KnowledgeAssessment(String name, String masteryLevel) {}
+    public record KnowledgeAssessment(String name, String masteryLevel, String outcome) {}
 
     @Schema(description = "关联知识点ID，指向 knowledge_point 表")
     private Long knowledgePointId;

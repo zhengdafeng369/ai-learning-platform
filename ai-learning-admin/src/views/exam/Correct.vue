@@ -190,11 +190,72 @@ function difficultyLabel(question: QuestionDetail) {
   }
 }
 
+// 掌握情况优先用 mastery_level；空值时按作答结果兜底，避免知识点只显示名称
+function masteryLabel(point: { masteryLevel?: string; outcome?: string }) {
+  if (point.masteryLevel?.trim()) return point.masteryLevel
+  switch (point.outcome) {
+    case 'correct': return '已掌握'
+    case 'wrong': return '未掌握'
+    case 'blank': return '未作答'
+    case 'uncertain': return '待评估'
+    default: return ''
+  }
+}
+
 // 整体统计：题目总数 / 已读作答 / 未读作答
 const readStats = computed(() => {
   const questions = result.value?.questions ?? []
   const answered = questions.filter(q => (q.studentAnswer || '').trim()).length
   return { total: questions.length, answered, blank: questions.length - answered }
+})
+
+// 判分统计：以 gradeStatus 为准，历史数据缺状态时用 isCorrect 兜底
+type Verdict = 'correct' | 'wrong' | 'blank' | 'ungraded'
+function verdictOf(question: QuestionDetail): Verdict {
+  const status = question.gradeStatus
+  if (status === 'correct' || status === 'wrong' || status === 'blank' || status === 'ungraded') return status
+  if (question.isCorrect === true) return 'correct'
+  if (question.isCorrect === false) return 'wrong'
+  return 'ungraded'
+}
+
+function emptyTally() {
+  return { total: 0, correct: 0, wrong: 0, blank: 0, ungraded: 0 }
+}
+
+// 正确率只按已判定的对错计算，未作答与待复核不参与分母
+function withRate(tally: ReturnType<typeof emptyTally>) {
+  const judged = tally.correct + tally.wrong
+  return { ...tally, rate: judged ? Math.round(tally.correct / judged * 100) : null }
+}
+
+function difficultyName(level: number) {
+  return level === 1 ? '简单' : level === 2 ? '中等' : '困难'
+}
+
+const gradeStats = computed(() => {
+  const tally = emptyTally()
+  for (const question of result.value?.questions ?? []) {
+    tally.total++
+    tally[verdictOf(question)]++
+  }
+  return withRate(tally)
+})
+
+// 按难度分组统计对错；未标注难度单独成行，不并入任何一档
+const difficultyStats = computed(() => {
+  const buckets = new Map<number, ReturnType<typeof emptyTally>>()
+  for (const question of result.value?.questions ?? []) {
+    const level = Number(question.difficulty)
+    const key = level === 1 || level === 2 || level === 3 ? level : 0
+    const tally = buckets.get(key) ?? emptyTally()
+    tally.total++
+    tally[verdictOf(question)]++
+    buckets.set(key, tally)
+  }
+  return [1, 2, 3, 0]
+    .filter(level => (buckets.get(level)?.total ?? 0) > 0)
+    .map(level => ({ label: level ? difficultyName(level) : '未标注', ...withRate(buckets.get(level)!) }))
 })
 
 onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognitionTimer) })
@@ -251,26 +312,63 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
       </ul>
     </el-card>
     <el-card v-loading="loading" v-if="result">
+      <!-- 统计口径：gradeStatus 判分结果，正确率只算已判定对错的题 -->
       <el-row :gutter="24">
-        <el-col :xs="12" :sm="8">
+        <el-col :xs="12" :sm="8" :md="4">
           <div class="stat-item">
-            <div class="stat-value">{{ readStats.total }}</div>
+            <div class="stat-value">{{ gradeStats.total }}</div>
             <div class="stat-label">题目总数</div>
           </div>
         </el-col>
-        <el-col :xs="12" :sm="8">
+        <el-col :xs="12" :sm="8" :md="4">
           <div class="stat-item">
-            <div class="stat-value">{{ readStats.answered }}</div>
-            <div class="stat-label">已读到作答</div>
+            <div class="stat-value is-correct">{{ gradeStats.correct }}</div>
+            <div class="stat-label">正确</div>
           </div>
         </el-col>
-        <el-col :xs="12" :sm="8">
+        <el-col :xs="12" :sm="8" :md="4">
           <div class="stat-item">
-            <div class="stat-value">{{ readStats.blank }}</div>
-            <div class="stat-label">未读到作答</div>
+            <div class="stat-value is-wrong">{{ gradeStats.wrong }}</div>
+            <div class="stat-label">错误</div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="8" :md="4">
+          <div class="stat-item">
+            <div class="stat-value is-blank">{{ gradeStats.blank }}</div>
+            <div class="stat-label">未作答</div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="8" :md="4">
+          <div class="stat-item">
+            <div class="stat-value is-ungraded">{{ gradeStats.ungraded }}</div>
+            <div class="stat-label">待复核</div>
+          </div>
+        </el-col>
+        <el-col :xs="12" :sm="8" :md="4">
+          <div class="stat-item">
+            <div class="stat-value">{{ gradeStats.rate === null ? '—' : `${gradeStats.rate}%` }}</div>
+            <div class="stat-label">正确率</div>
           </div>
         </el-col>
       </el-row>
+      <p class="stat-note">
+        共 {{ gradeStats.total }} 题 · 已读到作答 {{ readStats.answered }} · 未读到作答 {{ readStats.blank }} ·
+        正确率 = 正确 ÷（正确 + 错误）
+      </p>
+
+      <h3>按难度统计对错</h3>
+      <el-table v-if="difficultyStats.length" :data="difficultyStats" size="small" border class="difficulty-stats">
+        <el-table-column prop="label" label="难度" min-width="90" />
+        <el-table-column prop="total" label="题数" width="80" align="center" />
+        <el-table-column prop="correct" label="正确" width="80" align="center" />
+        <el-table-column prop="wrong" label="错误" width="80" align="center" />
+        <el-table-column prop="blank" label="未作答" width="90" align="center" />
+        <el-table-column prop="ungraded" label="待复核" width="90" align="center" />
+        <el-table-column label="正确率" width="90" align="center">
+          <template #default="{ row }">{{ row.rate === null ? '—' : `${row.rate}%` }}</template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-else description="暂无难度数据" :image-size="60" />
 
       <h3>逐题详情</h3>
       <el-empty v-if="!result.questions.length" description="暂无逐题结果" />
@@ -315,6 +413,26 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
           <el-descriptions :column="1" border>
             <el-descriptions-item label="难度">{{ difficultyLabel(question) }}</el-descriptions-item>
             <el-descriptions-item label="学生作答"><MathText :chemistry="chemistry" :text="question.studentAnswer || '—'" /></el-descriptions-item>
+            <el-descriptions-item v-if="question.correctAnswer" label="标准答案">
+              <MathText :chemistry="chemistry" :text="question.correctAnswer" />
+            </el-descriptions-item>
+            <el-descriptions-item v-if="question.solutionSteps?.length" label="解题步骤">
+              <ol class="solution-steps">
+                <li v-for="(step, stepIndex) in question.solutionSteps" :key="stepIndex">
+                  <MathText :chemistry="chemistry" :text="step" />
+                </li>
+              </ol>
+            </el-descriptions-item>
+            <el-descriptions-item v-if="question.knowledgePoints?.length" label="知识点">
+              <ul class="knowledge-points">
+                <li v-for="point in question.knowledgePoints" :key="point.name">
+                  {{ point.name }}<span v-if="masteryLabel(point)">（掌握情况：{{ masteryLabel(point) }}）</span>
+                </li>
+              </ul>
+            </el-descriptions-item>
+            <el-descriptions-item v-if="question.feedback" label="批改说明">
+              <MathText :chemistry="chemistry" :text="question.feedback" />
+            </el-descriptions-item>
             <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic" label="识别诊断">
               {{ question.ocrDiagnostic }}
             </el-descriptions-item>
@@ -359,7 +477,13 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
 .grading-diagnostics small { color: var(--el-text-color-secondary); }
 .stat-item { text-align: center; padding: 20px 0; }
 .stat-value { font-size: 32px; font-weight: bold; color: #409eff; }
+.stat-value.is-correct { color: #33765e; }
+.stat-value.is-wrong { color: #c95f53; }
+.stat-value.is-blank { color: #bf8a32; }
+.stat-value.is-ungraded { color: #7b8590; }
 .stat-label { color: #999; font-size: 14px; margin-top: 4px; }
+.stat-note { margin: 4px 0 0; color: var(--el-text-color-secondary); font-size: 13px; }
+.difficulty-stats { margin-bottom: 24px; }
 .similar-action { margin-bottom: 10px; }
 .progress-section { margin: 16px 0; padding: 16px; background: var(--el-fill-color-light); border-radius: 8px; }
 .progress-text { margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 14px; }

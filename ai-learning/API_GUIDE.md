@@ -477,7 +477,7 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 逐题更正沿用 `POST /api/practice/{practiceId}/manual-grading/{questionId}`。可随 `verdict` 提交 `webReview` 中的题型、题干、选项、标准答案、解题步骤和知识点，并可提交 `complexity`、`errorReason` 和 `feedback`。超级管理员直接可用。机构管理员与教师需先获得角色权限「修改批改内容」和批改写权限，并受现有练习范围限制。学生不能使用该接口。
 
-周报返回题目复杂度分组 `complexityResults` 和可追溯的复习自查记录 `reviewEvidence`。上课记录通过 `PUT /api/class-record/{id}/absent` 登记缺勤，缺勤状态为 6。
+周报返回题目复杂度分组 `complexityResults`、题目难度分组 `difficultyResults`（`level` 1 简单、2 中等、3 困难，0 为未标注；每档含 `graded`、`correct`、`blank`、`review`）和可追溯的复习自查记录 `reviewEvidence`。上课记录通过 `PUT /api/class-record/{id}/absent` 登记缺勤，缺勤状态为 6。
 
 排课管理员通过 `GET /api/course/schedule/availability/{teacherId}` 查询教师可用时段，使用同路径的 `PUT` 保存北京时间每周可用时段 `windows`。个人头像通过 `GET /api/user/profile/avatar` 读取，通过同路径的 multipart `PUT` 上传。未上传头像的账号读取时返回默认 PNG。机构申请返回回执，申请人可通过 `POST /api/tenant/register/status` 提交回执查询状态。
 
