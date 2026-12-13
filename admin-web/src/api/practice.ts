@@ -10,10 +10,6 @@ export function uploadPractice(data: FormData) {
 }
 
 
-export function getPracticeResult(id: number) {
-    return request({ url: `/api/practice/result/${id}`, method: 'get' })
-}
-
 // 获取当前用户的上传记录（分页）
 export function getPracticeRecords(pageNum: number, pageSize: number) {
     return request({
