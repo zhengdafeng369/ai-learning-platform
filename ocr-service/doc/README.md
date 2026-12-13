@@ -19,3 +19,9 @@
 ## 教材与组卷参考
 
 - [人教版初中数学知识点树（七至九年级）](<人教版初中数学知识点树（七至九年级）.md>)
+
+## 供应商接口文档（离线存档）
+
+- [火山引擎 联网问答Agent 切题API](<vendor/火山-联网问答Agent-切题API.pdf>) —— 当前生产链路 `volcengine_cut.py` 的字段来源
+- [火山引擎 联网问答Agent 作业批改API](<vendor/火山-联网问答Agent-作业批改API.pdf>) —— 历史链路 `volcengine_homework.py` 的字段来源
+- [火山引擎 联网问答Agent 智能体会话API](<vendor/火山-联网问答Agent-智能体会话API.pdf>) —— 会话式调用参考

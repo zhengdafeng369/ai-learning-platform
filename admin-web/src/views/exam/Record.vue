@@ -87,9 +87,10 @@ const handleReset = () => {
 }
 
 // ---------- 查看详情 ----------
-const handleDetail = (row: RecordItem, edit = false) => {
+// 判分修改统一放到详情页的逐题操作里，列表只负责进入详情。
+const handleDetail = (row: RecordItem) => {
   router.push({ name: 'ExamResult', query: { practiceId: row.id, studentId: studentId.value || undefined,
-    from: fromStudentList.value ? 'student-list' : undefined, edit: edit ? '1' : undefined } })
+    from: fromStudentList.value ? 'student-list' : undefined } })
 }
 
 // ---------- 删除 ----------
@@ -251,8 +252,6 @@ onActivated(async () => {
           <template #default="{ row }">
             <el-button type="primary" size="small" link @click="originalPracticeId = String(row.id)">查看图片</el-button>
             <el-button type="primary" size="small" link @click="handleDetail(row)" :disabled="row.status !== 2 && !(row.status === 3 && row.finishTime)">详情</el-button>
-            <el-button v-if="permissions.role === ROLE.SUPER_ADMIN && !row.similarWritten && row.status === 2"
-              type="primary" size="small" link @click="handleDetail(row, true)">修改结果</el-button>
             <el-button v-if="row.manageable && !row.similarWritten && (row.status === 2 || row.status === 3)" link type="warning" size="small" :loading="retrying === row.id" @click="handleRerun(row)">{{ row.status === 3 ? '重新批改' : '重跑整卷' }}</el-button>
             <el-button v-if="row.manageable && (row.status === 0 || row.status === 1)" link type="danger" size="small" @click="handleStop(row)">{{ row.status === 1 ? '停止批改' : '取消待批改' }}</el-button>
             <el-button v-if="row.manageable" type="danger" size="small" link @click="handleDelete(row)">{{ row.status === 1 ? '删除（先停止批改）' : '删除' }}</el-button>

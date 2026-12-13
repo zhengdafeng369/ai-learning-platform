@@ -15,7 +15,7 @@ from app.service.ocr.question_blocks import choice_handwriting
 from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice, normalize_question_type, printed_text, split_stored_question
 from app.service.ocr.scoring import incomplete_subquestions, same_fill_answer
 from .assignment_reference import stems_match
-from .constants import map_error_type, map_question_type
+from .constants import map_error_type, map_question_type, tag_error_reason
 from .knowledge import resolve_answer_knowledge, link_question_knowledge
 
 
@@ -426,7 +426,7 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
                  """),
             {"eid": practice_id, "sc": practice.student_code, "qid": qid,
              "sa": sa[:1000], "ic": is_correct, "gs": status, "os": None,
-             "er": str(c.get("error_reason") or "")[:200] if c else "",
+             "er": tag_error_reason(str(c.get("error_reason") or ""), c.get("error_type", ""), status)[:200] if c else "",
              "et": map_error_type(c.get("error_type", "")) if c else None,
              "kp": json.dumps(kp_list, ensure_ascii=False) if kp_list else None,
              "ss": json.dumps(solution_steps, ensure_ascii=False) if solution_steps else None,

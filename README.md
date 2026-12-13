@@ -52,7 +52,8 @@ set -a && . ./.env && set +a        # 加载数据库、JWT_SECRET 等配置
 
 ```bash
 cd ocr-service
-python3 -m venv .venv && source .venv/bin/activate
+# 运行时固定 Python 3.9（本机为 conda 环境 ail-py39），不要用默认 python3
+/opt/anaconda3/envs/ail-py39/bin/python -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
 test -f .env || cp .env.example .env   # 配置 DATABASE_URL、百度 OCR、DeepSeek 等
 python main.py
@@ -72,6 +73,25 @@ npm run dev
 - 打开 `http://localhost:5174`，`/api` 与 WebSocket 由 Vite 代理到 `http://127.0.0.1:8080`，需先启动 backend。
 - 手机联调：`npm run dev -- --host <Mac 局域网 IP> --port 5175 --strictPort`。
 - 注意 Vite 只监听 localhost，访问用 `http://localhost:5174`，不要用 `127.0.0.1`。
+
+## 一键启动脚本
+
+仓库根目录提供 [scripts/dev.sh](scripts/dev.sh)，按 MySQL → backend → ocr-service → admin-web 的顺序拉起三端：
+
+```bash
+./scripts/dev.sh start              # 启动三端（默认 admin-web 端口 5174）
+ADMIN_PORT=5175 ./scripts/dev.sh start
+./scripts/dev.sh status             # 检查三端健康状态
+./scripts/dev.sh stop               # 停止三端
+```
+
+各端也可单独启动：
+
+| 子项目 | 脚本 | 说明 |
+| --- | --- | --- |
+| backend | `./start-local.sh` | 加载 `.env` 后启动，缺少 `.env` 会直接退出 |
+| ocr-service | `./run.sh [dev\|stop\|install]` | 自动选择已装依赖的 3.9 解释器，`dev` 为热重载模式 |
+| admin-web | `npm run dev` | 无独立脚本，端口由 Vite 参数控制 |
 
 ## 端口一览
 

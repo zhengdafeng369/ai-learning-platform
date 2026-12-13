@@ -18,7 +18,19 @@ import static org.mockito.Mockito.when;
 
 class StudyPeriodTest {
     private final WeeklyStudyReport service =
-            new WeeklyStudyReport(mock(JdbcTemplate.class), new GradingFields(new ObjectMapper()));
+            new WeeklyStudyReport(mock(JdbcTemplate.class), new GradingFields(new ObjectMapper()), mastery());
+
+    private static MasterySettings mastery() {
+        var settings = new MasterySettings();
+        settings.windowDays = 180;
+        settings.decayDays = 60;
+        settings.minSamples = 2;
+        settings.weakRate = 0.6;
+        settings.masteredRate = 0.85;
+        settings.carelessDays = 14;
+        settings.forgetDays = 45;
+        return settings;
+    }
 
     @Test
     void usesCalendarBoundariesForAllPeriods() {
@@ -68,7 +80,7 @@ class StudyPeriodTest {
                 return null;
             }
         };
-        var report = new WeeklyStudyReport(fixture, new GradingFields(new ObjectMapper()))
+        var report = new WeeklyStudyReport(fixture, new GradingFields(new ObjectMapper()), mastery())
                 .report(null, 1L, date, null, "month");
         assertEquals(1, report.current().wrong());
         assertEquals(1, report.complexityResults().get(1).graded());
@@ -78,6 +90,9 @@ class StudyPeriodTest {
         assertEquals("8", trend.id());
         assertEquals(List.of("correct", "wrong"), trend.observations().stream()
                 .map(WeeklyStudyReport.PointObservation::outcome).toList());
+        assertEquals(1, report.masteryPoints().size());
+        assertEquals("函数图象", report.masteryPoints().get(0).name());
+        assertEquals("待评估", report.masteryPoints().get(0).status());
     }
 
     private void assertPeriod(String period, LocalDate date, String from, String to) {

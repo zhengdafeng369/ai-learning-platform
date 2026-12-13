@@ -479,6 +479,12 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 周报返回题目复杂度分组 `complexityResults`、题目难度分组 `difficultyResults`（`level` 1 简单、2 中等、3 困难，0 为未标注；每档含 `graded`、`correct`、`blank`、`review`）和可追溯的复习自查记录 `reviewEvidence`。上课记录通过 `PUT /api/class-record/{id}/absent` 登记缺勤，缺勤状态为 6。
 
+`GET /api/practice/weekly-study` 新增 `masteryPoints`：近 30 天出现答错、空白或未判定记录的知识点全量列出，按「未掌握 → 遗忘 → 待巩固 → 粗心 → 已掌握 → 待评估」排序，同一状态按最近错误时间倒序。每项包含 `id`、`name`、`subject`、`status`、`flag`（`粗心` 时非空）、`trend`（本期 30 天与上一 30 天的加权正确率对比，`↑/→/↓`）、`rate`（加权正确率百分数）、`sampleCount`、`recentCount`、`recentCorrect`（近 10 次）、`lastWrongAt`、`lastCause`、`causes`（错因分布）和 `evidence`（最多 10 道错题，可复用错题集查询）。
+
+状态按近 180 天作答计算：`w = exp(-Δ天 / 60)`，加权正确率 `p = Σw·s / Σw`；样本少于 2 次为「待评估」，`p < 0.6` 为「未掌握」，`0.6 ≤ p < 0.85` 为「待巩固」，`p ≥ 0.85` 且最近一次答对为「已掌握」。`p ≥ 0.85` 但最近一次答错时，距统计截止日不足 14 天标记 `flag=粗心`（状态仍为已掌握），14 至 45 天为「待巩固」，45 天以上为「遗忘」。最近错因为「概念不清」时状态降一档。阈值可在 `application.yml` 的 `practice.mastery` 覆盖：`window-days`、`decay-days`、`min-samples`、`weak-rate`、`mastered-rate`、`careless-days`（默认 14）、`forget-days`（默认 45）。
+
+批改写回的 `error_reason` 统一以固定标签开头：`【计算错误】【概念不清】【步骤缺失】【审题错误】【未作答】`，前端按标签展示错因分类与颜色。
+
 排课管理员通过 `GET /api/course/schedule/availability/{teacherId}` 查询教师可用时段，使用同路径的 `PUT` 保存北京时间每周可用时段 `windows`。个人头像通过 `GET /api/user/profile/avatar` 读取，通过同路径的 multipart `PUT` 上传。未上传头像的账号读取时返回默认 PNG。机构申请返回回执，申请人可通过 `POST /api/tenant/register/status` 提交回执查询状态。
 
 批改详情中，各科均可返回已核验的 `originalDisplayContent`。作答识别失败使用 `gradeStatus=ungraded`，具体阶段通过管理员可见的 `gradingIssues` 说明。部分完成的批改记录沿用原有状态值，并在 `errorMsg` 中返回待判汇总。

@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { manualGradingPage, manualGradingPages, submitManualGrading } from '@/api/exam'
+import { manualGradingPage, manualGradingPages, practiceQuestionCrop, submitManualGrading } from '@/api/exam'
 import type { GradingPage, QuestionDetail, WebQuestionReview } from '@/api/exam'
+import MathText from '@/components/MathText.vue'
+import QuestionFigures from '@/components/QuestionFigures.vue'
+import QuestionText from '@/components/QuestionText.vue'
+import { cleanFigureNoise, withFigureMarkers } from '@/utils/questionDisplay'
 
-const props = defineProps<{ practiceId: string; question: QuestionDetail | null; verdictOnly?: boolean }>()
+const props = defineProps<{ practiceId: string; question: QuestionDetail | null; verdictOnly?: boolean; chemistry?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const pages = ref<GradingPage[]>([])
 const pageId = ref('')
 const url = ref('')
+const cropUrl = ref('')
+const cropLoading = ref(false)
+const cropFailed = ref(false)
 const loading = ref(false)
 const failed = ref(false)
 const saving = ref(false)
@@ -31,17 +38,57 @@ const isBlank = computed(() => props.verdictOnly ? verdict.value === 'blank' : b
 const score = ref<number>()
 const webJson = ref('')
 const webReview = ref<WebQuestionReview>()
+const formatView = ref(true)
+const editingField = ref<'stem' | 'options' | 'answer' | 'steps' | ''>('')
+const figureMarkerAt = ref<number | null>(null)
 const maximum = computed(() => props.question?.score ?? webReview.value?.maximum)
+const stepLines = computed(() => steps.value.split('\n').map(line => line.trim()).filter(Boolean))
+const figureCount = computed(() => Number(props.question?.figureCount) || 0)
+const figureQuestionId = computed(() => props.question?.cropQuestionId || props.question?.questionId || '')
+
+// 预览时把配图放回题干中原来的位置（被清掉的噪声处），没有噪声则放在首次提到图形的段落之后。
+const previewStem = computed(() => {
+  if (!figureCount.value || !figureQuestionId.value || stem.value.includes('[[structure:')) return stem.value
+  return withFigureMarkers(stem.value, figureCount.value, figureMarkerAt.value)
+})
 
 function release() {
   if (url.value) URL.revokeObjectURL(url.value)
   url.value = ''
 }
 
+function releaseCrop() {
+  if (cropUrl.value) URL.revokeObjectURL(cropUrl.value)
+  cropUrl.value = ''
+}
+
+// 优先显示本题切片，避免一打开弹窗只看到整卷第一页。
+watch(() => [props.practiceId, props.question] as const, async ([id, question], _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => { controller.abort(); releaseCrop() })
+  releaseCrop()
+  cropFailed.value = false
+  cropLoading.value = false
+  if (!question?.cropQuestionId) return
+  cropLoading.value = true
+  try {
+    const file = await practiceQuestionCrop(id, question.cropQuestionId, undefined, controller.signal)
+    if (!controller.signal.aborted) cropUrl.value = URL.createObjectURL(file)
+  } catch {
+    if (!controller.signal.aborted) {
+      cropFailed.value = true
+      pageId.value = pages.value[0]?.id || ''
+    }
+  } finally {
+    if (!controller.signal.aborted) cropLoading.value = false
+  }
+}, { immediate: true })
+
 watch(() => [props.practiceId, props.question] as const, async ([id, question], _, onCleanup) => {
   pages.value = []
   pageId.value = ''
   failed.value = false
+  formatView.value = true
   if (!question) return
   answer.value = question.studentAnswer || ''
   note.value = ''
@@ -51,7 +98,15 @@ watch(() => [props.practiceId, props.question] as const, async ([id, question], 
   const printed = question.content || ''
   options.value = [...printed.matchAll(/^【选项】\s*([A-H])[.．、:]\s*(.*)$/gm)]
     .map(match => ({ label: match[1]!, text: match[2]! }))
-  stem.value = printed.replace(/^【选项】.*$/gm, '').trim()
+  editingField.value = ''
+  figureMarkerAt.value = null
+  let stemText = printed.replace(/^【选项】.*$/gm, '').trim()
+  if (figureCount.value > 0 && !stemText.includes('[[structure:')) {
+    const cleaned = cleanFigureNoise(stemText)
+    stemText = cleaned.text
+    figureMarkerAt.value = cleaned.markerAt
+  }
+  stem.value = stemText
   type.value = types[Number(question.type) - 1] ?? (options.value.length ? types[0]! : types[4]!)
   standardAnswer.value = question.correctAnswer || ''
   steps.value = (question.solutionSteps || []).join('\n')
@@ -68,7 +123,7 @@ watch(() => [props.practiceId, props.question] as const, async ([id, question], 
     const response = await manualGradingPages(id, controller.signal)
     if (!controller.signal.aborted) {
       pages.value = response.data
-      pageId.value = pages.value[0]?.id || ''
+      if (!question.cropQuestionId || cropFailed.value) pageId.value = pages.value[0]?.id || ''
     }
   } catch { if (!controller.signal.aborted) failed.value = true }
 }, { immediate: true })
@@ -88,7 +143,7 @@ watch(() => [props.practiceId, props.question, pageId.value] as const, async ([p
 })
 
 watch(blank, value => { if (value) score.value = 0 })
-onUnmounted(release)
+onUnmounted(() => { release(); releaseCrop() })
 const valid = computed(() => Boolean(note.value.trim()) && (isBlank.value || verdict.value === 'ungraded' || Boolean(answer.value.trim()))
   && (props.verdictOnly ? verdict.value != null && Boolean(stem.value.trim()) && (!choice.value || options.value.filter(option => option.text.trim()).length >= 2) : (maximum.value != null && score.value != null && score.value >= 0
     && score.value <= maximum.value)))
@@ -175,14 +230,19 @@ async function submit() {
     :title="`第 ${question?.questionNo ?? ''} 题修改批改结果`" @update:model-value="(value: boolean) => { if (!value) emit('close') }">
     <div v-if="question" class="manual-grade">
       <section>
-        <el-select v-model="pageId" placeholder="选择试卷或答题卡原图" aria-label="原图页码">
-          <el-option v-for="page in pages" :key="page.id" :value="page.id"
-            :label="`${page.imageType === 2 ? '答题卡' : '试卷'}原图 · 第 ${pages.filter(item => item.imageType === page.imageType).findIndex(item => item.id === page.id) + 1} 页`" />
-        </el-select>
-        <div class="manual-original" v-loading="loading">
-          <el-image v-if="url" :src="url" :preview-src-list="[url]" preview-teleported fit="contain" alt="试卷原图" />
-          <el-empty v-else-if="failed" description="原图无法加载" />
+        <div class="image-heading">
+          <strong>{{ cropUrl ? '本题切片' : '试卷原图' }}</strong>
+          <el-select v-model="pageId" clearable placeholder="查看整页原图（可选）" aria-label="原图页码">
+            <el-option v-for="page in pages" :key="page.id" :value="page.id"
+              :label="`${page.imageType === 2 ? '答题卡' : '试卷'}原图 · 第 ${pages.filter(item => item.imageType === page.imageType).findIndex(item => item.id === page.id) + 1} 页`" />
+          </el-select>
         </div>
+        <div class="manual-original" v-loading="cropLoading || loading">
+          <el-image v-if="cropUrl" :src="cropUrl" :preview-src-list="[cropUrl]" preview-teleported fit="contain" alt="本题切片" />
+          <el-image v-else-if="url" :src="url" :preview-src-list="[url]" preview-teleported fit="contain" alt="试卷原图" />
+          <el-empty v-else-if="cropFailed || failed" description="原图无法加载" />
+        </div>
+        <small class="image-tip">默认显示本题切片；需要核对整页时可从上方选择原图。</small>
       </section>
       <el-form label-position="top" :disabled="saving">
         <el-form-item v-if="!verdictOnly" label="千问网页版复核">
@@ -201,20 +261,132 @@ async function submit() {
           <ol><li v-for="(step, index) in webReview.solutionSteps" :key="index">{{ step }}</li></ol>
         </section>
         <template v-if="verdictOnly">
-          <el-form-item label="题干"><el-input v-model="stem" type="textarea" :rows="5" maxlength="16000" /></el-form-item>
+          <!-- 默认显示格式化后的题目文字，点击内容即可回到可编辑状态 -->
+          <div class="format-switch">
+            <span>题目内容显示（点击内容可直接修改）</span>
+            <el-switch v-model="formatView" active-text="格式预览" inactive-text="编辑源码" />
+          </div>
+          <el-form-item>
+            <template #label>
+              <span>题干</span>
+              <el-button v-if="formatView" link type="primary" size="small" class="field-edit"
+                @click="editingField = editingField === 'stem' ? '' : 'stem'">{{ editingField === 'stem' ? '完成' : '编辑' }}</el-button>
+            </template>
+            <template v-if="formatView">
+              <el-input v-if="editingField === 'stem'" v-model="stem" type="textarea" :rows="6" maxlength="16000" />
+              <div v-else class="rendered-field preview-stem" title="点击修改题干" @click="editingField = 'stem'">
+                <QuestionText :content="previewStem" :chemistry="chemistry" :practice-id="practiceId"
+                  :question-id="figureQuestionId" :has-crop="Boolean(question?.cropQuestionId)" />
+              </div>
+              <div v-if="editingField === 'stem'" class="edit-actions">
+                <el-button link type="primary" size="small" @click="editingField = ''">完成编辑</el-button>
+              </div>
+            </template>
+            <template v-else>
+              <el-input v-model="stem" type="textarea" :rows="5" maxlength="16000" />
+              <div v-if="stem.trim()" class="format-preview">
+                <span class="preview-label">格式预览</span>
+                <MathText :chemistry="chemistry" :text="stem" />
+              </div>
+            </template>
+          </el-form-item>
+          <!-- 图形解析产生的文字错误无法可靠还原，编辑源码时直接给出原卷图形切片供核对 -->
+          <el-form-item v-if="!formatView && figureCount > 0 && figureQuestionId" label="图形切片">
+            <QuestionFigures :practice-id="practiceId" :question-id="figureQuestionId" :count="figureCount"
+              :has-crop="Boolean(question?.cropQuestionId)" />
+          </el-form-item>
           <el-form-item label="题型">
             <el-select v-model="type"><el-option v-for="kind in types" :key="kind" :label="kind" :value="kind" /></el-select>
           </el-form-item>
-          <el-form-item v-if="choice" label="选项">
-            <div class="manual-options">
-              <el-input v-for="option in options" :key="option.label" v-model="option.text" maxlength="2000">
-                <template #prepend>{{ option.label }}</template>
-              </el-input>
-              <el-button v-if="options.length < 8" @click="addOption">添加选项</el-button>
-            </div>
+          <el-form-item v-if="choice">
+            <template #label>
+              <span>选项</span>
+              <el-button v-if="formatView" link type="primary" size="small" class="field-edit"
+                @click="editingField = editingField === 'options' ? '' : 'options'">{{ editingField === 'options' ? '完成' : '编辑' }}</el-button>
+            </template>
+            <template v-if="formatView">
+              <ul v-if="editingField !== 'options'" class="rendered-options rendered-field" title="点击修改选项"
+                @click="editingField = 'options'">
+                <li v-for="option in options" :key="option.label">
+                  <strong>{{ option.label }}.</strong> <MathText :chemistry="chemistry" :text="option.text || '—'" />
+                </li>
+              </ul>
+              <template v-else>
+                <div class="manual-options">
+                  <el-input v-for="option in options" :key="option.label" v-model="option.text" maxlength="2000">
+                    <template #prepend>{{ option.label }}</template>
+                  </el-input>
+                  <el-button v-if="options.length < 8" @click="addOption">添加选项</el-button>
+                </div>
+                <div class="edit-actions">
+                  <el-button link type="primary" size="small" @click="editingField = ''">完成编辑</el-button>
+                </div>
+              </template>
+            </template>
+            <template v-else>
+              <div class="manual-options">
+                <el-input v-for="option in options" :key="option.label" v-model="option.text" maxlength="2000">
+                  <template #prepend>{{ option.label }}</template>
+                </el-input>
+                <el-button v-if="options.length < 8" @click="addOption">添加选项</el-button>
+              </div>
+              <div v-if="options.some(option => option.text.trim())" class="format-preview">
+                <span class="preview-label">格式预览</span>
+                <p v-for="option in options.filter(item => item.text.trim())" :key="option.label">
+                  <strong>{{ option.label }}.</strong> <MathText :chemistry="chemistry" :text="option.text" />
+                </p>
+              </div>
+            </template>
           </el-form-item>
-          <el-form-item label="标准答案"><el-input v-model="standardAnswer" type="textarea" maxlength="500" /></el-form-item>
-          <el-form-item label="解题步骤（每行一步）"><el-input v-model="steps" type="textarea" :rows="4" /></el-form-item>
+          <el-form-item>
+            <template #label>
+              <span>标准答案</span>
+              <el-button v-if="formatView" link type="primary" size="small" class="field-edit"
+                @click="editingField = editingField === 'answer' ? '' : 'answer'">{{ editingField === 'answer' ? '完成' : '编辑' }}</el-button>
+            </template>
+            <template v-if="formatView">
+              <el-input v-if="editingField === 'answer'" v-model="standardAnswer" type="textarea" maxlength="500" />
+              <div v-else class="rendered-field" title="点击修改标准答案" @click="editingField = 'answer'">
+                <MathText :chemistry="chemistry" :text="standardAnswer || '—'" />
+              </div>
+              <div v-if="editingField === 'answer'" class="edit-actions">
+                <el-button link type="primary" size="small" @click="editingField = ''">完成编辑</el-button>
+              </div>
+            </template>
+            <template v-else>
+              <el-input v-model="standardAnswer" type="textarea" maxlength="500" />
+              <div v-if="standardAnswer.trim()" class="format-preview">
+                <span class="preview-label">格式预览</span>
+                <MathText :chemistry="chemistry" :text="standardAnswer" />
+              </div>
+            </template>
+          </el-form-item>
+          <el-form-item>
+            <template #label>
+              <span>解题步骤（每行一步）</span>
+              <el-button v-if="formatView" link type="primary" size="small" class="field-edit"
+                @click="editingField = editingField === 'steps' ? '' : 'steps'">{{ editingField === 'steps' ? '完成' : '编辑' }}</el-button>
+            </template>
+            <template v-if="formatView">
+              <el-input v-if="editingField === 'steps'" v-model="steps" type="textarea" :rows="5" />
+              <ol v-else class="rendered-field preview-steps" title="点击修改解题步骤" @click="editingField = 'steps'">
+                <li v-for="(line, index) in stepLines" :key="index"><MathText :chemistry="chemistry" :text="line" /></li>
+                <li v-if="!stepLines.length">—</li>
+              </ol>
+              <div v-if="editingField === 'steps'" class="edit-actions">
+                <el-button link type="primary" size="small" @click="editingField = ''">完成编辑</el-button>
+              </div>
+            </template>
+            <template v-else>
+              <el-input v-model="steps" type="textarea" :rows="4" />
+              <div v-if="stepLines.length" class="format-preview">
+                <span class="preview-label">格式预览</span>
+                <ol class="preview-steps">
+                  <li v-for="(line, index) in stepLines" :key="index"><MathText :chemistry="chemistry" :text="line" /></li>
+                </ol>
+              </div>
+            </template>
+          </el-form-item>
           <el-form-item label="知识点（每行一个）"><el-input v-model="points" type="textarea" /></el-form-item>
           <el-form-item label="题目复杂度">
             <el-select v-model="complexity" clearable :empty-values="[null, undefined]" :value-on-clear="null">
@@ -252,6 +424,24 @@ async function submit() {
 
 <style scoped>
 .manual-grade { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr); gap: 20px; }
+.image-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.image-heading :deep(.el-select) { width: 230px; }
+.image-tip { display: block; margin-top: 6px; color: var(--el-text-color-secondary); }
+.format-preview { width: 100%; max-height: 180px; overflow: auto; margin-top: 8px; padding: 8px 10px;
+  border: 1px dashed var(--el-border-color); border-radius: 6px; background: var(--el-fill-color-lighter); }
+.format-preview .preview-label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--el-text-color-secondary); }
+.format-preview p { margin: 2px 0; }
+.format-switch { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 6px;
+  font-size: 13px; color: var(--el-text-color-secondary); }
+.rendered-field { width: 100%; padding: 8px 10px; border: 1px solid var(--el-border-color-light);
+  border-radius: 6px; background: var(--el-fill-color-blank); cursor: text; transition: border-color .15s; }
+.rendered-field:hover { border-color: var(--el-color-primary); }
+.edit-actions { display: flex; justify-content: flex-end; width: 100%; margin-top: 4px; }
+.field-edit { margin-left: 6px; }
+.preview-stem :deep(.question-text) { margin-bottom: 0; }
+.rendered-options { width: 100%; margin: 0; padding: 0; list-style: none; }
+.rendered-options li { padding: 2px 0; }
+.preview-steps { margin: 0; padding-left: 18px; }
 .manual-options { display: grid; gap: 8px; width: 100%; }
 .manual-original { min-height: 100px; margin-top: 12px; }
 .manual-original :deep(.el-image) { width: 100%; max-height: 62vh; }

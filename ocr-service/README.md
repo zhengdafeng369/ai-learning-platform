@@ -7,7 +7,8 @@ ocr-service 接收试卷和答题卡图片，识别题目及学生作答，并�
 在仓库根目录使用与当前锁定依赖兼容的 Python 解释器。使用本地 OCR 时，安装前确认 `paddlepaddle==2.6.2` 支持所用的操作系统、CPU 架构和 Python 版本。
 
 ```bash
-python3 -m venv .venv
+# 运行时固定 Python 3.9（本机为 conda 环境 ail-py39），用默认 python3（3.12）会装不上锁定依赖
+/opt/anaconda3/envs/ail-py39/bin/python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 test -f .env || cp .env.example .env

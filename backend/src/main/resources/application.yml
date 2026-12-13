@@ -82,6 +82,16 @@ server:
 # 部署时可用 PRACTICE_CROP_ROOT 覆盖为绝对路径。
 practice:
   crop-root: ${PRACTICE_CROP_ROOT:../ocr-service/outputs/crops}
+  # 知识点掌握度阈值：按知识点聚合近 window-days 天作答，
+  # 以 exp(-Δ天/decay-days) 加权计算正确率，再结合最近一次作答与错因判定状态。
+  mastery:
+    window-days: ${PRACTICE_MASTERY_WINDOW_DAYS:180}
+    decay-days: ${PRACTICE_MASTERY_DECAY_DAYS:60}
+    min-samples: ${PRACTICE_MASTERY_MIN_SAMPLES:2}
+    weak-rate: ${PRACTICE_MASTERY_WEAK_RATE:0.6}
+    mastered-rate: ${PRACTICE_MASTERY_MASTERED_RATE:0.85}
+    careless-days: ${PRACTICE_MASTERY_CARELESS_DAYS:14}
+    forget-days: ${PRACTICE_MASTERY_FORGET_DAYS:45}
 
 # 短信默认启用，本地开发配置可覆盖。
 auth:

@@ -10,6 +10,7 @@ import QuestionFigures from '@/components/QuestionFigures.vue'
 import PracticeOriginalImages from './PracticeOriginalImages.vue'
 import { practiceQuestionCrop, practiceResult } from '@/api/exam'
 import type { ExamResultDetail, QuestionDetail } from '@/api/exam'
+import { displayQuestionContent } from '@/utils/questionDisplay'
 
 const route = useRoute()
 const router = useRouter()
@@ -169,6 +170,12 @@ function referencesFigure(content: string) {
 
 function referencesTable(content: string) {
   return /表中|表内|下表|如表|见表/.test(content) || /任务一[\s\S]*任务二/.test(content)
+}
+
+// 清理图形解析混入的坐标轴噪声，并把配图标记放回题干原位置。
+function displayContent(question: QuestionDetail) {
+  const raw = question.originalDisplayContent || question.content || ''
+  return displayQuestionContent(raw, Number(question.figureCount) || 0)
 }
 
 // 不打分模式：只显示"已读作答 / 未读作答"两种状态
@@ -384,6 +391,12 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
               <el-tag size="small" :type="questionReadStatus(question) === '未读作答' ? 'info' : 'success'">
                 {{ questionReadStatus(question) }}
               </el-tag>
+              <!-- 判分有问题的题直接在逐题详情里修改，不再从批改记录列表进入 -->
+              <el-tooltip v-if="canEditVerdict && !readOnly" placement="top"
+                content="这道题判错了？对照原卷可修改题干、答案、错因和判定结果">
+                <el-button class="question-edit" link type="primary" size="small"
+                  @click.stop="editingQuestion = question">修改判分</el-button>
+              </el-tooltip>
             </div>
           </template>
           <div v-if="canGenerateSimilar && question.questionId" class="similar-action">
@@ -402,12 +415,13 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
               @click="originalPracticeId = practiceId">未取得题目切片，查看原卷</el-button>
           </template>
           <template v-else>
-            <QuestionText :content="question.originalDisplayContent || question.content" :chemistry="chemistry"
+            <QuestionText :content="displayContent(question)" :chemistry="chemistry"
               :practice-id="practiceId" :question-id="question.questionId" :has-crop="Boolean(question.cropQuestionId)" />
             <QuestionFigures v-if="expandedQuestions.includes(index) && question.questionId
-                && (Number(question.figureCount) > 0 || referencesFigure(question.originalDisplayContent || question.content)
+                && Number(question.figureCount) === 0
+                && (referencesFigure(question.originalDisplayContent || question.content)
                   || referencesTable(question.originalDisplayContent || question.content))"
-              :practice-id="practiceId" :question-id="question.questionId" :count="Number(question.figureCount) || 0"
+              :practice-id="practiceId" :question-id="question.questionId" :count="0"
               :has-crop="Boolean(question.cropQuestionId)" :table="referencesTable(question.originalDisplayContent || question.content)" />
           </template>
           <el-descriptions :column="1" border>
@@ -447,7 +461,7 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
     <el-button v-if="result && practiceId" class="original-viewer-trigger" type="primary" round
       aria-haspopup="dialog" :disabled="readOnly" @click="originalPracticeId = practiceId">查看原卷</el-button>
     <ManualGradeDialog v-if="canEditVerdict && !readOnly && editingQuestion" :practice-id="practiceId"
-      :question="editingQuestion" verdict-only @close="editingQuestion = null" @saved="onVerdictSaved" />
+      :question="editingQuestion" :chemistry="chemistry" verdict-only @close="editingQuestion = null" @saved="onVerdictSaved" />
     <PracticeOriginalImages v-model="originalPracticeId" />
     <el-dialog v-model="previewVisible" :title="previewTitle" width="min(90vw, 900px)" @close="clearPreview">
       <div class="crop-preview" v-loading="previewLoading">
@@ -489,6 +503,7 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
 .progress-text { margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 14px; }
 .progress-hint { margin: 4px 0 0; color: var(--el-color-warning); font-size: 13px; }
 .result-header, .question-title { display: flex; align-items: center; gap: 12px; }
+.question-edit { margin-left: auto; }
 .result-header { justify-content: space-between; }
 .crop-preview { min-height: 80px; text-align: center; }
 .crop-preview img { max-width: 100%; height: auto; }

@@ -65,6 +65,30 @@ def map_error_type(error_str: str):
     return mapping.get(error_str, 5)
 
 
+# 错因固定标签：批改结果写在 error_reason 开头，学情报告按标签归类展示。
+ERROR_REASON_TAGS = ("计算错误", "概念不清", "步骤缺失", "审题错误", "未作答")
+REASON_TAG_BY_ERROR_TYPE = {
+    "概念混淆": "概念不清", "知识缺失": "概念不清", "知识点错误": "概念不清",
+    "计算失误": "计算错误", "粗心": "计算错误",
+    "审题不清": "审题错误",
+    "解题策略错误": "步骤缺失", "步骤缺失": "步骤缺失",
+    "未作答": "未作答",
+}
+
+
+def tag_error_reason(reason: str, error_type: str = "", grade_status: str = "") -> str:
+    """确保错因以固定标签开头；已带标签或无法归类时保持原文。"""
+    text_value = (reason or "").strip()
+    if not text_value:
+        return "【未作答】" if grade_status == "blank" or error_type == "未作答" else ""
+    if any(text_value.startswith("【%s】" % tag) for tag in ERROR_REASON_TAGS):
+        return text_value
+    tag = REASON_TAG_BY_ERROR_TYPE.get((error_type or "").strip(), "")
+    if not tag and grade_status == "blank":
+        tag = "未作答"
+    return "【%s】%s" % (tag, text_value) if tag else text_value
+
+
 
 # 阿里云 OCR 接口要求的 Subject 枚举值（严格区分大小写，首字母必须大写）
 # 由 MAP_SUBJECT + MAP_SUBJECT_SHORT 自动生成，避免重复维护

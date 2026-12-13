@@ -15,7 +15,7 @@ from app.service.ocr.ocr_service import OCRService
 from app.service.ocr.deepseek_correction_service import DeepSeekCorrectionService
 
 from app.service.ocr.subject_rules import canonical_subject
-from .constants import MAP_SUBJECT_SHORT, TaskStatus, map_error_type, map_question_type
+from .constants import MAP_SUBJECT_SHORT, TaskStatus, map_error_type, map_question_type, tag_error_reason
 from .knowledge import resolve_answer_knowledge, link_question_knowledge
 from .status import set_completed, lock_active_claim, release_grading_reservation
 from .grading_source import record_grading_source
@@ -166,7 +166,7 @@ def rerun_slice(db, practice, collector):
     """), {**args, "answer": answer[:1000], "status": status,
            "correct": {"correct": True, "wrong": False}.get(status),
            "score": None,
-           "reason": (result.get("error_reason") or "")[:200],
+           "reason": tag_error_reason(result.get("error_reason") or "", result.get("error_type", ""), status)[:200],
            "error_type": map_error_type(result.get("error_type", "")),
            "points": json.dumps(points, ensure_ascii=False), "steps": steps,
            "alternatives": json.dumps(result.get("alternative_solutions") or [], ensure_ascii=False),

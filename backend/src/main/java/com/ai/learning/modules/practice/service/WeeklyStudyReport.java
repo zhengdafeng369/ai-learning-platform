@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -28,9 +29,13 @@ public class WeeklyStudyReport {
     private static final Map<Integer, String> CAUSES = Map.of(
             1, "知识点缺失", 2, "计算失误", 3, "审题不清", 4, "概念混淆", 5, "解题策略不当", 6, "其他");
     private static final String UNCLASSIFIED = "未归类";
+    /** 错因固定标签，批改时写在 error_reason 开头。 */
+    private static final List<String> REASON_TAGS = List.of("计算错误", "概念不清", "步骤缺失", "审题错误", "未作答");
+    private static final Pattern REASON_TAG = Pattern.compile("^【([^】]{2,6})】");
 
     private final JdbcTemplate db;
     private final GradingFields fields;
+    private final MasterySettings mastery;
 
     public record Evidence(String practiceId, String questionId, String questionNo, String title,
                            @com.fasterxml.jackson.annotation.JsonIgnore String original,
@@ -58,10 +63,15 @@ public class WeeklyStudyReport {
                                    String basis, Integer complexity, Evidence question) {}
     public record PointTrend(String id, String name, List<PointObservation> observations,
                              List<ComplexityResult> complexityResults) {}
+    public record CauseCount(String name, int count) {}
+    public record MasteryPoint(String id, String name, String subject, String status, String flag, String trend,
+                               int rate, int sampleCount, int recentCount, int recentCorrect,
+                               LocalDateTime lastWrongAt, String lastCause,
+                               List<CauseCount> causes, List<Evidence> evidence) {}
     public record Report(LocalDate week, LocalDate latestAnswerDate, List<String> subjects, List<SubjectResult> subjectResults, List<ComplexityResult> complexityResults,
                          List<ComplexityResult> difficultyResults,
                          Period current, Period previous,
-                         List<Cause> causes, List<Point> points, Latest latest, List<PointHistory> histories, List<PaperMap> paperMaps,
+                         List<Cause> causes, List<Point> points, List<MasteryPoint> masteryPoints, Latest latest, List<PointHistory> histories, List<PaperMap> paperMaps,
                          ReviewActivity reviewActivity, List<ReviewEvidence> reviewEvidence, List<PointTrend> pointTrends) {}
 
     private record Answer(Evidence evidence, String subject, LocalDateTime time, Boolean correct, String status,
@@ -77,7 +87,16 @@ public class WeeklyStudyReport {
         boolean blank() { return "blank".equals(status); }
         boolean assessed() { return correct != null && !blank() && !"ungraded".equals(status); }
         boolean wrong() { return assessed() && !correct; }
+        /** 答错、空白或未判定，都是需要关注的表现。 */
+        boolean issue() { return wrong() || blank() || "ungraded".equals(status); }
         String cause() { return errorType == null ? UNCLASSIFIED : CAUSES.getOrDefault(errorType, UNCLASSIFIED); }
+        /** 错因优先取批改时写在 error_reason 开头的固定标签，旧数据回退到错因分类。 */
+        String causeTag() {
+            String tag = reasonTag(evidence.errorReason);
+            if (!tag.isEmpty()) return tag;
+            String normalized = normalizedCause(cause());
+            return normalized.isEmpty() ? cause() : normalized;
+        }
     }
     private record PointKey(String subject, String name) {}
     private record Paper(String id, String title, LocalDateTime time) {}
@@ -176,7 +195,7 @@ public class WeeklyStudyReport {
         LocalDate latestAnswerDate = answers.isEmpty() ? null : answers.get(0).time().toLocalDate();
         return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers),
                 difficultyResults(currentAnswers), currentPeriod, previousPeriod, causes(previousAnswers, currentAnswers),
-                points(currentAnswers, previousAnswers, historical), latest(latestPaper, answers),
+                points(currentAnswers, previousAnswers, historical), masteryPoints(answers, end), latest(latestPaper, answers),
                 selected == null ? List.of() : histories(answers, week),
                 selected == null ? List.of() : paperMaps(currentAnswers),
                 reviewActivity(tenant, student, start, end, selected),
@@ -234,6 +253,132 @@ public class WeeklyStudyReport {
             int blank = (int) rows.stream().filter(Answer::blank).count();
             return new ComplexityResult(level, assessed, correct(rows), blank, rows.size() - assessed - blank);
         }).toList();
+    }
+
+    /**
+     * 近期薄弱知识点：近 30 天出现答错、空白或未判定记录的知识点全量列出。
+     * 掌握状态取近 180 天作答的衰减加权正确率，再结合最近一次作答与错因修正。
+     */
+    private List<MasteryPoint> masteryPoints(List<Answer> answers, LocalDate reference) {
+        LocalDate windowStart = reference.minusDays(Math.max(1, mastery.windowDays) - 1L);
+        LocalDate recentStart = reference.minusDays(29);
+        var samples = new LinkedHashMap<PointKey, List<Answer>>();
+        var problems = new LinkedHashMap<PointKey, List<Answer>>();
+        for (var answer : answers) {
+            LocalDate day = answer.time.toLocalDate();
+            if (day.isAfter(reference) || day.isBefore(windowStart)) continue;
+            for (String name : answer.points.stream().map(KnowledgeAssessment::name).distinct().toList()) {
+                var key = new PointKey(answer.subject, name);
+                if (answer.assessed()) samples.computeIfAbsent(key, ignored -> new ArrayList<>()).add(answer);
+                if (!day.isBefore(recentStart) && answer.issue()) {
+                    problems.computeIfAbsent(key, ignored -> new ArrayList<>()).add(answer);
+                }
+            }
+        }
+        return problems.entrySet().stream().map(entry -> {
+            var rows = samples.getOrDefault(entry.getKey(), List.of());
+            var issues = entry.getValue();
+            double rate = weightedRate(rows, reference);
+            String status;
+            String flag = "";
+            Answer latest = rows.isEmpty() ? null : rows.get(0);
+            if (rows.size() < Math.max(1, mastery.minSamples)) {
+                status = "待评估";
+            } else if (rate < mastery.weakRate) {
+                status = "未掌握";
+            } else if (rate < mastery.masteredRate) {
+                status = "待巩固";
+            } else if (latest != null && latest.correct) {
+                status = "已掌握";
+            } else {
+                long days = latest == null ? 0 : ChronoUnit.DAYS.between(latest.time.toLocalDate(), reference);
+                if (days < mastery.carelessDays) {
+                    status = "已掌握";
+                    flag = "粗心";
+                } else {
+                    status = days < mastery.forgetDays ? "待巩固" : "遗忘";
+                }
+            }
+            String lastCause = issueCause(issues.get(0));
+            if ("概念不清".equals(lastCause) && !"待评估".equals(status) && !"未掌握".equals(status)) {
+                status = "已掌握".equals(status) ? "待巩固" : "未掌握";
+                flag = "";
+            }
+            var recent = rows.stream().limit(10).toList();
+            var causes = new LinkedHashMap<String, Integer>();
+            for (var issue : issues) causes.merge(issueCause(issue), 1, Integer::sum);
+            return new MasteryPoint(entry.getKey().subject + "\u001f" + entry.getKey().name, entry.getKey().name,
+                    entry.getKey().subject, status, flag, masteryTrend(rows, reference), (int) Math.round(rate * 100),
+                    rows.size(), recent.size(), (int) recent.stream().filter(row -> row.correct).count(),
+                    issues.get(0).time, lastCause,
+                    causes.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed()
+                                    .thenComparing(Map.Entry.comparingByKey()))
+                            .map(item -> new CauseCount(item.getKey(), item.getValue())).toList(),
+                    evidence(issues, 10));
+        }).sorted(Comparator.comparingInt((MasteryPoint point) -> masteryRank(point.status(), point.flag()))
+                .thenComparing(MasteryPoint::lastWrongAt, Comparator.reverseOrder())
+                .thenComparing(MasteryPoint::name)).toList();
+    }
+
+    private String issueCause(Answer answer) {
+        if (answer.assessed()) return answer.causeTag();
+        String tag = reasonTag(answer.evidence.errorReason);
+        if (!tag.isEmpty()) return tag;
+        return answer.blank() ? "未作答" : "未判定";
+    }
+
+    private String masteryTrend(List<Answer> rows, LocalDate reference) {
+        LocalDate currentStart = reference.minusDays(29);
+        LocalDate previousStart = reference.minusDays(59);
+        var current = rows.stream().filter(row -> !row.time.toLocalDate().isBefore(currentStart)).toList();
+        var previous = rows.stream().filter(row -> {
+            LocalDate day = row.time.toLocalDate();
+            return !day.isBefore(previousStart) && day.isBefore(currentStart);
+        }).toList();
+        if (current.isEmpty() || previous.isEmpty()) return "→";
+        double change = weightedRate(current, reference) - weightedRate(previous, reference);
+        return change >= 0.05 ? "↑" : change <= -0.05 ? "↓" : "→";
+    }
+
+    /** w = exp(-Δ天 / decayDays)，近期作答权重更高。 */
+    private double weightedRate(List<Answer> rows, LocalDate reference) {
+        double total = 0;
+        double correct = 0;
+        for (var row : rows) {
+            long days = Math.max(0, ChronoUnit.DAYS.between(row.time.toLocalDate(), reference));
+            double weight = Math.exp(-days / (double) Math.max(1, mastery.decayDays));
+            total += weight;
+            if (row.correct) correct += weight;
+        }
+        return total == 0 ? 0 : correct / total;
+    }
+
+    private int masteryRank(String status, String flag) {
+        return switch (status) {
+            case "未掌握" -> 0;
+            case "遗忘" -> 1;
+            case "待巩固" -> 2;
+            case "已掌握" -> "粗心".equals(flag) ? 3 : 4;
+            default -> 5;
+        };
+    }
+
+    private static String reasonTag(String reason) {
+        if (reason == null) return "";
+        var matcher = REASON_TAG.matcher(reason.strip());
+        if (!matcher.find()) return "";
+        String tag = matcher.group(1);
+        return REASON_TAGS.contains(tag) ? tag : "";
+    }
+
+    private static String normalizedCause(String cause) {
+        if (cause == null) return "";
+        if (cause.contains("概念") || cause.contains("知识")) return "概念不清";
+        if (cause.contains("计算")) return "计算错误";
+        if (cause.contains("审题")) return "审题错误";
+        if (cause.contains("步骤") || cause.contains("策略")) return "步骤缺失";
+        if (cause.contains("未作答") || cause.contains("空白")) return "未作答";
+        return "";
     }
 
     private ReviewActivity reviewActivity(Long tenant, Long student, LocalDate week, LocalDate end, String subject) {

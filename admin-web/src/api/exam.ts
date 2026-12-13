@@ -145,6 +145,14 @@ export interface StudyPoint {
     currentCount: number; currentCorrect: number; previousStatus: string; currentStatus: string; change: string
     evidence: StudyEvidence[]
 }
+export interface MasteryPoint {
+    id: string; name: string; subject: string
+    status: string; flag: string; trend: string
+    rate: number; sampleCount: number; recentCount: number; recentCorrect: number
+    lastWrongAt: string; lastCause: string
+    causes: { name: string; count: number }[]
+    evidence: StudyEvidence[]
+}
 export type StudyOutcome = 'correct' | 'wrong' | 'blank' | 'uncertain'
 export interface StudyObservation {
     time: string; outcome: StudyOutcome; repeated: boolean; question: StudyEvidence
@@ -178,6 +186,7 @@ export interface WeeklyStudy {
     previous: StudyPeriod
     causes: { name: string; current: number; previous: number; evidence: StudyEvidence[] }[]
     points: StudyPoint[]
+    masteryPoints?: MasteryPoint[]
     latest: ({ title: string; id: string; time: string; graded: number; correct: number; wrong: number;
         priorGraded: number; priorCorrect: number; improvement: string[]; evidence: StudyEvidence[] }) | null
 }
@@ -213,6 +222,10 @@ export async function weeklyStudy(params: StudyFilters): Promise<{ data: WeeklyS
             previousCount: Number(point.previousCount), previousCorrect: Number(point.previousCorrect),
             historicalCount: Number(point.historicalCount), historicalCorrect: Number(point.historicalCorrect),
             currentCount: Number(point.currentCount), currentCorrect: Number(point.currentCorrect) })),
+        masteryPoints: report.masteryPoints?.map(point => ({ ...point,
+            rate: Number(point.rate), sampleCount: Number(point.sampleCount),
+            recentCount: Number(point.recentCount), recentCorrect: Number(point.recentCorrect),
+            causes: point.causes.map(cause => ({ ...cause, count: Number(cause.count) })) })),
         latest: latest && { ...latest, graded: Number(latest.graded), correct: Number(latest.correct),
             wrong: Number(latest.wrong), priorGraded: Number(latest.priorGraded), priorCorrect: Number(latest.priorCorrect) }
     } }

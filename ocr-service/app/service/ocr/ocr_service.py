@@ -112,15 +112,36 @@ OCR_ENGINE = config.OCR_ENGINE
 SHORT_CONTENT_LEN = config.ocr.SHORT_CONTENT_LEN
 
 
-def _pick_student_answer(question_type: str, handed_text: str) -> str:
+# 主观题题型：handed_lines 里的文本可作为作答原文交给批改模型
+SUBJECTIVE_TYPES = {"填空题", "解答题", "计算题", "口算题"}
+
+# 非作答行：纯数字是图表刻度，页码/分值标注属于版面信息
+_HANDWRITING_NOISE = re.compile(
+    r"^\s*(?:\d{1,3}(?:\.\d+)?|第\s*\d+\s*页.*|共\s*\d+\s*页.*|\d+\s*分)\s*$"
+)
+
+
+def _clean_handwriting_answer(handed_text: str) -> str:
+    """保留主观题手写作答原文，剔除图表刻度、页码与分值标注。"""
+    lines = []
+    for line in (handed_text or "").splitlines():
+        text = line.strip()
+        if text and not _HANDWRITING_NOISE.match(text):
+            lines.append(text)
+    return "\n".join(lines)[:600]
+
+
+def _pick_student_answer(question_type: str, handed_text: str, full_answer: Optional[bool] = None) -> str:
     """从切题API的 handed_lines 中提取可判分的作答。
 
     handed_lines 是"题目区域内识别为手写"的逐行结果，会把图表刻度、
     三段式表格里的印刷数字一起带出来。整段透传会让客观判分把这些标注
-    当成学生答案判错，所以只接收能确定作答形式的内容：
+    当成学生答案判错，所以按题型分流：
     - 选择题：取 A-H 选项字母
     - 判断题：取 √ / ×
-    - 其他题型：留空，仍由独立答题卡提供
+    - 主观题（填空/解答/计算/口算）：受 config.ocr.HANDWRITING_FULL_ANSWER 控制，
+      灰度开启后去掉图表刻度等噪声行、按原文交给批改模型；关闭时留空，
+      仍由独立答题卡提供
     """
     if not handed_text:
         return ""
@@ -133,6 +154,9 @@ def _pick_student_answer(question_type: str, handed_text: str) -> str:
     if kind == "判断题":
         marks = re.findall(r"[√×✓✗]", handed_text)
         return marks[0] if marks else ""
+    if kind in SUBJECTIVE_TYPES:
+        enabled = config.ocr.HANDWRITING_FULL_ANSWER if full_answer is None else full_answer
+        return _clean_handwriting_answer(handed_text) if enabled else ""
     return ""
 
 

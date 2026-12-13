@@ -103,6 +103,29 @@ const difficultyRows = computed(() => (report.value?.difficultyResults ?? []).ma
 })))
 // 没有题目的难度档位不占行，避免出现整行 0 的干扰项
 const visibleDifficultyRows = computed(() => difficultyRows.value.filter(row => row.total > 0))
+// 近 30 天出现过错误或未完成的知识点，后端已按状态和最近错误时间排序，此处不截断
+const masteryPoints = computed(() => report.value?.masteryPoints ?? [])
+const masteryTagType = (status: string): 'success' | 'warning' | 'info' | 'danger' => status === '未掌握' ? 'danger'
+  : status === '遗忘' ? 'warning' : status === '待巩固' ? 'info'
+    : status === '已掌握' ? 'success' : 'info'
+const masteryCauses = (point: NonNullable<WeeklyStudy['masteryPoints']>[number]) =>
+  point.causes.slice(0, 3).map(item => `${item.name} ${item.count}`).join(' · ') || point.lastCause || '—'
+const reasonTags = ['计算错误', '概念不清', '步骤缺失', '审题错误', '未作答']
+function reasonTag(text?: string) {
+  const match = (text ?? '').trim().match(/^【([^】]{2,6})】/)
+  return match && reasonTags.includes(match[1]!) ? match[1]! : ''
+}
+function reasonBody(text?: string) {
+  const tag = reasonTag(text)
+  return tag ? (text ?? '').trim().slice(tag.length + 2).trim() : (text ?? '').trim()
+}
+function reasonTagType(text?: string): 'success' | 'warning' | 'info' | 'danger' {
+  switch (reasonTag(text)) {
+    case '概念不清': return 'danger'
+    case '未作答': return 'info'
+    default: return 'warning'
+  }
+}
 const complexityFocus = computed(() => {
   const basic = complexityRows.value.find(row => row.level === 1)
   const intermediate = complexityRows.value.find(row => row.level === 2)
@@ -490,6 +513,54 @@ const poll = setInterval(() => {
           <p class="muted">正确率按已判定作答与确认未作答合计计算（未作答计错），未判定单列。</p>
         </template>
       </section>
+      <section class="panel">
+        <div class="section-head">
+          <h3>近期薄弱知识点</h3>
+          <span class="muted">近 30 天出现答错、空白或未判定的知识点，全部列出</span>
+        </div>
+        <p v-if="!masteryPoints.length" class="muted">近 30 天没有需要关注的知识点。</p>
+        <template v-else>
+          <el-table :data="masteryPoints" row-key="id" size="small">
+            <el-table-column label="知识点" min-width="150">
+              <template #default="{ row }">
+                {{ row.name }} <small class="muted">{{ subjectLabel(row.subject) }}</small>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" min-width="120">
+              <template #default="{ row }">
+                <el-tag size="small" :type="masteryTagType(row.status)">{{ row.status }}</el-tag>
+                <el-tag v-if="row.flag" size="small" type="warning" effect="plain">{{ row.flag }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="趋势" width="65" align="center">
+              <template #default="{ row }"><span class="mastery-trend" :data-trend="row.trend">{{ row.trend }}</span></template>
+            </el-table-column>
+            <el-table-column label="加权正确率" width="100" align="center">
+              <template #default="{ row }">{{ row.sampleCount ? row.rate + '%' : '—' }}</template>
+            </el-table-column>
+            <el-table-column label="近 10 次" width="90" align="center">
+              <template #default="{ row }">{{ row.recentCount ? row.recentCorrect + '/' + row.recentCount : '—' }}</template>
+            </el-table-column>
+            <el-table-column label="最近错误" width="105">
+              <template #default="{ row }">{{ row.lastWrongAt ? row.lastWrongAt.slice(0, 10) : '—' }}</template>
+            </el-table-column>
+            <el-table-column label="主要错因" min-width="150">
+              <template #default="{ row }">{{ masteryCauses(row) }}</template>
+            </el-table-column>
+            <el-table-column label="错题" width="85">
+              <template #default="{ row }">
+                <el-button v-if="row.evidence.length" link type="primary"
+                           @click="openEvidence(row.name + ' · 近期错题', row.evidence)">查看</el-button>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="muted">
+            状态按近 180 天作答的衰减加权正确率判定：低于 60% 为未掌握，60%–85% 为待巩固，达到 85% 且最近一次答对为已掌握。
+            最近一次答错不足 14 天标记「粗心」，超过 45 天降为「遗忘」；最近错因为「概念不清」时降一档。
+          </p>
+        </template>
+      </section>
       <section v-if="pointTrend" class="panel">
         <div class="section-head">
           <h3>逐题知识点表现</h3>
@@ -789,7 +860,13 @@ const poll = setInterval(() => {
             <el-descriptions-item label="学生作答"><MathText :text="evidenceSelected.studentAnswer || '—'" /></el-descriptions-item>
             <el-descriptions-item label="标准答案"><MathText :text="evidenceSelected.standardAnswer || '—'" /></el-descriptions-item>
             <el-descriptions-item label="错因分析">
-              <span v-if="['与标准答案不符', '所选选项与标准答案不同', '答案错误'].includes((evidenceSelected.errorReason || '').trim().replace(/[。！!]+$/, ''))">该题尚无具体错因分析，重新批改后可查看。</span>
+              <template v-if="reasonTag(evidenceSelected.errorReason)">
+                <el-tag size="small" :type="reasonTagType(evidenceSelected.errorReason)">
+                  {{ reasonTag(evidenceSelected.errorReason) }}
+                </el-tag>
+                <MathText :text="reasonBody(evidenceSelected.errorReason) || '—'" />
+              </template>
+              <span v-else-if="['与标准答案不符', '所选选项与标准答案不同', '答案错误'].includes((evidenceSelected.errorReason || '').trim().replace(/[。！!]+$/, ''))">该题尚无具体错因分析，重新批改后可查看。</span>
               <MathText v-else :text="evidenceSelected.errorReason || '—'" />
             </el-descriptions-item>
           </el-descriptions>
@@ -822,6 +899,11 @@ const poll = setInterval(() => {
 .complexity-chart [data-outcome="review"] { background: #788491; }
 .complexity-advice { padding: 12px 16px; border-radius: 8px; background: #edf4ef; }
 .complexity-advice p { margin: 5px 0; }
+.mastery-trend { font-weight: 600; }
+.mastery-trend[data-trend="↑"] { color: #30715b; }
+.mastery-trend[data-trend="↓"] { color: #c65a4d; }
+.mastery-trend[data-trend="→"] { color: var(--el-text-color-secondary); }
+.panel :deep(.el-tag + .el-tag) { margin-left: 4px; }
 .profile { display: grid; gap: 16px; padding: 18px; }
 .profile.role-workspace { padding: 0; gap: 18px; }
 .role-workspace .profile-header { background: #fff; border: 1px solid #e0e8e1; border-radius: 14px; padding: 14px 18px; }

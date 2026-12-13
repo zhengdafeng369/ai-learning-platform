@@ -7,26 +7,35 @@ const props = defineProps<{ content: string; chemistry?: boolean; practiceId?: s
 
 const isChemistry = computed(() => props.chemistry || /化学方程式|化学平衡|平衡转化率|反应速率|mol\s*[·⋅・]?\s*L|[⇌]|\((?:aq|g)\)\s*[+→]/.test(props.content))
 
-const marker = /\[\[structure:(\d{1,3})\]\]/g
-const sources = ref<Record<number, string>>({})
-const figures = computed(() => [...new Set([...props.content.matchAll(marker)].map(match => Number(match[1])))])
-watch(() => [props.practiceId, props.questionId, figures.value] as const, ([practice, question, indices], _, onCleanup) => {
+const marker = /\[\[(structure|figure):(\d{1,3})\]\]/g
+const sources = ref<Record<string, string>>({})
+const figures = computed(() => [...new Set([...props.content.matchAll(marker)].map(match => `${match[1]}:${match[2]}`))])
+watch(() => [props.practiceId, props.questionId, figures.value] as const, ([practice, question, keys], _, onCleanup) => {
   sources.value = {}
-  if (!practice || !question || !indices.length) return
+  if (!practice || !question || !keys.length) return
   const controller = new AbortController()
   const urls: string[] = []
   onCleanup(() => { controller.abort(); urls.forEach(url => URL.revokeObjectURL(url)) })
-  for (const index of indices) {
-    void practiceQuestionCrop(practice, question, index, controller.signal).then(blob => {
+  for (const key of keys) {
+    void practiceQuestionCrop(practice, question, Number(key.split(':')[1]), controller.signal).then(blob => {
       if (controller.signal.aborted) return
       const url = URL.createObjectURL(blob)
       urls.push(url)
-      sources.value[index] = url
+      sources.value[key] = url
     }).catch(() => { /* Use the original question crop below. */ })
   }
 }, { immediate: true })
-const parts = (value: string) => value.split(marker).map((text, index) => index % 2
-  ? { text: '', figure: Number(text) } : { text, figure: undefined })
+const parts = (value: string) => {
+  const result: { text: string; key?: string; index?: number; kind?: string }[] = []
+  let last = 0
+  for (const match of value.matchAll(marker)) {
+    if ((match.index ?? 0) > last) result.push({ text: value.slice(last, match.index) })
+    result.push({ text: '', key: `${match[1]}:${match[2]}`, index: Number(match[2]), kind: match[1] })
+    last = (match.index ?? 0) + match[0].length
+  }
+  if (last < value.length) result.push({ text: value.slice(last) })
+  return result
+}
 const crop = ref('')
 watch(() => [props.practiceId, props.questionId] as const, (_, __, onCleanup) => {
   onCleanup(() => { if (crop.value) URL.revokeObjectURL(crop.value); crop.value = '' })
@@ -42,7 +51,7 @@ async function showCrop() {
   } catch { /* Request layer reports the unavailable crop. */ }
 }
 const needsOriginal = computed(() => isChemistry.value && props.hasCrop &&
-  (figures.value.some(index => !sources.value[index]) ||
+  (figures.value.some(key => !sources.value[key]) ||
     /(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）]/.test(props.content)))
 function cleanAngleBlank(value: string) {
   if (!/[（(]\s*第\s*\d+\s*题\s*[）)]/.test(value)) return value
@@ -114,20 +123,24 @@ const layout = computed(() => {
   <div class="question-text">
     <p v-for="(block, index) in layout.blocks" :key="index" class="question-paragraph">
       <template v-for="(part, segment) in parts(block)" :key="segment">
-        <MathText v-if="part.figure === undefined" :text="part.text" :chemistry="isChemistry" />
-        <el-image v-else-if="sources[part.figure]" class="inline-structure" :src="sources[part.figure]"
-          :alt="`化学结构图 ${part.figure + 1}`" :preview-src-list="[sources[part.figure]!]" preview-teleported />
-        <span v-else>〔结构图见原题〕</span>
+        <MathText v-if="!part.key" :text="part.text" :chemistry="isChemistry" />
+        <el-image v-else-if="sources[part.key]"
+          :class="part.kind === 'figure' ? 'inline-figure' : 'inline-structure'" :src="sources[part.key]"
+          :alt="part.kind === 'figure' ? `配图 ${(part.index ?? 0) + 1}` : `化学结构图 ${(part.index ?? 0) + 1}`"
+          :preview-src-list="[sources[part.key]!]" preview-teleported />
+        <span v-else>{{ part.kind === 'figure' ? '〔配图见原题〕' : '〔结构图见原题〕' }}</span>
       </template>
     </p>
     <ul v-if="layout.choices.length" class="question-options" aria-label="选项">
       <li v-for="[label, value] in layout.choices" :key="label">
         <strong>{{ label }}.</strong>
         <template v-for="(part, segment) in parts(value)" :key="segment">
-          <MathText v-if="part.figure === undefined" :text="part.text" :chemistry="isChemistry" />
-          <el-image v-else-if="sources[part.figure]" class="inline-structure" :src="sources[part.figure]"
-            :alt="`化学结构图 ${part.figure + 1}`" :preview-src-list="[sources[part.figure]!]" preview-teleported />
-          <span v-else>〔结构图见原题〕</span>
+          <MathText v-if="!part.key" :text="part.text" :chemistry="isChemistry" />
+          <el-image v-else-if="sources[part.key]"
+            :class="part.kind === 'figure' ? 'inline-figure' : 'inline-structure'" :src="sources[part.key]"
+            :alt="part.kind === 'figure' ? `配图 ${(part.index ?? 0) + 1}` : `化学结构图 ${(part.index ?? 0) + 1}`"
+            :preview-src-list="[sources[part.key]!]" preview-teleported />
+          <span v-else>{{ part.kind === 'figure' ? '〔配图见原题〕' : '〔结构图见原题〕' }}</span>
         </template>
       </li>
     </ul>
@@ -140,6 +153,8 @@ const layout = computed(() => {
 <style scoped>
 .inline-structure { height: 3em; max-width: 8em; vertical-align: middle; margin: 0 0.12em; cursor: zoom-in; }
 .inline-structure :deep(img) { object-fit: contain; }
+.inline-figure { display: block; max-width: min(100%, 460px); max-height: 320px; margin: 8px 0; cursor: zoom-in; }
+.inline-figure :deep(img) { object-fit: contain; }
 .original-structure { display: block; max-width: 100%; cursor: zoom-in; }
 .question-text { margin-bottom: 12px; }
 .question-paragraph { margin: 0 0 8px; }

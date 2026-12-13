@@ -249,6 +249,10 @@ class OCRConfig:
     # content 短于此长度触发视觉兜底
     SHORT_CONTENT_LEN = int(os.getenv("OCR_SHORT_CONTENT_LEN", "40"))
 
+    # 灰度：主观题是否直接采用切题API的 handed_lines 全文作为学生作答。
+    # 关闭时主观题作答仍由独立答题卡或视觉兜底提供，避免图表刻度被误当成答案。
+    HANDWRITING_FULL_ANSWER = os.getenv("OCR_HANDWRITING_FULL_ANSWER", "false").lower() in ("1", "true", "yes")
+
     # 裁剪图"有墨迹"判定阈值
     CROP_MIN_INK_RATIO = float(os.getenv("OCR_CROP_MIN_INK_RATIO", "0.005"))
 
