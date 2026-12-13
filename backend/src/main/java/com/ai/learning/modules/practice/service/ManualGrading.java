@@ -5,6 +5,7 @@ import com.ai.learning.modules.practice.SubjectRules;
 import com.ai.learning.modules.practice.entity.Practice;
 import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
@@ -12,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -55,6 +59,10 @@ public class ManualGrading {
                                 '备用作答识别服务不可用，所有题目待核。请查看详情，并联系管理员恢复识别服务。',
                                 'DeepSeek 和千问网页版均未能完成作答补读，所有题目待核。请查看详情。')))
             """;
+
+    /** 错因固定标签：人工改判也按这五个标签归一化，学情报告才能统一归类。 */
+    private static final List<String> REASON_TAGS = List.of("计算错误", "概念不清", "步骤缺失", "审题错误", "未作答");
+    private static final Pattern REASON_TAG = Pattern.compile("^【([^】]{2,6})】");
 
     public boolean canGrade(PracticeAccess.Account actor, Practice practice) {
         if (practice == null || !access.canRead(actor, practice)) return false;
@@ -166,6 +174,14 @@ public class ManualGrading {
         }
         String status = verdictEdit ? submission.verdict() : blank ? "blank" : score.compareTo(maximum) == 0 ? "correct" : "wrong";
         Boolean correct = blank || status.equals("ungraded") ? null : status.equals("correct");
+        // 人工填写或沿用下来的错因统一补固定标签，避免学情报告把它归为「未归类」。
+        String reason = blank ? "未作答"
+                : verdictEdit && submission.errorReason() != null && !submission.errorReason().isBlank()
+                    ? submission.errorReason()
+                    : status.equals("wrong") ? note : null;
+        reason = taggedReason(reason, status);
+        if (reason.length() > 200) reason = reason.substring(0, 200);
+        Integer errorType = "correct".equals(status) || "ungraded".equals(status) ? null : errorTypeOf(reason);
         db.update("""
                 INSERT INTO t_practice_manual_grade(practice_id, question_id, answer_id, reviewer_id,
                     previous_answer, previous_reason, student_answer, awarded_score, grade_status, review_note)
@@ -178,10 +194,8 @@ public class ManualGrading {
                 """, practiceId, questionId, review == null || verdictEdit ? "manual_review" : "qwen_web_review", actor.user(), target.id());
         db.update("""
                 UPDATE t_student_answer SET student_answer=?, obtain_score=?, grade_status=?, is_correct=?,
-                    error_reason=?, error_type=NULL, feedback=?, update_time=NOW() WHERE id=?
-                """, answer, null, status, correct,
-                blank ? "未作答" : verdictEdit && submission.errorReason() != null ? submission.errorReason()
-                        : status.equals("wrong") ? note.substring(0, Math.min(200, note.length())) : null,
+                    error_reason=?, error_type=?, feedback=?, update_time=NOW() WHERE id=?
+                """, answer, null, status, correct, reason, errorType,
                 verdictEdit && submission.feedback() != null ? submission.feedback() : note, target.id());
 
         var totals = db.queryForObject("""
@@ -251,7 +265,7 @@ public class ManualGrading {
         try {
             ObjectMapper json = new ObjectMapper();
             String steps = json.writeValueAsString(review.solutionSteps());
-            String points = json.writeValueAsString(review.knowledgePoints().stream().map(name -> Map.of("name", name)).toList());
+            String points = json.writeValueAsString(preservedPoints(json, target.id(), review.knowledgePoints()));
             db.update("UPDATE t_question SET content=?, answer=?, solution_steps=?, score=?, type=?, update_time=NOW() WHERE id=? AND exam_activity_id=?",
                     content.toString(), standard, steps, maximum, type, questionId, practiceId);
             db.update("UPDATE t_student_answer SET solution_steps=?, knowledge_points=? WHERE id=?", steps, points, target.id());
@@ -262,6 +276,72 @@ public class ManualGrading {
         } catch (JsonProcessingException e) {
             throw new BusinessException("无法保存千问解析，请重新导入");
         }
+    }
+
+    /**
+     * 人工改判只维护知识点名称：已有名称保留掌握情况、小问证据和应用复杂度，
+     * 避免一次判定修改把逐题知识点表现整段清空。
+     */
+    private List<Map<String, Object>> preservedPoints(ObjectMapper json, long answerId, List<String> names) {
+        var existing = new LinkedHashMap<String, Map<String, Object>>();
+        String raw = db.query("SELECT knowledge_points FROM t_student_answer WHERE id=?",
+                rs -> rs.next() ? rs.getString(1) : null, answerId);
+        if (raw != null && !raw.isBlank()) {
+            try {
+                for (JsonNode item : json.readTree(raw)) {
+                    String name = item.path("name").asText("").strip();
+                    if (name.isEmpty()) continue;
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> value = json.convertValue(item, Map.class);
+                    existing.putIfAbsent(name, value);
+                }
+            } catch (JsonProcessingException | IllegalArgumentException ignored) {
+                // 旧数据格式异常时按仅名称写入，不影响本次判分。
+            }
+        }
+        return mergePoints(existing, names);
+    }
+
+    /** 按名称保留已有知识点对象；没有结构化数据的名称只写 name。 */
+    static List<Map<String, Object>> mergePoints(Map<String, Map<String, Object>> existing, List<String> names) {
+        var result = new ArrayList<Map<String, Object>>();
+        for (String name : names) {
+            result.add(existing.getOrDefault(name, Map.<String, Object>of("name", name)));
+        }
+        return result;
+    }
+
+    /** 人工错因统一补【计算错误】等固定标签；无法归类时保持原文。 */
+    static String taggedReason(String reason, String status) {
+        String text = reason == null ? "" : reason.strip();
+        if (text.isEmpty()) return "blank".equals(status) ? "【未作答】" : "";
+        if (REASON_TAG.matcher(text).find()) return text;
+        String tag = inferredTag(text);
+        if (tag.isEmpty() && "blank".equals(status)) tag = "未作答";
+        return tag.isEmpty() ? text : "【" + tag + "】" + text;
+    }
+
+    private static String inferredTag(String text) {
+        if (text.contains("概念") || text.contains("知识")) return "概念不清";
+        if (text.contains("计算")) return "计算错误";
+        if (text.contains("审题")) return "审题错误";
+        if (text.contains("步骤") || text.contains("策略")) return "步骤缺失";
+        if (text.contains("未作答") || text.contains("空白") || text.contains("未答")) return "未作答";
+        return "";
+    }
+
+    /** 与批改入库的 error_type 保持一致：概念/知识 1、计算 2、审题 3、未作答 4、步骤 5。 */
+    static Integer errorTypeOf(String reason) {
+        var matcher = REASON_TAG.matcher(reason == null ? "" : reason.strip());
+        if (!matcher.find() || !REASON_TAGS.contains(matcher.group(1))) return null;
+        return switch (matcher.group(1)) {
+            case "概念不清" -> 1;
+            case "计算错误" -> 2;
+            case "审题错误" -> 3;
+            case "未作答" -> 4;
+            case "步骤缺失" -> 5;
+            default -> null;
+        };
     }
 
     private int contentLength(WebReview review) {

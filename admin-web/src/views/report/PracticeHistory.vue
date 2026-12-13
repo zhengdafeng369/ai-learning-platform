@@ -14,6 +14,7 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
 import MathText from '@/components/MathText.vue'
 import QuestionText from '@/components/QuestionText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
+import { reasonBody, reasonTag, reasonTagType } from '@/utils/errorReason'
 
 const route = useRoute()
 const user = useUserStore()
@@ -191,7 +192,14 @@ onMounted(async () => {
             <li v-for="(step, index) in selected.solutionSteps" :key="index"><MathText :text="step" /></li>
           </ol>
         </el-descriptions-item>
-        <el-descriptions-item v-if="selected.errorReason" label="错因"><MathText :text="selected.errorReason" /></el-descriptions-item>
+        <el-descriptions-item v-if="selected.errorReason" label="错因">
+          <span class="reason-cell">
+            <el-tag v-if="reasonTag(selected.errorReason)" size="small" :type="reasonTagType(selected.errorReason)">
+              {{ reasonTag(selected.errorReason) }}
+            </el-tag>
+            <MathText :text="reasonBody(selected.errorReason) || '—'" />
+          </span>
+        </el-descriptions-item>
         <el-descriptions-item v-if="selected.feedback" label="学习建议"><MathText :text="selected.feedback" /></el-descriptions-item>
       </el-descriptions>
     </el-card>
@@ -282,8 +290,16 @@ onMounted(async () => {
           <el-table-column label="标准答案" min-width="110">
             <template #default="{ row }"><MathText :text="row.standardAnswer || '—'" /></template>
           </el-table-column>
-          <el-table-column label="错因" min-width="150">
-            <template #default="{ row }"><MathText :text="row.errorReason || '—'" /></template>
+          <el-table-column label="错因" min-width="180">
+            <template #default="{ row }">
+              <span class="reason-cell">
+                <el-tag v-if="reasonTag(row.errorReason)" size="small" :type="reasonTagType(row.errorReason)">
+                  {{ reasonTag(row.errorReason) }}
+                </el-tag>
+                <MathText v-if="reasonBody(row.errorReason)" :text="reasonBody(row.errorReason)" />
+                <span v-else-if="!reasonTag(row.errorReason)">—</span>
+              </span>
+            </template>
           </el-table-column>
           <el-table-column label="操作" width="85">
             <template #default="{ row }">
@@ -311,6 +327,7 @@ onMounted(async () => {
 .standard-answer { color: #176340; background: #edf7ef; padding: 8px 12px; }
 .standard-solution { color: #185750; background: #edf8f7; padding: 8px 12px 8px 34px; margin: 0; }
 .history.role-workspace { padding: 0; }
+.reason-cell { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 .results-heading, .mistake-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .results-heading { margin-bottom: 12px; }

@@ -11,6 +11,7 @@ import PracticeOriginalImages from './PracticeOriginalImages.vue'
 import { practiceQuestionCrop, practiceResult } from '@/api/exam'
 import type { ExamResultDetail, QuestionDetail } from '@/api/exam'
 import { displayQuestionContent } from '@/utils/questionDisplay'
+import { reasonBody, reasonTag, reasonTagType } from '@/utils/errorReason'
 
 const route = useRoute()
 const router = useRouter()
@@ -447,6 +448,14 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
             <el-descriptions-item v-if="question.feedback" label="批改说明">
               <MathText :chemistry="chemistry" :text="question.feedback" />
             </el-descriptions-item>
+            <el-descriptions-item v-if="question.errorReason" label="错因">
+              <span class="reason-cell">
+                <el-tag v-if="reasonTag(question.errorReason)" size="small" :type="reasonTagType(question.errorReason)">
+                  {{ reasonTag(question.errorReason) }}
+                </el-tag>
+                <MathText v-if="reasonBody(question.errorReason)" :chemistry="chemistry" :text="reasonBody(question.errorReason)" />
+              </span>
+            </el-descriptions-item>
             <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic" label="识别诊断">
               {{ question.ocrDiagnostic }}
             </el-descriptions-item>
@@ -536,6 +545,7 @@ onUnmounted(() => { activeView = false; clearPreview(); clearTimeout(recognition
 .knowledge-points li + li { border-top: 1px solid var(--el-border-color-lighter); }
 .knowledge-points strong { color: var(--el-text-color-primary); overflow-wrap: anywhere; }
 .error-reason { color: #9d2929; }
+.reason-cell { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .paper-analysis { margin: 24px 0; }
 .complexity-row { margin: 14px 0; }
 .complexity-heading, .complexity-legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; }

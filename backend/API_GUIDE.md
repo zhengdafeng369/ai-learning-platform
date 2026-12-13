@@ -485,6 +485,8 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 批改写回的 `error_reason` 统一以固定标签开头：`【计算错误】【概念不清】【步骤缺失】【审题错误】【未作答】`，前端按标签展示错因分类与颜色。
 
+`weekly-study` 的 `causes[].name` 与上述固定标签保持一致（另有 `其他`、`未归类`）；旧数据按 `error_type` 关键词归一。人工改判提交的错因若没有标签，服务端会自动补上可归类的标签并同步 `error_type`，人工改判只更新知识点名称时会保留原有掌握情况、小问证据和应用复杂度。
+
 排课管理员通过 `GET /api/course/schedule/availability/{teacherId}` 查询教师可用时段，使用同路径的 `PUT` 保存北京时间每周可用时段 `windows`。个人头像通过 `GET /api/user/profile/avatar` 读取，通过同路径的 multipart `PUT` 上传。未上传头像的账号读取时返回默认 PNG。机构申请返回回执，申请人可通过 `POST /api/tenant/register/status` 提交回执查询状态。
 
 批改详情中，各科均可返回已核验的 `originalDisplayContent`。作答识别失败使用 `gradeStatus=ungraded`，具体阶段通过管理员可见的 `gradingIssues` 说明。部分完成的批改记录沿用原有状态值，并在 `errorMsg` 中返回待判汇总。

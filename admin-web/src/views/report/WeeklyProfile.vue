@@ -12,6 +12,7 @@ import QuestionText from '@/components/QuestionText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
 import MathText from '@/components/MathText.vue'
 import StudyRadar from '@/components/StudyRadar.vue'
+import { reasonBody, reasonTag, reasonTagType } from '@/utils/errorReason'
 
 const route = useRoute()
 const router = useRouter()
@@ -110,22 +111,6 @@ const masteryTagType = (status: string): 'success' | 'warning' | 'info' | 'dange
     : status === '已掌握' ? 'success' : 'info'
 const masteryCauses = (point: NonNullable<WeeklyStudy['masteryPoints']>[number]) =>
   point.causes.slice(0, 3).map(item => `${item.name} ${item.count}`).join(' · ') || point.lastCause || '—'
-const reasonTags = ['计算错误', '概念不清', '步骤缺失', '审题错误', '未作答']
-function reasonTag(text?: string) {
-  const match = (text ?? '').trim().match(/^【([^】]{2,6})】/)
-  return match && reasonTags.includes(match[1]!) ? match[1]! : ''
-}
-function reasonBody(text?: string) {
-  const tag = reasonTag(text)
-  return tag ? (text ?? '').trim().slice(tag.length + 2).trim() : (text ?? '').trim()
-}
-function reasonTagType(text?: string): 'success' | 'warning' | 'info' | 'danger' {
-  switch (reasonTag(text)) {
-    case '概念不清': return 'danger'
-    case '未作答': return 'info'
-    default: return 'warning'
-  }
-}
 const complexityFocus = computed(() => {
   const basic = complexityRows.value.find(row => row.level === 1)
   const intermediate = complexityRows.value.find(row => row.level === 2)
@@ -800,7 +785,7 @@ const poll = setInterval(() => {
               <h4><MathText :text="task.focus" /></h4>
               <p><MathText :text="task.action" /></p>
               <p v-if="task.basis" class="muted">
-                原题错因 · <MathText :text="task.basis.replace(/^\s*错因\s*[：:]\s*/, '')" />
+                原题错因 · <MathText :text="reasonBody(task.basis.replace(/^\s*错因\s*[：:]\s*/, ''))" />
               </p>
               <p class="muted">达标标准 · <MathText :text="task.success" /></p>
               <el-button v-if="task.evidence.length" link type="primary"

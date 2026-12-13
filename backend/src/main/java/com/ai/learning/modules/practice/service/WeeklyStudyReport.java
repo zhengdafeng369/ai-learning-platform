@@ -90,12 +90,15 @@ public class WeeklyStudyReport {
         /** 答错、空白或未判定，都是需要关注的表现。 */
         boolean issue() { return wrong() || blank() || "ungraded".equals(status); }
         String cause() { return errorType == null ? UNCLASSIFIED : CAUSES.getOrDefault(errorType, UNCLASSIFIED); }
-        /** 错因优先取批改时写在 error_reason 开头的固定标签，旧数据回退到错因分类。 */
+        /** 错因优先取批改时写在 error_reason 开头的固定标签；旧数据先按 error_type 归类，再按原因文本兜底。 */
         String causeTag() {
             String tag = reasonTag(evidence.errorReason);
             if (!tag.isEmpty()) return tag;
             String normalized = normalizedCause(cause());
-            return normalized.isEmpty() ? cause() : normalized;
+            if (!normalized.isEmpty()) return normalized;
+            String fromReason = normalizedCause(evidence.errorReason);
+            if (!fromReason.isEmpty()) return fromReason;
+            return cause();
         }
     }
     private record PointKey(String subject, String name) {}
@@ -492,8 +495,9 @@ public class WeeklyStudyReport {
         }
         var causes = new LinkedHashMap<String, List<Answer>>();
         for (var row : latest) {
-            if (row.wrong() && !UNCLASSIFIED.equals(row.cause()) && !"其他".equals(row.cause())) {
-                causes.computeIfAbsent(row.cause(), ignored -> new ArrayList<>()).add(row);
+            String cause = row.causeTag();
+            if (row.wrong() && !UNCLASSIFIED.equals(cause) && !"其他".equals(cause)) {
+                causes.computeIfAbsent(cause, ignored -> new ArrayList<>()).add(row);
             }
         }
         causes.forEach((cause, matches) -> {
@@ -549,11 +553,13 @@ public class WeeklyStudyReport {
     }
 
     private List<Cause> causes(List<Answer> previous, List<Answer> current) {
-        var labels = new ArrayList<>(CAUSES.values());
+        // 与批改写回的固定标签保持一致；人工改判和旧数据都会归一到这五个标签。
+        var labels = new ArrayList<>(REASON_TAGS);
+        labels.add("其他");
         labels.add(UNCLASSIFIED);
         return labels.stream().map(name -> {
-            var now = current.stream().filter(a -> a.wrong() && a.cause().equals(name)).toList();
-            var past = previous.stream().filter(a -> a.wrong() && a.cause().equals(name)).toList();
+            var now = current.stream().filter(a -> a.wrong() && a.causeTag().equals(name)).toList();
+            var past = previous.stream().filter(a -> a.wrong() && a.causeTag().equals(name)).toList();
             return new Cause(name, past.size(), now.size(),
                     evidence(java.util.stream.Stream.concat(now.stream(), past.stream()).toList(), 12));
         }).filter(c -> c.current > 0 || c.previous > 0)

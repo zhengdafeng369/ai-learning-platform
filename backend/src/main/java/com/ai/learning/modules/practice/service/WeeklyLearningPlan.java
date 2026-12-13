@@ -113,7 +113,8 @@ public class WeeklyLearningPlan {
                     p.currentStatus(), p.currentCount(), p.currentCorrect(), p.historicalCount(), p.historicalCorrect(), p.evidence())));
         }
         if (result.isEmpty()) {
-            report.causes().stream().filter(c -> c.current() > 0 && !"未归类".equals(c.name()) && !"其他".equals(c.name()))
+            report.causes().stream().filter(c -> c.current() > 0 && !"未归类".equals(c.name())
+                            && !"其他".equals(c.name()) && !"未作答".equals(c.name()))
                     .findFirst().ifPresent(c -> result.add(new Candidate("基础", "", c.name(), "近期错因",
                             report.current().graded(), report.current().graded() - c.current(),
                             report.previous().graded(), report.previous().graded() - c.previous(), c.evidence())));

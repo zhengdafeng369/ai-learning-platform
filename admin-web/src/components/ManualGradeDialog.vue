@@ -7,6 +7,7 @@ import MathText from '@/components/MathText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
 import QuestionText from '@/components/QuestionText.vue'
 import { cleanFigureNoise, withFigureMarkers } from '@/utils/questionDisplay'
+import { reasonBody, reasonTag, reasonTags } from '@/utils/errorReason'
 
 const props = defineProps<{ practiceId: string; question: QuestionDetail | null; verdictOnly?: boolean; chemistry?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -33,6 +34,7 @@ const points = ref('')
 const complexity = ref<number | null>(null)
 const feedback = ref('')
 const errorReason = ref('')
+const errorTag = ref('')
 const choice = computed(() => type.value === '单选题' || type.value === '多选题')
 const isBlank = computed(() => props.verdictOnly ? verdict.value === 'blank' : blank.value)
 const score = ref<number>()
@@ -42,6 +44,11 @@ const formatView = ref(true)
 const editingField = ref<'stem' | 'options' | 'answer' | 'steps' | ''>('')
 const figureMarkerAt = ref<number | null>(null)
 const maximum = computed(() => props.question?.score ?? webReview.value?.maximum)
+const composedReason = computed(() => {
+  if (verdict.value === 'correct') return ''
+  const tag = errorTag.value ? `【${errorTag.value}】` : ''
+  return `${tag}${errorReason.value.trim()}`.slice(0, 200)
+})
 const stepLines = computed(() => steps.value.split('\n').map(line => line.trim()).filter(Boolean))
 const figureCount = computed(() => Number(props.question?.figureCount) || 0)
 const figureQuestionId = computed(() => props.question?.cropQuestionId || props.question?.questionId || '')
@@ -113,7 +120,8 @@ watch(() => [props.practiceId, props.question] as const, async ([id, question], 
   points.value = (question.knowledgePoints || []).map(point => point.name).join('\n')
   complexity.value = Number(question.cognitiveComplexity) || null
   feedback.value = question.feedback || ''
-  errorReason.value = question.errorReason || ''
+  errorTag.value = reasonTag(question.errorReason)
+  errorReason.value = reasonBody(question.errorReason)
   score.value = undefined
   webJson.value = ''
   webReview.value = undefined
@@ -206,7 +214,7 @@ async function submit() {
       studentAnswer: isBlank.value ? '' : answer.value.trim(), note: note.value.trim(),
       ...(props.verdictOnly ? {
         verdict: verdict.value, complexity: complexity.value, feedback: feedback.value.trim(),
-        errorReason: errorReason.value.trim(),
+        errorReason: composedReason.value,
         webReview: {
           questionNo: Number(props.question?.questionNo), stem: stem.value.trim(), type: type.value,
           options: choice.value ? options.value.filter(option => option.text.trim()) : [],
@@ -395,7 +403,15 @@ async function submit() {
               <el-option label="高 · 拓展" :value="3" />
             </el-select>
           </el-form-item>
-          <el-form-item label="错因"><el-input v-model="errorReason" type="textarea" maxlength="200" /></el-form-item>
+          <el-form-item v-if="verdict !== 'correct'" label="错因">
+            <div class="reason-editor">
+              <el-select v-model="errorTag" clearable placeholder="标签" style="width: 130px">
+                <el-option v-for="tag in reasonTags" :key="tag" :label="tag" :value="tag" />
+              </el-select>
+              <el-input v-model="errorReason" type="textarea" :maxlength="200 - (errorTag ? errorTag.length + 2 : 0)"
+                placeholder="具体说明（可选）" />
+            </div>
+          </el-form-item>
           <el-form-item label="学习反馈"><el-input v-model="feedback" type="textarea" maxlength="2000" /></el-form-item>
         </template>
         <el-form-item v-if="verdictOnly" label="判定">
@@ -443,6 +459,8 @@ async function submit() {
 .rendered-options li { padding: 2px 0; }
 .preview-steps { margin: 0; padding-left: 18px; }
 .manual-options { display: grid; gap: 8px; width: 100%; }
+.reason-editor { display: flex; align-items: flex-start; gap: 8px; width: 100%; }
+.reason-editor .el-textarea { flex: 1; }
 .manual-original { min-height: 100px; margin-top: 12px; }
 .manual-original :deep(.el-image) { width: 100%; max-height: 62vh; }
 @media (max-width: 740px) { .manual-grade { grid-template-columns: minmax(0, 1fr); } }
