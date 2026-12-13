@@ -1,6 +1,6 @@
-# aiLearn Python OCR 与批改服务
+# ocr-service Python OCR 与批改服务
 
-aiLearn 接收试卷和答题卡图片，识别题目及学生作答，并生成批改结果。Java 服务负责练习上传、结果查询和重跑请求；Python 服务从共享 MySQL 领取任务并写回结果。Python 也提供直接上传图片、同步返回结果的接口。
+ocr-service 接收试卷和答题卡图片，识别题目及学生作答，并生成批改结果。Java 服务负责练习上传、结果查询和重跑请求；Python 服务从共享 MySQL 领取任务并写回结果。Python 也提供直接上传图片、同步返回结果的接口。
 
 ## 本地启动
 

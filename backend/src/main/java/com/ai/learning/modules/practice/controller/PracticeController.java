@@ -71,7 +71,7 @@ public class PracticeController {
     private final com.ai.learning.modules.tenant.service.InstitutionCapacity capacity;
     private final UserService userService;
 
-    @Value("${practice.crop-root:${PRACTICE_CROP_ROOT:${user.home}/PycharmProjects/aiLearn/outputs/crops}}")
+    @Value("${practice.crop-root:${PRACTICE_CROP_ROOT:../ocr-service/outputs/crops}}")
     private String cropRoot;
 
     /**

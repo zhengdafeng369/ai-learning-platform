@@ -1,4 +1,4 @@
-# 维护 ai-learning Java 后端
+# 维护 backend Java 业务服务端
 
 - 使用 JDK 17 和 Maven Wrapper。常用命令见 [README.md](README.md)。
 - 变更业务接口、认证、权限、表单字段、状态或响应时，在同一个提交或 PR 更新 [API 使用指南](API_GUIDE.md)。

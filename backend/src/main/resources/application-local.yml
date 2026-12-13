@@ -19,5 +19,5 @@ server:
 
 practice:
   trust-local-upload-proxy: true
-  # Python OCR 端切片输出目录（与 aiLearn/outputs/crops 对齐）
-  crop-root: ${PRACTICE_CROP_ROOT:/Users/ph/workspace/education/aiLearn/outputs/crops}
+  # Python OCR 端切片输出目录（与 ocr-service/outputs/crops 对齐）
+  crop-root: ${PRACTICE_CROP_ROOT:/Users/ph/workspace/education/ocr-service/outputs/crops}

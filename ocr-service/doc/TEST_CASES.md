@@ -1,6 +1,6 @@
 # 三端功能与权限验收测试案例
 
-适用项目为 Vue 前端 `ai-learning-admin`、Java 后端 `ai-learning`、Python OCR 与批改服务 `aiLearn`。输入账号、课程、配额和试卷见 [验收测试数据](TEST_DATA.md)。
+适用项目为 Vue 前端 `admin-web`、Java 后端 `backend`、Python OCR 与批改服务 `ocr-service`。输入账号、课程、配额和试卷见 [验收测试数据](TEST_DATA.md)。
 
 本文是测试设计，所有用例初始状态为「未执行」。每行的步骤按从左到右执行。检查结果时同时核对页面、接口和指定的落库记录。接口可通过浏览器开发者工具查看，权限用例还需用对应账号直接调用同一受保护接口，避免只检查按钮。
 

@@ -26,7 +26,7 @@ Java 上传后写入的图片路径必须能从 Python 访问。跨容器部署�
 1. **建立基础结构。** 空的本地开发库可先用 [init_local.sql](../sql/init_local.sql) 导入基线。它已包含若干历史迁移项。已有数据库从当前状态增量迁移。
 2. **按缺项补齐历史字段。** [alter_tables.sql](../sql/alter_tables.sql) 提供历史批改统计、逐题详情及题库结构，[add_failure_recovery.sql](../sql/add_failure_recovery.sql) 增加失败页与解题步骤，[create_token_usage.sql](../sql/create_token_usage.sql) 建立 Token 统计表。部分脚本含一次性 `ALTER TABLE`，目标库已有其中部分字段或索引时，只执行缺失的语句。
 3. **补齐重跑、题图与分值。** 按目标库缺项应用 [add_practice_rerun.sql](../sql/add_practice_rerun.sql)、[add_question_figures.sql](../sql/add_question_figures.sql)、[use_printed_question_scores.sql](../sql/use_printed_question_scores.sql)。分值脚本将题目分值及试卷满分改为可空，保留历史值。
-4. **完成 Java 侧迁移。** 在对应版本的 `ai-learning/sql` 中核对试卷复用、运行配置、记录来源、班级交卷及权益表。重点检查 `add_practice_reuse.sql`、`add_ai_runtime_settings.sql`（先于 `add_ocr_fallback_switches.sql`）、`add_practice_grading_source.sql`、`add_class_paper_assignments.sql`、`add_recharge_plan_entitlements.sql`、`add_similar_written_review.sql`。权益脚本会修改已有支付和充值表，按 Java 发布版本先完成其前置迁移。完成整卷任务时会更新 `t_package_usage`，重跑受理会查询 `t_similar_written_review`。
+4. **完成 Java 侧迁移。** 在对应版本的 `backend/sql` 中核对试卷复用、运行配置、记录来源、班级交卷及权益表。重点检查 `add_practice_reuse.sql`、`add_ai_runtime_settings.sql`（先于 `add_ocr_fallback_switches.sql`）、`add_practice_grading_source.sql`、`add_class_paper_assignments.sql`、`add_recharge_plan_entitlements.sql`、`add_similar_written_review.sql`。权益脚本会修改已有支付和充值表，按 Java 发布版本先完成其前置迁移。完成整卷任务时会更新 `t_package_usage`，重跑受理会查询 `t_similar_written_review`。
 
 ## 启动与验证
 

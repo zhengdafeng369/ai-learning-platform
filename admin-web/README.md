@@ -1,4 +1,4 @@
-# ai-learning-admin 管理端
+# admin-web 管理端
 
 面向教师、学生和机构管理员的 Vue 3、TypeScript 与 Element Plus 应用。主要页面覆盖教务、组卷与练习、批改结果、学情及计费。浏览器通过 Java 服务使用业务 API，拍照批改进度由 Java 提供。
 

@@ -5,7 +5,7 @@ set -euo pipefail
 
 PORT="8000"
 MAIN="main.py"
-CROP_DIR="/Users/ph/PycharmProjects/aiLearn/outputs/crops"
+CROP_DIR="$(cd "$(dirname "$0")" && pwd)/outputs/crops"
 LOG_DIR="./logs"
 
 DB_HOST="127.0.0.1"
