@@ -155,6 +155,80 @@ _FIGURE_HINT = re.compile(
     r"如表|表所示|下表|关系图|变化规律"
 )
 
+# 切题API对"纯公式选项行"（A. 1/K  B. K²  C. K⁻²）经常整行漏识别，
+# 这类题只能靠视觉模型按选项字母转写补回
+_OPTION_PROMPT = (
+    "这张图片是一道选择题的完整切片。请只抄写题干之后以 A、B、C、D 开头的选项内容，"
+    "公式用 LaTeX 表示；不要解题、不要改写题干、不要补全图中没有的文字。"
+    '严格只返回 JSON：{"options":[{"letter":"A","text":"..."}]}。'
+    "图中没有的选项不要编造；某个选项看不清时该条 text 写“看不清”；完全没有选项行时返回 {\"options\":[]}。"
+)
+
+
+def _option_labels(text):
+    """题干里带内容的选项字母。
+
+    切题API对纯公式选项经常只回 "A." 一个字母、公式整段丢失，
+    这种"只有字母没有选项内容"的行不能算已识别出选项。
+    """
+    labels = set()
+    for line in (text or "").splitlines():
+        match = re.match(r"^\s*(?:【选项】)?([A-H])\s*[.．、]\s*(\S.*)$", line)
+        if match and match.group(2).strip() not in ("", "看不清"):
+            labels.add(match.group(1))
+    return labels
+
+
+def _transcribe_missing_options(question, token_collector=None):
+    """选择题缺选项时，用视觉模型从题目切片里转写 A–D 选项。
+
+    切题API的 page_text 对纯公式选项行（如 A. 1/K）经常整行丢失，
+    选项不在 content 里，DeepSeek 无法把学生的字母作答映射到选项内容。
+    """
+    content = question.get("content") or ""
+    if question.get("type") not in ("选择", "选择题") or len(_option_labels(content)) >= 2:
+        return False
+    crop = question.get("crop_path")
+    if not crop or not Path(crop).exists():
+        return False
+    try:
+        client = OCRService._get_aliyun_client()
+        if not getattr(client, "vision_available", False):
+            return False
+        payload = OCRService._encode_crop_to_png_bytes(cv2.imread(str(crop)))
+        if not payload:
+            return False
+        raw = client.analyze_paper(
+            "data:image/png;base64," + base64.b64encode(payload).decode(),
+            _OPTION_PROMPT, token_collector=token_collector, stage="vision_options") or ""
+    except Exception as error:
+        logger.warning("选项转写失败 question=%s error=%s", question.get("number"), type(error).__name__)
+        return False
+
+    from app.service.ocr.llm_json import parse_loose_json
+    parsed = parse_loose_json(raw, context="选项转写") or {}
+    options = []
+    for item in (parsed.get("options") if isinstance(parsed, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("letter") or "").strip().upper()[:1]
+        text = str(item.get("text") or "").strip()
+        if label not in "ABCDEFGH" or not text or "看不清" in text:
+            continue
+        options.append({"label": label, "text": text})
+    labels = [item["label"] for item in options]
+    # 至少两个选项且从 A 开始，否则视为模型没读到选项行，不写回
+    if len(options) < 2 or labels[0] != "A":
+        logger.warning("选项转写未通过校验 question=%s 识别到=%s", question.get("number"), labels)
+        return False
+    # 题干里的残缺选项行（"A.\nB.\nD.$K^{-1/2}$"）要先清掉，
+    # 否则入库时会和新补的完整选项叠在一起
+    kept = [line for line in content.splitlines()
+            if not re.match(r"^\s*(?:【选项】)?[A-H]\s*[.．、]", line)]
+    question["content"] = "\n".join(kept).strip() or content
+    question["options"] = options
+    return True
+
 
 def _attach_figure_context(image, question, crop_dir, page_index, subject_type, token_collector=None):
     """按 figure_detection_result 裁出图形并生成描述。
@@ -413,6 +487,8 @@ class OCRService:
                     # 图表题必须补图形描述，否则 DeepSeek 只看到"如图"，只能判无法作答
                     _attach_figure_context(image, question, crop_dir, page_index,
                                            cut_result.get("subject_type"), token_collector)
+                    # 纯公式选项行常被切题API整行漏识别，缺选项时用视觉模型补回
+                    _transcribe_missing_options(question, token_collector)
                     questions.append(question)
                 # 切题API本身不返回 page_diagnostics，无需追加；保留兼容旧 Seed 链路
                 if cut_result.get("page_diagnostics"):

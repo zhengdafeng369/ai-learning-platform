@@ -94,6 +94,71 @@ def test_attach_figure_context_montage_for_option_diagrams(tmp_path, monkeypatch
     assert question["use_figure_description"] is True
 
 
+def test_transcribe_missing_options_fills_formula_options(tmp_path, monkeypatch):
+    """公式选项行被切题API漏识别时，用视觉模型转写补回。"""
+    import cv2
+
+    class FakeClient:
+        vision_available = True
+
+        def analyze_paper(self, image_base64, prompt, token_collector=None, stage="vision", max_tokens=None):
+            assert stage == "vision_options"
+            return '```json\n{"options":[{"letter":"A","text":"$\\\\frac{1}{K}$"},' \
+                   '{"letter":"B","text":"$K^{2}$"},{"letter":"C","text":"$K^{-2}$"},' \
+                   '{"letter":"D","text":"$K^{\\\\frac{1}{2}}$"}]}\n```'
+
+    monkeypatch.setattr(ocr_service.OCRService, "_get_aliyun_client", classmethod(lambda cls: FakeClient()))
+    crop = tmp_path / "p0_第3题.png"
+    cv2.imwrite(str(crop), np.full((60, 200, 3), 255, dtype=np.uint8))
+    question = {"number": 3, "type": "选择", "content": "平衡常数 K'为()", "crop_path": str(crop)}
+
+    assert ocr_service._transcribe_missing_options(question) is True
+    assert [o["label"] for o in question["options"]] == ["A", "B", "C", "D"]
+    assert question["options"][2]["text"] == "$K^{-2}$"
+
+
+def test_transcribe_missing_options_ignores_existing_and_empty(tmp_path, monkeypatch):
+    question = {"number": 2, "type": "选择",
+                "content": "下列说法正确的是()\nA. 甲\nB. 乙", "crop_path": None}
+    assert ocr_service._transcribe_missing_options(question) is False
+    assert question.get("options") is None
+
+    class FakeClient:
+        vision_available = True
+
+        def analyze_paper(self, image_base64, prompt, token_collector=None, stage="vision", max_tokens=None):
+            return '{"options":[]}'
+
+    monkeypatch.setattr(ocr_service.OCRService, "_get_aliyun_client", classmethod(lambda cls: FakeClient()))
+    import cv2
+    crop = tmp_path / "p1_第4题.png"
+    cv2.imwrite(str(crop), np.full((40, 80, 3), 255, dtype=np.uint8))
+    plain = {"number": 4, "type": "选择", "content": "选项缺失的题()", "crop_path": str(crop)}
+    assert ocr_service._transcribe_missing_options(plain) is False
+    assert plain.get("options") is None
+
+
+def test_transcribe_missing_options_when_only_letters_returned(tmp_path, monkeypatch):
+    """切题API只回 A./B./C./D. 没有公式时，必须补全并清掉空的字母行。"""
+    import cv2
+
+    class FakeClient:
+        vision_available = True
+
+        def analyze_paper(self, image_base64, prompt, token_collector=None, stage="vision", max_tokens=None):
+            return '{"options":[{"letter":"A","text":"$\\\\frac{1}{K}$"},{"letter":"B","text":"$K^{2}$"}]}'
+
+    monkeypatch.setattr(ocr_service.OCRService, "_get_aliyun_client", classmethod(lambda cls: FakeClient()))
+    crop = tmp_path / "p0_第3题.png"
+    cv2.imwrite(str(crop), np.full((60, 200, 3), 255, dtype=np.uint8))
+    question = {"number": 3, "type": "选择",
+                "content": "平衡常数 K'为()\nA.\nB.\nC.\nD.$K^{-\\frac{1}{2}}$", "crop_path": str(crop)}
+
+    assert ocr_service._transcribe_missing_options(question) is True
+    assert [o["label"] for o in question["options"]] == ["A", "B"]
+    assert question["content"] == "平衡常数 K'为()"
+
+
 def test_attach_figure_context_skips_plain_text_question(tmp_path, monkeypatch):
     question = {"number": 5, "content": "计算平衡常数 K", "crop_path": None, "figures": []}
     assert ocr_service._attach_figure_context(np.zeros((10, 10, 3), np.uint8), question, tmp_path, 1, "5") is False
