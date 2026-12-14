@@ -1,6 +1,8 @@
 package com.ai.learning.modules.practice.service;
 
 import com.ai.learning.framework.exception.BusinessException;
+import com.ai.learning.modules.english.dto.EnglishProfile;
+import com.ai.learning.modules.english.service.EnglishProfileService;
 import com.ai.learning.modules.question.vo.QuestionVO.KnowledgeAssessment;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -40,6 +42,7 @@ public class WeeklyStudyReport {
     private final JdbcTemplate db;
     private final GradingFields fields;
     private final MasterySettings mastery;
+    private final EnglishProfileService english;
 
     /** 报告统计周期起止：from 为周期首日，to 为不晚于今天的实际截止日，last 为该周期自然末日。 */
     public record Span(LocalDate from, LocalDate to, LocalDate last) {}
@@ -114,7 +117,10 @@ public class WeeklyStudyReport {
                          Period current, Period previous, Baseline baseline,
                          List<Cause> causes, List<Point> points, List<MasteryPoint> masteryPoints, Latest latest, List<PointHistory> histories, List<PaperMap> paperMaps,
                          ReviewActivity reviewActivity, List<ReviewEvidence> reviewEvidence, List<PointTrend> pointTrends,
-                         List<WeekTrend> weeklyTrend) {}
+                         List<WeekTrend> weeklyTrend,
+                         /* 英语学科画像：仅全科报告或英语科目报告返回，其它科目为 null 且不输出该字段。 */
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         EnglishProfile englishProfile) {}
 
     private record Answer(Evidence evidence, String subject, LocalDateTime time, Boolean correct, String status,
                           Integer errorType, Integer difficulty, Integer complexity, String sourcePractice, String sourceQuestion,
@@ -226,6 +232,9 @@ public class WeeklyStudyReport {
             return new SubjectResult(code, assessed, correct(rows), blank, rows.size() - assessed - blank);
         }).toList();
         LocalDate latestAnswerDate = answers.isEmpty() ? null : answers.get(0).time().toLocalDate();
+        // 英语画像独立取数，只在全科报告或英语科目报告时计算，其它科目直接为 null；周期与 current 同源。
+        var englishProfile = EnglishProfileService.covers(selected)
+                ? english.profile(tenant, student, start, end) : null;
         return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers),
                 difficultyResults(currentAnswers), currentPeriod, previousPeriod,
                 baseline(tenant, student, start, end, currentPeriod, previousPeriod, selected),
@@ -235,7 +244,7 @@ public class WeeklyStudyReport {
                 selected == null ? List.of() : paperMaps(currentAnswers),
                 reviewActivity(tenant, student, start, end, selected),
                 reviewEvidence(tenant, student, week.minusWeeks(5), end, selected), pointTrends(answers, start),
-                weeklyTrend(answers, week));
+                weeklyTrend(answers, week), englishProfile);
     }
 
     private List<PointTrend> pointTrends(List<Answer> answers, LocalDate start) {

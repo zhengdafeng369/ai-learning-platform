@@ -32,6 +32,16 @@
 
 `GET /api/practice/weekly-study/plan` 读取缓存计划或返回规则计划。`POST` 显式生成 AI 计划，并在缓存未命中时占用目标机构额度。学情报告增加 `reviewActivity`。学生本人使用 `GET /api/practice/review/progress` 读取进度，使用 `POST` 保存一次复习记录，每个考点每天只保存一次。复习记录包括原题关联及作答或自评结果。
 
+### 英语学科画像
+
+全科报告（不传 `subject`）与英语科目报告返回 `englishProfile`，包含 `level`（`weak`/`middle`/`advanced`/`unknown`）、`confidence`（`high`/`medium`/`low`）、分题型 `typeRates`、分难度 `difficultyCurve`、知识点稳定度 `stability`（`steady`/`unstable`/`insufficient`）、稳定度口径 `stabilityScope`、样本量 `sample`（`graded` 有效作答、`wrong` 错题）、错误密度 `errorDensity` 与归类口径 `tagSource`。统计只取 `t_practice.subject` 为 `JHighSchool_English`、`SHighSchool_English` 的作答，并按 `tenant_id` 与 `student_code` 限定到当前学生。
+
+口径分两层：`typeRates`、`difficultyCurve`、`sample`、`level`、`confidence`、`errorDensity` 均限定在报告周期内，区间与同一响应的 `current.from`、`current.to` 完全一致（全科报告与英语单科报告同口径，`typeRates` 的 `graded` 之和等于 `subjectResults` 中英语的 `graded`；`difficultyCurve` 只统计难度已确证的作答，`difficulty = 1` 且 `cognitive_complexity` 为空的题视为未标注，不计入曲线，因此其 `graded` 之和可能小于 `subjectResults`）；`stability` 基于历史最近 5 次作答、跨周期累计，口径由 `stabilityScope: "history"` 标明。`rate = correct / (graded + blank)` 取整。
+
+`errorDensity` 只统计周期内英语错题（`graded = 1` 且答错的作答，与 `sample.wrong` 同源），把 `t_student_answer.error_reason` 按关键词规则归到六类：`spelling`、`morphology`、`collocation`、`pos`、`semantics`、`unknown`。`tagged` 为归纳出类别的错题数（不含 `unknown`），`untagged` 为错因为空或未命中的错题数，两者之和等于 `sample.wrong`；`counts` 为六类各自的条数。`vocabBlock = (spelling + semantics) / tagged`、`morphWeak = morphology / tagged`、`collocWeak = collocation / tagged`，四舍五入取整百分比，`tagged < 3` 时三项均为 `null`（样本不足只给方向、不给百分比，也不下发 0% 的结论）；`tagSource` 当前固定为 `error_reason`，表示口径来自既有错因文本的规则映射，接入模型归因后改为 `model`。注意：当前库中多数英语错因是批改流水线模板文本（`【审题错误】…相关步骤出现偏差`），规则会把它们记为 `unknown`，因此 `tagged` 普遍偏小。
+
+指定非英语 `subject` 时该字段不输出（响应中不出现该键），与其它字段的序列化行为无关。难度为 1 且认知复杂度（`t_question.cognitive_complexity`）为空的题按未标注处理，不参与 `difficultyCurve` 与分档判定：历史入库语句未带 `difficulty` 列时会命中列默认值 1，与真实简单题无法区分，计入会把默认值当成简单题拉低正确率。判定规则：周期内有效作答少于 8 题为 `unknown`；任一难度档（1/2/3）样本不足 3 题也为 `unknown`，不下结论；否则简单题（难度 1）正确率低于 70% 为 `weak`，中档题（难度 2）正确率不低于 90% 为 `advanced`，其余为 `middle`。`confidence` 在周期内有效作答不少于 30 题且三个难度都有样本时为 `high`，不少于 8 题时为 `medium`，否则为 `low`。稳定度按每个知识点最近 5 次有效作答的对错序列统计，少于 3 次记 `insufficient`，全对或全错记 `steady`，其余记 `unstable`。
+
 ## 班级试卷报告
 
 `GET /api/practice/assignments/report` 返回最近 100 份已发布班级试卷的真实交卷和作答统计，支持 `className` 模糊搜索。超级管理员查看全平台，机构管理员限本机构。学生试卷列表增加 `practiceStatus`。已交卷的批改失败后可上传补传图，系统保留首次提交时间和旧批改记录，班级试卷指向新任务。

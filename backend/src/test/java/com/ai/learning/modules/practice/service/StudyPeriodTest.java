@@ -1,6 +1,7 @@
 package com.ai.learning.modules.practice.service;
 
 import com.ai.learning.framework.exception.BusinessException;
+import com.ai.learning.modules.english.service.EnglishProfileService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,8 +18,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class StudyPeriodTest {
+    private final JdbcTemplate db = mock(JdbcTemplate.class);
     private final WeeklyStudyReport service =
-            new WeeklyStudyReport(mock(JdbcTemplate.class), new GradingFields(new ObjectMapper()), mastery());
+            new WeeklyStudyReport(db, new GradingFields(new ObjectMapper()), mastery(), new EnglishProfileService(db));
 
     private static MasterySettings mastery() {
         var settings = new MasterySettings();
@@ -80,7 +82,8 @@ class StudyPeriodTest {
                 return null;
             }
         };
-        var report = new WeeklyStudyReport(fixture, new GradingFields(new ObjectMapper()), mastery())
+        var report = new WeeklyStudyReport(fixture, new GradingFields(new ObjectMapper()), mastery(),
+                new EnglishProfileService(fixture))
                 .report(null, 1L, date, null, "month");
         assertEquals(1, report.current().wrong());
         assertEquals(1, report.complexityResults().get(1).graded());
