@@ -190,6 +190,11 @@
             <artifactId>aspectjweaver</artifactId>
             <version>1.9.7</version> <!-- 建议使用最新稳定版本 -->
         </dependency>
+        <dependency>
+            <groupId>com.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-pdfbox</artifactId>
+            <version>1.0.10</version>
+        </dependency>
 
     </dependencies>
 

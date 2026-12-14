@@ -15,14 +15,24 @@ let observer: ResizeObserver | undefined
 
 function render() {
   chart?.setOption({
-    color: ['#27634e'],
+    color: ['#0e7490'],
     radar: {
       indicator: props.axes.map(axis => ({ name: axis.name, max: 100 })),
       radius: '62%',
       splitNumber: 4,
-      axisName: { color: '#36534a', width: 92, overflow: 'truncate' }
+      axisLine: { lineStyle: { color: '#e4ebf1' } },
+      splitLine: { lineStyle: { color: '#e4ebf1' } },
+      splitArea: { areaStyle: { color: ['#fbfdfd', '#f4f9fa'] } },
+      axisName: { color: '#52616b', width: 96, overflow: 'truncate' }
     },
-    series: [{ type: 'radar', data: [{ value: props.axes.map(axis => axis.rate) }], areaStyle: { opacity: 0.18 } }]
+    series: [{
+      type: 'radar',
+      symbol: 'circle',
+      symbolSize: 4,
+      lineStyle: { width: 2 },
+      data: [{ value: props.axes.map(axis => axis.rate) }],
+      areaStyle: { opacity: 0.16 }
+    }]
   }, { notMerge: true })
 }
 
@@ -45,5 +55,5 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.study-radar { width: 100%; height: 300px; }
+.study-radar { width: 100%; height: 280px; }
 </style>

@@ -68,6 +68,44 @@ public class JwtUtil {
                 .compact();
     }
 
+    /** 家长报告分享链接有效期：7 天。 */
+    private static final long REPORT_SHARE_TTL = 7L * 24 * 60 * 60 * 1000;
+
+    /**
+     * 创建家长报告只读分享 Token，允许免登录查看指定学生、周期与科目的报告。
+     */
+    public String createReportShareToken(Long studentId, Long tenantId, String period, String week, String subject) {
+        return createReportShareToken(studentId, tenantId, period, week, subject, 7);
+    }
+
+    /**
+     * 同上，可指定有效天数（1–90 天），用于家长长期访问入口。
+     */
+    public String createReportShareToken(Long studentId, Long tenantId, String period, String week,
+                                         String subject, int days) {
+        int span = Math.max(1, Math.min(days, 90));
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("type", "report-share");
+        claims.put("studentId", studentId);
+        if (tenantId != null) {
+            claims.put("tenantId", tenantId);
+        }
+        claims.put("period", period == null ? "week" : period);
+        if (week != null && !week.isBlank()) {
+            claims.put("week", week);
+        }
+        if (subject != null && !subject.isBlank()) {
+            claims.put("subject", subject);
+        }
+        return Jwts.builder()
+                .setClaims(claims)
+                .setSubject(String.valueOf(studentId))
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + span * 24L * 60 * 60 * 1000))
+                .signWith(getSigningKey())
+                .compact();
+    }
+
     // ==================== 解析Token ====================
 
     /**

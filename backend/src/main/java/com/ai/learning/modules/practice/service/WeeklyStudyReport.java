@@ -32,10 +32,46 @@ public class WeeklyStudyReport {
     /** 错因固定标签，批改时写在 error_reason 开头。 */
     private static final List<String> REASON_TAGS = List.of("计算错误", "概念不清", "步骤缺失", "审题错误", "未作答");
     private static final Pattern REASON_TAG = Pattern.compile("^【([^】]{2,6})】");
+    /** 阶段目标正确率，暂不开放配置。 */
+    private static final int TARGET_RATE = 80;
+    /** 班均最少参与人数，低于该值视为样本不足，不计算班均。 */
+    private static final int MIN_CLASS_STUDENTS = 3;
 
     private final JdbcTemplate db;
     private final GradingFields fields;
     private final MasterySettings mastery;
+
+    /** 报告统计周期起止：from 为周期首日，to 为不晚于今天的实际截止日，last 为该周期自然末日。 */
+    public record Span(LocalDate from, LocalDate to, LocalDate last) {}
+
+    /**
+     * 报告周期的起止计算，学情报告与家长回执共用同一口径。
+     * 周报取自然周一至周日，月报取自然月，季报取自然季；结束日不超过今天。
+     */
+    public static Span span(String period, LocalDate requested) {
+        LocalDate today = LocalDate.now(ZONE);
+        LocalDate date = requested == null ? today : requested;
+        if (date.isAfter(today)) throw new BusinessException("请选择今天或更早的日期");
+        LocalDate start = switch (period) {
+            case "week" -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case "month" -> date.withDayOfMonth(1);
+            case "quarter" -> date.withMonth((date.getMonthValue() - 1) / 3 * 3 + 1).withDayOfMonth(1);
+            default -> throw new BusinessException("统计周期必须为周、月或季度");
+        };
+        LocalDate next = switch (period) {
+            case "month" -> start.plusMonths(1);
+            case "quarter" -> start.plusMonths(3);
+            default -> start.plusWeeks(1);
+        };
+        LocalDate last = next.minusDays(1);
+        return new Span(start, last.isAfter(today) ? today : last, last);
+    }
+
+    /** 回执周期标识：起始日|结束日|周期，例如 2026-12-01|2026-12-15|month。 */
+    public static String periodKey(String period, LocalDate requested) {
+        Span span = span(period, requested);
+        return span.from() + "|" + span.to() + "|" + period;
+    }
 
     public record Evidence(String practiceId, String questionId, String questionNo, String title,
                            @com.fasterxml.jackson.annotation.JsonIgnore String original,
@@ -43,6 +79,8 @@ public class WeeklyStudyReport {
     public record Period(LocalDate from, LocalDate to, int papers, int papersWithResults, int graded, int correct, int wrong,
                          int blank, int review) {}
     public record Cause(String name, int previous, int current, List<Evidence> evidence) {}
+    public record Baseline(Integer currentRate, Integer previousRate, Integer classRate, Integer classSize,
+                           int targetRate, boolean hasClassData) {}
     public record Point(String id, String name, String subject, String tier, int previousCount, int previousCorrect,
                         int historicalCount, int historicalCorrect, int currentCount, int currentCorrect,
                         String previousStatus, String currentStatus, String change, List<Evidence> evidence) {}
@@ -50,6 +88,9 @@ public class WeeklyStudyReport {
                          int priorGraded, int priorCorrect, List<String> improvement, List<Evidence> evidence) {}
     public record ComplexityResult(int level, int graded, int correct, int blank, int review) {}
     public record SubjectResult(String subject, int graded, int correct, int blank, int review) {}
+    public record SubjectTrend(String subject, int graded, int correct, int blank) {}
+    public record WeekTrend(LocalDate from, LocalDate to, int graded, int correct, int blank,
+                            List<SubjectTrend> subjects) {}
     public record Observation(LocalDateTime time, String outcome, boolean repeated, Evidence question) {}
     public record Change(LocalDateTime time, String status, Long daysSinceFirstWrong, List<Evidence> evidence) {}
     public record Finding(String message, String verification, List<Evidence> evidence) {}
@@ -70,9 +111,10 @@ public class WeeklyStudyReport {
                                List<CauseCount> causes, List<Evidence> evidence) {}
     public record Report(LocalDate week, LocalDate latestAnswerDate, List<String> subjects, List<SubjectResult> subjectResults, List<ComplexityResult> complexityResults,
                          List<ComplexityResult> difficultyResults,
-                         Period current, Period previous,
+                         Period current, Period previous, Baseline baseline,
                          List<Cause> causes, List<Point> points, List<MasteryPoint> masteryPoints, Latest latest, List<PointHistory> histories, List<PaperMap> paperMaps,
-                         ReviewActivity reviewActivity, List<ReviewEvidence> reviewEvidence, List<PointTrend> pointTrends) {}
+                         ReviewActivity reviewActivity, List<ReviewEvidence> reviewEvidence, List<PointTrend> pointTrends,
+                         List<WeekTrend> weeklyTrend) {}
 
     private record Answer(Evidence evidence, String subject, LocalDateTime time, Boolean correct, String status,
                           Integer errorType, Integer difficulty, Integer complexity, String sourcePractice, String sourceQuestion,
@@ -109,32 +151,20 @@ public class WeeklyStudyReport {
     }
 
     public Report report(Long tenant, Long student, LocalDate requested, String subject, String period) {
-        LocalDate today = LocalDate.now(ZONE);
-        LocalDate date = requested == null ? today : requested;
-        if (date.isAfter(today)) throw new BusinessException("请选择今天或更早的日期");
-        LocalDate week = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-        LocalDate start = switch (period) {
-            case "week" -> week;
-            case "month" -> date.withDayOfMonth(1);
-            case "quarter" -> date.withMonth((date.getMonthValue() - 1) / 3 * 3 + 1).withDayOfMonth(1);
-            default -> throw new BusinessException("统计周期必须为周、月或季度");
-        };
-        LocalDate next = switch (period) {
-            case "month" -> start.plusMonths(1);
-            case "quarter" -> start.plusMonths(3);
-            default -> start.plusWeeks(1);
-        };
+        Span span = span(period, requested);
+        LocalDate start = span.from();
+        LocalDate end = span.to();
         LocalDate previous = switch (period) {
             case "month" -> start.minusMonths(1);
             case "quarter" -> start.minusMonths(3);
             default -> start.minusWeeks(1);
         };
-        LocalDate last = next.minusDays(1);
-        LocalDate end = last.isAfter(today) ? today : last;
         LocalDate previousLast = start.minusDays(1);
         LocalDate comparableEnd = previous.plusDays(java.time.temporal.ChronoUnit.DAYS.between(start, end));
-        LocalDate previousEnd = end.equals(last) || comparableEnd.isAfter(previousLast) ? previousLast : comparableEnd;
-        week = end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        LocalDate previousEnd = end.equals(span.last()) || comparableEnd.isAfter(previousLast) ? previousLast : comparableEnd;
+        LocalDate week = end.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        // 趋势图需要覆盖最近 8 周，查询下界取上期与趋势起点中更早的一个。
+        LocalDate trendStart = week.minusWeeks(7);
         String selected = subject == null || subject.isBlank() ? null : subject.strip();
         var subjects = db.queryForList("SELECT DISTINCT p.subject FROM t_practice p WHERE " + LearningHistory.SCOPE
                 + " AND p.subject IS NOT NULL ORDER BY p.subject", String.class, tenant, student.toString(), student);
@@ -197,12 +227,15 @@ public class WeeklyStudyReport {
         }).toList();
         LocalDate latestAnswerDate = answers.isEmpty() ? null : answers.get(0).time().toLocalDate();
         return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers),
-                difficultyResults(currentAnswers), currentPeriod, previousPeriod, causes(previousAnswers, currentAnswers),
+                difficultyResults(currentAnswers), currentPeriod, previousPeriod,
+                baseline(tenant, student, start, end, currentPeriod, previousPeriod, selected),
+                causes(previousAnswers, currentAnswers),
                 points(currentAnswers, previousAnswers, historical), masteryPoints(answers, end), latest(latestPaper, answers),
                 selected == null ? List.of() : histories(answers, week),
                 selected == null ? List.of() : paperMaps(currentAnswers),
                 reviewActivity(tenant, student, start, end, selected),
-                reviewEvidence(tenant, student, week.minusWeeks(5), end, selected), pointTrends(answers, start));
+                reviewEvidence(tenant, student, week.minusWeeks(5), end, selected), pointTrends(answers, start),
+                weeklyTrend(answers, week));
     }
 
     private List<PointTrend> pointTrends(List<Answer> answers, LocalDate start) {
@@ -527,6 +560,27 @@ public class WeeklyStudyReport {
         return result;
     }
 
+    /** 近 8 周趋势：每周整体与分科的题量、正确数，供前端绘制折线图。 */
+    private List<WeekTrend> weeklyTrend(List<Answer> answers, LocalDate endWeek) {
+        List<WeekTrend> result = new ArrayList<>();
+        for (int offset = 7; offset >= 0; offset--) {
+            LocalDate from = endWeek.minusWeeks(offset);
+            LocalDate to = from.plusWeeks(1).minusDays(1);
+            var rows = inPeriod(answers, from, to);
+            var bySubject = rows.stream().filter(a -> a.subject != null)
+                    .collect(java.util.stream.Collectors.groupingBy(Answer::subject));
+            var subjects = bySubject.entrySet().stream()
+                    .sorted(java.util.Map.Entry.comparingByKey())
+                    .map(entry -> new SubjectTrend(entry.getKey(), graded(entry.getValue()),
+                            correct(entry.getValue()),
+                            (int) entry.getValue().stream().filter(Answer::blank).count()))
+                    .toList();
+            result.add(new WeekTrend(from, to, graded(rows), correct(rows),
+                    (int) rows.stream().filter(Answer::blank).count(), subjects));
+        }
+        return result;
+    }
+
     private List<Answer> inPeriod(List<Answer> answers, LocalDate from, LocalDate to) {
         return answers.stream().filter(a -> between(a.time.toLocalDate(), from, to)).toList();
     }
@@ -550,6 +604,81 @@ public class WeeklyStudyReport {
 
     private int correct(List<Answer> answers) {
         return (int) answers.stream().filter(a -> a.assessed() && a.correct).count();
+    }
+
+    /**
+     * 基线对比：学生本期正确率挂到自身上期、同班同周期均值和阶段目标上。
+     * 班均与本报告同一口径（correct / (graded + blank)），班级或样本不足时不给班均。
+     */
+    private Baseline baseline(Long tenant, Long student, LocalDate from, LocalDate to,
+                              Period current, Period previous, String subject) {
+        Integer currentRate = rate(current.correct(), current.graded() + current.blank());
+        Integer previousRate = rate(previous.correct(), previous.graded() + previous.blank());
+        int[] classTotals = classTotals(tenant, student, from, to, subject);
+        if (classTotals == null) {
+            return new Baseline(currentRate, previousRate, null, null, TARGET_RATE, false);
+        }
+        return new Baseline(currentRate, previousRate, rate(classTotals[2], classTotals[1] + classTotals[3]),
+                classTotals[0], TARGET_RATE, true);
+    }
+
+    private Integer rate(int correct, int total) {
+        return total <= 0 ? null : (int) Math.round(correct * 100d / total);
+    }
+
+    /** 返回 {参与统计人数, 已批改题数, 正确题数, 未作答题数}；无班级或样本不足返回 null。 */
+    private int[] classTotals(Long tenant, Long student, LocalDate from, LocalDate to, String subject) {
+        Long classId = db.query("""
+                SELECT c.id FROM t_class_user m
+                JOIN t_class c ON c.id = m.class_id AND c.tenant_id = m.tenant_id AND c.deleted = 0
+                WHERE m.user_id = ? AND m.tenant_id <=> ? AND m.role_type = 'STUDENT' AND m.status = 1
+                ORDER BY m.join_time DESC, m.id DESC LIMIT 1
+                """, (rs, row) -> rs.getLong(1), student, tenant).stream().findFirst().orElse(null);
+        if (classId == null) return null;
+        // 一条语句完成整班聚合：成员、期间作答和去重都在上；题级口径与上方答案归一一致。
+        int[] totals = db.query("""
+                WITH members AS (
+                    SELECT DISTINCT m.user_id AS uid FROM t_class_user m
+                    WHERE m.class_id = ? AND m.tenant_id <=> ? AND m.role_type = 'STUDENT' AND m.status = 1
+                        AND m.user_id IS NOT NULL
+                ), answers AS (
+                    SELECT m.uid, p.id AS pid, a.question_id, a.is_correct,
+                           CASE
+                               WHEN COALESCE(a.error_reason,'') = '未识别到完整有效作答' THEN 'ungraded'
+                               WHEN (a.grade_status IS NULL OR a.grade_status = 'wrong')
+                                   AND TRIM(COALESCE(a.student_answer,'')) IN ('', '未作答') THEN 'ungraded'
+                               ELSE a.grade_status
+                           END AS status,
+                           ROW_NUMBER() OVER (PARTITION BY m.uid, p.id, a.question_id
+                               ORDER BY a.update_time DESC, a.id DESC) AS rn
+                    FROM members m
+                    JOIN t_practice p ON p.tenant_id <=> ?
+                        AND (p.student_code = CAST(m.uid AS CHAR) OR (p.user_id = m.uid AND EXISTS (
+                            SELECT 1 FROM t_user owner WHERE owner.id = p.user_id AND owner.user_no = p.student_code)))
+                        AND COALESCE(p.deleted,0) = 0 AND p.finish_time IS NOT NULL
+                        AND COALESCE(p.exam_time, p.finish_time) >= ? AND COALESCE(p.exam_time, p.finish_time) < ?
+                        AND (? IS NULL OR p.subject = ?)
+                    JOIN t_student_answer a ON a.exam_activity_id = p.id AND a.student_code = p.student_code
+                    JOIN t_question q ON q.id = a.question_id AND q.exam_activity_id = p.id AND q.deleted = 0
+                ), latest AS (
+                    SELECT * FROM answers WHERE rn = 1
+                ), valid AS (
+                    SELECT uid, is_correct,
+                           CASE WHEN is_correct IS NOT NULL AND COALESCE(status,'') NOT IN ('blank','ungraded')
+                               THEN 1 ELSE 0 END AS graded,
+                           CASE WHEN COALESCE(status,'') = 'blank' THEN 1 ELSE 0 END AS blank
+                    FROM latest
+                )
+                SELECT COUNT(DISTINCT CASE WHEN graded = 1 OR blank = 1 THEN uid END),
+                       COALESCE(SUM(graded),0),
+                       COALESCE(SUM(CASE WHEN graded = 1 AND is_correct = 1 THEN 1 ELSE 0 END),0),
+                       COALESCE(SUM(blank),0)
+                FROM valid
+                """, (rs, row) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)},
+                classId, tenant, tenant, from.atStartOfDay(), to.plusDays(1).atStartOfDay(), subject, subject)
+                .stream().findFirst().orElse(null);
+        if (totals == null || totals[0] < MIN_CLASS_STUDENTS || totals[1] + totals[3] == 0) return null;
+        return totals;
     }
 
     private List<Cause> causes(List<Answer> previous, List<Answer> current) {

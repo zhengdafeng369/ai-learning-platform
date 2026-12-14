@@ -15,6 +15,8 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.util.Arrays;
 
 @Configuration
@@ -100,10 +102,24 @@ public class SecurityConfig {
                 .anyRequest().authenticated()
                 .and()
 
-                // 5. JWT过滤器
+                // 5. 未认证返回 401、无权限返回 403，便于前端区分“登录失效”与“越权”
+                .exceptionHandling()
+                .authenticationEntryPoint((request, response, ex) ->
+                        writeError(response, 401, "登录已失效，请重新登录"))
+                .accessDeniedHandler((request, response, ex) ->
+                        writeError(response, 403, "当前账号无权执行此操作"))
+                .and()
+
+                // 6. JWT过滤器
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    private static void writeError(HttpServletResponse response, int status, String message) throws IOException {
+        response.setStatus(status);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write("{\"code\":" + status + ",\"message\":\"" + message + "\"}");
     }
 
     /**

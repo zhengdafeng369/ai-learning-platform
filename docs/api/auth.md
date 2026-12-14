@@ -1,0 +1,254 @@
+# 认证与账号
+
+本文覆盖登录注册、账号资料维护与密码安全。
+
+## 登录页注册与找回密码
+
+个人注册、机构注册和找回密码使用短信验证码。已有开发账号可在登录后补验手机号。
+登录手机号尚未验证时无法通过自助找回密码。个人资料中的邮箱为联系信息。
+
+登录和验证码限流使用请求的连接地址。生产环境使用反向代理时，应在可信入口做来源 IP
+限流，或在容器中配置只接受可信代理的转发信息，并由入口覆盖客户端传入的转发头。
+
+## 认证接口
+
+### 1. 手机号登录
+
+`POST /api/auth/login` 接收 `phone` 和 `password`。成功时返回令牌、用户 ID、显示姓名、角色和机构信息。
+
+### 2. 注册和找回密码
+
+- `POST /api/auth/register` 接收 `userName`（显示姓名）、`phone`（唯一登录手机号）、`smsCode`、`password`、`role` 和可选的 `inviteCode`。个人注册角色为 `INDEPENDENT_STUDENT` 或 `INDEPENDENT_TEACHER`。
+
+- `POST /api/auth/sms/code` 接收 `phone` 和 `purpose`，用途为 `register`、`institution` 或 `reset`。
+- `POST /api/auth/password-reset/sms` 接收 `phone`、`code` 和新 `password`。
+- 已登录用户通过 `GET /api/user/login-phone` 查询验证状态，使用 `POST /api/user/login-phone/code` 和 `POST /api/user/login-phone` 发送和核验短信。提交手机号、当前密码及核验时的验证码。
+
+手机号使用中国大陆 11 位号码，短信验证码为 6 位。个人注册和重置密码要求至少 12 个字符，UTF-8 编码不得超过 72 字节。
+
+短信认证部署时先执行 `sql/add_sms_phone_verification.sql`。后端配置
+`ALIYUN_SMS_ACCESS_KEY_ID`、`ALIYUN_SMS_ACCESS_KEY_SECRET`、`ALIYUN_SMS_SIGN_NAME`、
+`ALIYUN_SMS_TEMPLATE_CODE`，可选 `ALIYUN_SMS_SCHEME_NAME`。模板须支持 `code` 和 `min` 参数。
+授权仅需 `dypns:SendSmsVerifyCode` 和 `dypns:CheckSmsVerifyCode`。
+
+启用机构邀请码前执行 `sql/add_student_referral.sql` 和 `sql/add_deep_student_invites.sql`。机构后台可以分享
+`/login?invite=<邀请码>`，学生也可手填邀请码。`GET /api/auth/student-invite?code=...` 返回机构名称和合作模式。
+
+深度合作邀请码会将新学生加入该机构租户，机构按现有学生月数流程开通权益。一般合作邀请码保存推荐关系，
+首单按现有规则计算优惠与返点。机构切换合作模式时会更换邀请码。
+
+### 3. 用户登出
+**端点**: `POST /auth/logout`
+
+**请求体**: 无需请求体
+
+**响应**:
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": "退出登录成功",
+  "timestamp": 1686789012345
+}
+```
+
+**说明**: 当前实现只返回成功信息，前端需在本地删除token
+
+---
+
+### 4. 重置密码
+**端点**: `POST /auth/resetPassword/{userId}`
+
+**路径参数**:
+- `userId` - 用户ID (Long)
+
+**查询参数**:
+- `oldPassword` - 旧密码 (String)
+- `newPassword` - 新密码 (String)
+
+**示例请求**:
+```
+POST /auth/resetPassword/123?oldPassword=oldpass123&newPassword=newpass456
+```
+
+**响应 (成功)**:
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": "密码重置成功",
+  "timestamp": 1686789012345
+}
+```
+
+**可能的错误**:
+- `用户不存在` - 用户不存在
+- `旧密码错误` - 旧密码不匹配
+- `新密码不能与旧密码相同` - 新旧密码相同
+
+---
+
+### 5. 更新用户头像
+**端点**: `POST /auth/updateAvatar/{userId}`
+
+**路径参数**:
+- `userId` - 用户ID (Long)
+
+**查询参数**:
+- `avatar` - 头像URL (String)
+
+**示例请求**:
+```
+POST /auth/updateAvatar/123?avatar=https://example.com/avatar.jpg
+```
+
+**响应 (成功)**:
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": "头像更新成功",
+  "timestamp": 1686789012345
+}
+```
+
+**可能的错误**:
+- `用户不存在` - 用户不存在
+- `头像URL不能为空` - 头像URL为空或仅包含空格
+
+---
+
+### 6. 更新用户信息（综合更新）
+**端点**: `POST /auth/updateUserInfo/{userId}`
+
+**路径参数**:
+- `userId` - 用户ID (Long)
+
+**请求体**:
+```json
+{
+  "oldPassword": "oldpass123",
+  "newPassword": "newpass456",
+  "nickname": "John Doe",
+  "avatar": "https://example.com/avatar.jpg",
+  "phone": "13812345678"
+}
+```
+
+**说明**:
+- 如果 `oldPassword` 和 `newPassword` 不为空，则会更新密码
+- `nickname`, `avatar`, `phone` 为可选字段，仅更新非空字段
+- 所有字段都可选，但建议至少提供一个要更新的字段
+
+**响应 (成功)**:
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": "用户信息更新成功",
+  "timestamp": 1686789012345
+}
+```
+
+**可能的错误**:
+- `用户不存在` - 用户不存在
+- `旧密码错误` - 旧密码不匹配（如果提供了密码更新）
+- `新密码不能与旧密码相同` - 新旧密码相同（如果提供了密码更新）
+
+---
+
+## 使用示例
+
+### cURL 示例
+
+**登录**:
+```bash
+curl -X POST http://localhost:8080/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"phone":"13812345678","password":"example-password"}'
+```
+
+**注册**:
+```bash
+curl -X POST http://localhost:8080/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userName":"示例姓名",
+    "password":"example-password",
+    "phone":"13812345678",
+    "smsCode":"123456",
+    "role":"INDEPENDENT_STUDENT",
+    "grade":"初一",
+    "gender":2,
+    "birthday":"2012-09-01",
+    "address":"示例地区"
+  }'
+```
+
+**重置密码**:
+```bash
+curl -X POST "http://localhost:8099/auth/resetPassword/123?oldPassword=oldpass&newPassword=newpass" \
+  -H "token: {your_token}"
+```
+
+**更新头像**:
+```bash
+curl -X POST "http://localhost:8099/auth/updateAvatar/123?avatar=https://example.com/avatar.jpg" \
+  -H "token: {your_token}"
+```
+
+**更新用户信息**:
+```bash
+curl -X POST http://localhost:8099/auth/updateUserInfo/123 \
+  -H "Content-Type: application/json" \
+  -H "token: {your_token}" \
+  -d '{
+    "oldPassword":"oldpass123",
+    "newPassword":"newpass456",
+    "nickname":"John Doe",
+    "avatar":"https://example.com/avatar.jpg",
+    "phone":"13812345678"
+  }'
+```
+
+---
+
+## 账号资料与会话
+
+### 个人注册字段与资料更新
+
+个人注册可提交选填 `email`、`idCard`、`gender`（0 未知、1 男、2 女）、`birthday`（YYYY-MM-DD）和 `address`。学生可选填 `grade`（一年级至六年级、初一至初三、高一至高三），独立教师必填九科之一的 `subject`。提供身份证号时，校验出生日期和性别是否一致，缺失项可由有效证件信息补齐。新增账号的密码统一至少 12 个字符且最多 72 个 UTF-8 字节。既有账号仍使用原密码登录。机构合作注册以申请的管理员姓名初始化联系人。
+
+`PUT /api/user/profile` 支持用户修改本人邮箱、地址。机构管理员还可选填 `gender`、`birthday`（YYYY-MM-DD）和 `idCard`。省略身份字段时保留已保存值。提供有效身份证号时校验性别、出生日期，身份证号沿用已有加密写入。
+
+`GET /api/user/info` 中的身份证号仅返回脱敏值，更新个人资料时省略 `idCard` 表示保留已存证件。机构合作注册的管理员初始地址来自申请；既有此类账号的个人地址为空值时，回显所属机构地址。
+
+### 会话与登录回执
+
+登录和登出的请求与响应格式不变。Java 节点需要同步更新 Redis 会话键格式。JWT 有效期必须是大于零的毫秒值。
+
+`POST /api/auth/login` 支持通过审核的机构申请登录。请求可提交 `applicationReceipt`（UUID）及 `password`。此时服务端按申请绑定的机构和管理员账号执行正常密码校验及登录限流。回执不作为登录凭证，也不返回手机号。
+
+### 短信模式
+
+超级管理员通过 `GET /api/saas/ai-runtime/sms` 查看短信模式，通过 `PUT /api/saas/ai-runtime/sms` 提交 `{"enabled":true}` 或 `{"enabled":false}`。响应为 `LIVE`、`DISABLED` 或 `SIMULATED`。更新立即生效。关闭后，个人和机构注册可省略验证码，注册手机号保留未验证状态。手机绑定和短信找回密码仍暂停。公开接口 `GET /api/auth/registration-sms-required` 返回当前注册是否要求短信验证。
+
+### 用户管理查询
+
+用户管理通过 `POST /api/user/page` 按角色查询后分页，例如请求字段 `{"role":"TEACHER","pageNum":1,"pageSize":10}`。`role=ADMIN` 同时包含机构管理员的历史编码 `TENANT_ADMIN` 和 `INSTITUTION_ADMIN`。省略角色时查询全部角色。
+
+## 技术实现细节
+
+### 密码安全
+- 所有密码使用 **BCrypt** 加密存储
+- 密码对比使用 `BCrypt.checkpw()` 进行安全比对
+
+### 认证与授权
+- JWT token 有效期：**30分钟**
+- Token 存储在 **Redis** 中，键格式：`login:{token}`
+- 每个请求都需要在请求头中提供有效的token
+
+### 数据库操作
+- 使用 **MyBatis** 框架进行数据库操作
+- SQL语句通过注解方式定义 (@Select, @Insert, @Update)
+- 自动转换下划线命名为驼峰命名 (created_at → createdAt)

@@ -139,6 +139,14 @@ export interface StudyEvidence { practiceId: string; questionId: string; questio
 export interface StudyPeriod {
     from: string; to: string; papers: number; papersWithResults: number; graded: number; correct: number; wrong: number; blank: number; review: number
 }
+export interface StudyBaseline {
+    currentRate: number | null
+    previousRate: number | null
+    classRate: number | null
+    classSize: number | null
+    targetRate: number | null
+    hasClassData: boolean
+}
 export interface StudyPoint {
     id: string; name: string; subject: string; tier: string
     previousCount: number; previousCorrect: number; historicalCount: number; historicalCorrect: number
@@ -170,6 +178,10 @@ export interface KnowledgePointTrend {
         complexity: number | null; question: StudyEvidence }[]
     complexityResults: { level: number; graded: number; correct: number; blank: number; review: number }[]
 }
+export interface WeekTrend {
+    from: string; to: string; graded: number; correct: number; blank: number
+    subjects: { subject: string; graded: number; correct: number; blank: number }[]
+}
 export interface WeeklyStudy {
     week: string
     latestAnswerDate?: string | null
@@ -178,12 +190,14 @@ export interface WeeklyStudy {
     reviewActivity?: { attempts: number; variantAttempts: number }
     histories?: StudyPointHistory[]
     pointTrends?: KnowledgePointTrend[]
+    weeklyTrend?: WeekTrend[]
     paperMaps?: { practiceId: string; title: string; questions: StudyObservation[]; notice: string }[]
     subjectResults?: { subject: string; graded: number; correct: number; blank: number; review: number }[]
     complexityResults?: { level: number; graded: number; correct: number; blank: number; review: number }[]
     difficultyResults?: { level: number; graded: number; correct: number; blank: number; review: number }[]
     current: StudyPeriod
     previous: StudyPeriod
+    baseline?: StudyBaseline
     causes: { name: string; current: number; previous: number; evidence: StudyEvidence[] }[]
     points: StudyPoint[]
     masteryPoints?: MasteryPoint[]
@@ -206,14 +220,33 @@ function normalizeComplexity(row: NonNullable<WeeklyStudy['complexityResults']>[
         blank: Number(row.blank), review: Number(row.review) }
 }
 
-export async function weeklyStudy(params: StudyFilters): Promise<{ data: WeeklyStudy }> {
-    const response: { data: WeeklyStudy } = await request({ url: '/api/practice/weekly-study', params })
-    const report = response.data
+/** 后端可能把数字序列化成字符串，null 必须保留为 null。 */
+function rateOrNull(value: unknown): number | null {
+    return value == null ? null : Number(value)
+}
+
+function normalizeBaseline(baseline: StudyBaseline): StudyBaseline {
+    return { currentRate: rateOrNull(baseline.currentRate), previousRate: rateOrNull(baseline.previousRate),
+        classRate: rateOrNull(baseline.classRate), classSize: rateOrNull(baseline.classSize),
+        targetRate: rateOrNull(baseline.targetRate), hasClassData: Boolean(baseline.hasClassData) }
+}
+
+function normalizeWeeklyStudy(report: WeeklyStudy): WeeklyStudy {
     const latest = report.latest
-    return { data: { ...report,
+    return { ...report,
         current: normalizeStudyPeriod(report.current), previous: normalizeStudyPeriod(report.previous),
+        baseline: report.baseline && normalizeBaseline(report.baseline),
+        subjectResults: report.subjectResults?.map(row => ({ ...row,
+            graded: Number(row.graded), correct: Number(row.correct),
+            blank: Number(row.blank), review: Number(row.review) })),
+        reviewActivity: report.reviewActivity && { attempts: Number(report.reviewActivity.attempts),
+            variantAttempts: Number(report.reviewActivity.variantAttempts) },
         complexityResults: report.complexityResults?.map(normalizeComplexity),
         difficultyResults: report.difficultyResults?.map(normalizeComplexity),
+        weeklyTrend: report.weeklyTrend?.map(week => ({ ...week,
+            graded: Number(week.graded), correct: Number(week.correct), blank: Number(week.blank),
+            subjects: (week.subjects || []).map(row => ({ ...row,
+                graded: Number(row.graded), correct: Number(row.correct), blank: Number(row.blank) })) })),
         pointTrends: report.pointTrends?.map(trend => ({ ...trend,
             complexityResults: trend.complexityResults.map(normalizeComplexity),
         })),
@@ -228,7 +261,120 @@ export async function weeklyStudy(params: StudyFilters): Promise<{ data: WeeklyS
             causes: point.causes.map(cause => ({ ...cause, count: Number(cause.count) })) })),
         latest: latest && { ...latest, graded: Number(latest.graded), correct: Number(latest.correct),
             wrong: Number(latest.wrong), priorGraded: Number(latest.priorGraded), priorCorrect: Number(latest.priorCorrect) }
-    } }
+    }
+}
+
+export async function weeklyStudy(params: StudyFilters): Promise<{ data: WeeklyStudy }> {
+    const response: { data: WeeklyStudy } = await request({ url: '/api/practice/weekly-study', params })
+    return { data: normalizeWeeklyStudy(response.data) }
+}
+
+export interface ReportShare { token: string; path: string; expireDays: number }
+
+/** 教师签发家长报告只读分享链接，可指定有效天数。 */
+export function shareReport(params: StudyFilters, days = 30): Promise<{ data: ReportShare }> {
+    return request({ url: '/api/practice/report-share', method: 'post', params: { ...params, days } })
+}
+
+/** 家长免登录读取分享报告。 */
+export async function sharedReport(token: string): Promise<{ data: { studentName: string; period: string; report: WeeklyStudy } }> {
+    const response: { data: { studentName: string; period: string; report: WeeklyStudy } } =
+        await request({ url: `/api/public/report/${token}` })
+    return { data: { studentName: response.data.studentName, period: response.data.period,
+        report: normalizeWeeklyStudy(response.data.report) } }
+}
+
+export interface ReportCode { code: string; studentId: string | number; period: string; subject?: string | null }
+
+/** 教师生成或查看学生家长访问码，reset 为真时停用旧码并重建。 */
+export function createReportCode(params: { studentId?: string; period?: string; subject?: string; reset?: boolean }): Promise<{ data: ReportCode }> {
+    return request({ url: '/api/practice/report-code', method: 'post', params })
+}
+
+/** 家长凭六位访问码免登录读取报告。 */
+export async function reportByCode(code: string): Promise<{ data: { studentName: string; period: string; report: WeeklyStudy } }> {
+    const response: { data: { studentName: string; period: string; report: WeeklyStudy } } =
+        await request({ url: `/api/public/report/code/${encodeURIComponent(code)}` })
+    return { data: { studentName: response.data.studentName, period: response.data.period,
+        report: normalizeWeeklyStudy(response.data.report) } }
+}
+
+export type FollowupKind = 'code' | 'token'
+export type FollowupEvent = 'view' | 'action' | 'review'
+export type FollowupResultCode = 'done' | 'partial' | 'none'
+
+export interface ReportFollowupAction { text: string; at: string | null }
+export interface ReportFollowupReview { result: string; text: string | null; at: string | null }
+/** 家长报告回执：已读时间、家庭约定与周末回顾，数字字段统一归一化成 number。 */
+export interface ReportFollowupState {
+    viewedAt: string | null
+    viewCount: number
+    action: ReportFollowupAction | null
+    review: ReportFollowupReview | null
+    periodKey: string
+    periodLabel: string
+    subject: string
+    subjectName: string
+}
+export interface ReportFollowupSummary {
+    periods: number; viewed: number; actioned: number; reviewed: number; doneRate: number | null
+}
+export interface ReportFollowupHistory {
+    studentName: string
+    windowDays: number
+    summary: ReportFollowupSummary
+    items: ReportFollowupState[]
+}
+export interface ReportFollowupPayload {
+    kind: FollowupKind
+    credential: string
+    event: FollowupEvent
+    text?: string
+    result?: FollowupResultCode
+}
+export interface ReportFollowupQuery { kind: FollowupKind; credential: string }
+export interface ReportFollowupHistoryQuery extends ReportFollowupQuery { limit?: number; subject?: string }
+export interface TeacherFollowupQuery { studentId?: string; period?: string; week?: string; subject?: string }
+
+function normalizeFollowupState(row: ReportFollowupState): ReportFollowupState {
+    return { ...row,
+        viewedAt: row.viewedAt || null,
+        viewCount: Number(row.viewCount ?? 0),
+        action: row.action && { text: row.action.text, at: row.action.at || null },
+        review: row.review && { result: row.review.result, text: row.review.text || null,
+            at: row.review.at || null } }
+}
+
+/** 家长回执写入：event=view 记已读，action 记家庭约定，review 记周末回顾。 */
+export async function reportFollowup(payload: ReportFollowupPayload): Promise<{ data: ReportFollowupState }> {
+    const response: { data: ReportFollowupState } = await request({
+        url: '/api/public/report/followup', method: 'post', data: payload })
+    return { data: normalizeFollowupState(response.data) }
+}
+
+/** 读取当前报告的回执状态。 */
+export async function reportFollowupState(params: ReportFollowupQuery): Promise<{ data: ReportFollowupState }> {
+    const response: { data: ReportFollowupState } = await request({ url: '/api/public/report/followup', params })
+    return { data: normalizeFollowupState(response.data) }
+}
+
+/** 读取该生近 N 条回执，默认 8 条。 */
+export async function reportFollowupHistory(params: ReportFollowupHistoryQuery): Promise<{ data: ReportFollowupHistory }> {
+    const response: { data: ReportFollowupHistory } = await request({
+        url: '/api/public/report/followup/history', params })
+    const data = response.data
+    const summary = data.summary
+    return { data: { studentName: data.studentName, windowDays: Number(data.windowDays ?? 0),
+        summary: { periods: Number(summary?.periods ?? 0), viewed: Number(summary?.viewed ?? 0),
+            actioned: Number(summary?.actioned ?? 0), reviewed: Number(summary?.reviewed ?? 0),
+            doneRate: rateOrNull(summary?.doneRate) },
+        items: (data.items || []).map(normalizeFollowupState) } }
+}
+
+/** 教师端读取同一份回执，需要登录态。 */
+export async function teacherReportFollowup(params: TeacherFollowupQuery): Promise<{ data: ReportFollowupState }> {
+    const response: { data: ReportFollowupState } = await request({ url: '/api/practice/report-followup', params })
+    return { data: normalizeFollowupState(response.data) }
 }
 
 export function weeklyStudyPlan(params: StudyFilters, generate = false): Promise<{ data: WeeklyPlan }> {

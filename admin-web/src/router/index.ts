@@ -106,6 +106,20 @@ const routes: RouteRecordRaw[] = [
         ],
     },
 
+    // ==================== 家长报告分享（免登录只读） ====================
+    {
+        path: '/report/access',
+        name: 'ReportAccess',
+        component: () => import('@/views/report/ReportAccess.vue'),
+        meta: { title: '查看学习报告', public: true },
+    },
+    {
+        path: '/report/share',
+        name: 'ReportShare',
+        component: () => import('@/views/report/SharedReport.vue'),
+        meta: { title: '学习报告', public: true },
+    },
+
     // ==================== 404 ====================
     {
         path: '/:pathMatch(.*)*',
@@ -138,6 +152,20 @@ const directRoutes: Record<string, readonly string[]> = {
     '/finance/access': [...staff, ROLE.STUDENT],
 }
 
+const SESSION_KEYS = ['token', 'userId', 'userName', 'role', 'tenantId', 'tenantName', 'userType']
+
+function clearSession() {
+    SESSION_KEYS.forEach(key => localStorage.removeItem(key))
+}
+
+/** 401 或明确的登录失效提示才算会话过期，403 属于“已登录但越权”，不应清空会话 */
+function isSessionExpired(error: unknown) {
+    const status = (error as { response?: { status?: number } })?.response?.status
+    if (status === 401) return true
+    const message = error instanceof Error ? error.message : ''
+    return message.includes('登录已失效') || message.includes('登录会话已失效')
+}
+
 router.beforeEach(async (to) => {
     const token = localStorage.getItem('token')
     const isLoggedIn = !!token
@@ -146,12 +174,20 @@ router.beforeEach(async (to) => {
         return '/login'
     }
 
+    if (to.meta.public) return true
+
     if (isLoggedIn) {
         const permissionStore = usePermissionStore()
         try { await permissionStore.load(token) }
-        catch {
+        catch (error) {
             if (localStorage.getItem('token') !== token) return false
-            return to.path === '/finance/access' ? true : '/finance/access'
+            // 登录失效：清空本地会话回登录页，避免停留在需要权限的空页面上
+            if (isSessionExpired(error)) {
+                clearSession()
+                return { path: '/login', replace: true }
+            }
+            // 权限数据暂时取不到（网络或服务异常）时放行，由页面自行提示，不把用户锁进重定向
+            return true
         }
         if (localStorage.getItem('token') !== token) return false
         const role = permissionStore.role
