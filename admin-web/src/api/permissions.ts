@@ -18,7 +18,6 @@ export interface FeatureItem {
 }
 export interface EffectivePermissions {
   role?: string
-  role?: string
   hiddenPages: string[]
   readOnlyPages: string[]
   publishNotices: boolean

@@ -34,21 +34,21 @@ const routes: RouteRecordRaw[] = [
             { path: 'dashboard', name: 'Dashboard', component: () => import('@/views/dashboard/index.vue'), meta: { title: '控制台', requiresAuth: true } },
 
             // 机构管理
-            { path: 'tenant/cooperation', component: () => import('@/views/tenant/CooperationReview.vue'), meta: { title: '合作注册审核', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'tenant/cooperation', component: () => import('@/views/tenant/CooperationReview.vue'), meta: { title: '合作注册审核', requiresAuth: true, platformOnly: true } },
             { path: 'finance/cooperation', component: () => import('@/views/finance/Cooperation.vue'), meta: { title: '机构合作', requiresAuth: true } },
             { path: 'tenant-management', redirect: { name: 'Tenant' } },
-            { path: 'tenant', name: 'Tenant', component: () => import('@/views/tenant/index.vue'), meta: { title: '机构管理', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'tenant', name: 'Tenant', component: () => import('@/views/tenant/index.vue'), meta: { title: '机构管理', requiresAuth: true, platformOnly: true } },
 
             // 用户管理
-            { path: 'user', name: 'User', component: () => import('@/views/system/user/index.vue'), meta: { title: '用户管理', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'user', name: 'User', component: () => import('@/views/system/user/index.vue'), meta: { title: '用户管理', requiresAuth: true, platformOnly: true } },
 
             // 角色管理
-            { path: 'system/ai-runtime', component: () => import('@/views/system/AiRuntime.vue'), meta: { title: 'AI 运行设置', requiresAuth: true, platformOnly: true, platformOnly: true } },
-            { path: 'permissions', component: () => import('@/views/system/role/Permissions.vue'), meta: { title: '功能权限', requiresAuth: true, platformOnly: true, platformOnly: true } },
-            { path: 'role', name: 'Role', component: () => import('@/views/system/role/index.vue'), meta: { title: '角色管理', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'system/ai-runtime', component: () => import('@/views/system/AiRuntime.vue'), meta: { title: 'AI 运行设置', requiresAuth: true, platformOnly: true } },
+            { path: 'permissions', component: () => import('@/views/system/role/Permissions.vue'), meta: { title: '功能权限', requiresAuth: true, platformOnly: true } },
+            { path: 'role', name: 'Role', component: () => import('@/views/system/role/index.vue'), meta: { title: '角色管理', requiresAuth: true, platformOnly: true } },
 
             // 知识点管理
-            { path: 'knowledge', name: 'Knowledge', component: () => import('@/views/knowledge/index.vue'), meta: { title: '知识点管理', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'knowledge', name: 'Knowledge', component: () => import('@/views/knowledge/index.vue'), meta: { title: '知识点管理', requiresAuth: true, platformOnly: true } },
 
             // ==================== 试卷管理（exam） ====================
             { path: 'exam/assembly', name: 'ExamAssembly', component: () => import('@/views/exam/assembly/index.vue'), meta: { title: '智能组卷', requiresAuth: true } },
@@ -91,12 +91,12 @@ const routes: RouteRecordRaw[] = [
             { path: 'finance/fee', name: 'FinanceFee', component: () => import('@/views/finance/Fee.vue'), meta: { title: '收费标准', requiresAuth: true } },
             { path: 'finance/account', redirect: { name: 'FinanceFee' } },
             { path: 'finance/access', name: 'FinanceAccess', component: () => import('@/views/finance/Access.vue'), meta: { title: '充值与使用权限', requiresAuth: true } },
-            { path: 'finance/ai-cost', component: () => import('@/views/finance/AiCost.vue'), meta: { title: 'AI 成本核算', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'finance/ai-cost', component: () => import('@/views/finance/AiCost.vue'), meta: { title: 'AI 成本核算', requiresAuth: true, platformOnly: true } },
             { path: 'finance/record', name: 'FinanceRecord', component: () => import('@/views/finance/Record.vue'), meta: { title: '收费记录', requiresAuth: true } },
 
             // 机构设置
             { path: 'settings/info', name: 'SettingsInfo', component: () => import('@/views/settings/Info.vue'), meta: { title: '基本信息', requiresAuth: true } },
-            { path: 'settings/package', name: 'SettingsPackage', component: () => import('@/views/settings/Package.vue'), meta: { title: '机构容量配置', requiresAuth: true, platformOnly: true, platformOnly: true } },
+            { path: 'settings/package', name: 'SettingsPackage', component: () => import('@/views/settings/Package.vue'), meta: { title: '机构容量配置', requiresAuth: true, platformOnly: true } },
 
             // 复习任务（学生端）
             { path: 'review', name: 'Review', component: () => import('@/views/review/StudyPlan.vue'), meta: { title: '复习任务', requiresAuth: true } },

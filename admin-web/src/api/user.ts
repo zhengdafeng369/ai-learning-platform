@@ -5,6 +5,7 @@ import request from '@/utils/request'
 /** 后端统一响应结构 */
 interface ApiResponse<T = any> {
     code: number
+    msg?: string
     message: string
     data: T
 }
