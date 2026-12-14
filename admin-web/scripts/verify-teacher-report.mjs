@@ -4,6 +4,7 @@
 // 未探测到远程调试端口时会自动拉起 headless Chrome，脚本结束时自动回收进程与临时 profile。
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -35,6 +36,32 @@ function record(name, ok, detail) {
 // 同步阻塞，仅用于清理阶段等待子进程退出
 function blockSleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+// 后端编译会触发 devtools 热重启，重启窗口内登录必然失败。先探测端口，避免把重启误判成用例失败。
+async function waitForBackend(host, port, attempts = 30, interval = 1000) {
+  for (let i = 1; i <= attempts; i++) {
+    const ready = await new Promise(resolve => {
+      const socket = connect({ host, port })
+      const finish = value => { socket.removeAllListeners(); socket.destroy(); resolve(value) }
+      socket.setTimeout(1000, () => finish(false))
+      socket.once('connect', () => finish(true))
+      socket.once('error', () => finish(false))
+    })
+    if (ready) {
+      if (i > 1) console.log(`INFO | 后端第 ${i} 次探测就绪 | ${host}:${port}`)
+      return true
+    }
+    if (i === 1) console.log(`INFO | 等待后端就绪 | ${host}:${port}`)
+    await sleep(interval)
+  }
+  return false
+}
+
+const apiHost = new URL(API)
+if (!await waitForBackend(apiHost.hostname, Number(apiHost.port || (apiHost.protocol === 'https:' ? 443 : 80)))) {
+  console.log(`FATAL | 后端 30 秒内未就绪 | ${API}`)
+  process.exit(3)
 }
 
 let chromeProc = null

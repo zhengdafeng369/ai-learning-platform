@@ -125,7 +125,7 @@ describe('家长分享页 · 已读上报', () => {
     await flushPromises()
 
     expect(mock.reportFollowup).toHaveBeenCalledTimes(1)
-    expect(mock.reportFollowup).toHaveBeenCalledWith({ kind: 'code', credential: '826431', event: 'view' })
+    expect(mock.reportFollowup).toHaveBeenCalledWith({ kind: 'code', credential: '826431', event: 'view' }, { silent: true })
     expect(wrapper.find('.report-sheet').exists()).toBe(true)
 
     wrapper.unmount()

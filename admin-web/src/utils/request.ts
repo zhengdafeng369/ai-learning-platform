@@ -6,6 +6,13 @@ const request = axios.create({
     timeout: 30000
 })
 
+// 调用方传 silent 可关闭全局错误提示（如后台静默上报已读），失败仍会 reject 交由调用方处理。
+declare module 'axios' {
+    interface AxiosRequestConfig {
+        silent?: boolean
+    }
+}
+
 // 将会话凭证交给后端认证，日志只记录请求关联信息。
 request.interceptors.request.use(
     (config) => {
@@ -98,7 +105,7 @@ request.interceptors.response.use(
             const message = typeof reason === 'string' && accessDenied.test(reason.trim())
                 ? accessDeniedMessage(response.config.url) : reason
             reportFailure(response.config, response.status, response.headers['x-trace-id'])
-            if (!isLoginRequest(response.config.url)) ElMessage.error(message)
+            if (!isLoginRequest(response.config.url) && !response.config.silent) ElMessage.error(message)
             return Promise.reject(new Error(message))
         }
         return res
@@ -125,7 +132,7 @@ request.interceptors.response.use(
         // 文件下载类请求（responseType=blob，如题目切片图片）由调用方自行处理失败状态，
         // 不弹全局错误提示，避免"切片未生成"这类正常边界情况刷屏红条。
         const isBlobDownload = error.config?.responseType === 'blob'
-        if (!isLoginRequest(error.config?.url) && !isBlobDownload) ElMessage.error(message)
+        if (!isLoginRequest(error.config?.url) && !isBlobDownload && !error.config?.silent) ElMessage.error(message)
         return Promise.reject(error)
     }
 )

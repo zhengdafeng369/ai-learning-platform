@@ -203,7 +203,7 @@ async function markViewed() {
   if (!followupCredential.value) return
   try {
     const { data } = await reportFollowup({
-      kind: followupKind.value, credential: followupCredential.value, event: 'view' })
+      kind: followupKind.value, credential: followupCredential.value, event: 'view' }, { silent: true })
     followupState.value = data
   } catch { /* 已读上报失败不打扰家长 */ }
 }

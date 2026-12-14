@@ -346,9 +346,9 @@ function normalizeFollowupState(row: ReportFollowupState): ReportFollowupState {
 }
 
 /** 家长回执写入：event=view 记已读，action 记家庭约定，review 记周末回顾。 */
-export async function reportFollowup(payload: ReportFollowupPayload): Promise<{ data: ReportFollowupState }> {
+export async function reportFollowup(payload: ReportFollowupPayload, options?: { silent?: boolean }): Promise<{ data: ReportFollowupState }> {
     const response: { data: ReportFollowupState } = await request({
-        url: '/api/public/report/followup', method: 'post', data: payload })
+        url: '/api/public/report/followup', method: 'post', data: payload, silent: options?.silent })
     return { data: normalizeFollowupState(response.data) }
 }
 
