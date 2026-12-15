@@ -220,6 +220,33 @@ ESSAY_SAMPLES=backend/scripts/essay-pilot-edge-samples.json node backend/scripts
 
 **五轮最终结果**：边界组 4 篇 × 3 次 = 12 次调用**全部通过**，四篇偏移均为 0，退出码 0；主样例 9 次调用偏移 ≤0.5、档位不变。四类异常输入（空白、非英语、字数严重不足、严重偏题）都稳定落在 0 分或封顶分，并给出对应说明。
 
+### 六轮：离线校准工具（数据未到位）
+
+「分数与教师一致」是唯一还没验证的门槛。原计划用公开语料做相对校准，但**本机无法下载此类数据集**，实测：
+
+```
+https://huggingface.co                  → 000（不可达）
+https://datasets-server.huggingface.co  → 000（不可达）
+https://raw.githubusercontent.com       → 301（可达）
+```
+
+带人工评分的作文语料（PERSUADE、wi_locness、ELLIPSE）主要托管在 HuggingFace；口径最贴合的 CSEE（29 所高中、13,372 篇、教师按高考标准评分）论文中明确为私有数据集。**因此没有可用的公开替代品**，也不应把口径不同的语料硬套成「已校准」。
+
+已交付的是可复跑的校准工具，等数据到位即可跑：
+
+```bash
+CALIB_DATA=<文件> DASHSCOPE_API_KEY=<key> node backend/scripts/essay-calibrate.mjs
+CALIB_MODE=mock CALIB_DATA=<文件> node backend/scripts/essay-calibrate.mjs   # 离线自检
+```
+
+- 数据格式：JSON 数组或 CSV，必需 `id`、`text`、`humanScore`、`fullScore`，可选 `stage`、`prompt`、`keyPoints`、`minWords`、`bands`；
+- 输出：逐篇「人工分 / 模型分 / 偏差」与汇总的**平均偏差**（正=模型偏松）、**平均绝对偏差**、**Spearman 等级相关**，写 `/tmp/essay-calibration.json`；
+- 只读语料、只调模型，**不写数据库**，避免外部数据污染真实学生口径。
+
+为控制两套实现漂移，模板填充、分数与档位归一、契约校验、模型调用、Spearman 已抽到 `essay-review-lib.mjs`，试点脚本与校准脚本共用；试点脚本重构后离线自检产物与重构前逐字段一致（9.8 / 9.8 / 16.3）。
+
+**这条工具的局限要写在前面**：若人工分口径与本项目五档标准不同，Spearman 只能证明「排序同向」，不能证明「档位一致」；真正的绝对校准仍需要本地教师评分样本。
+
 
 ## 九、原始计划中的下一步（保留）
 
