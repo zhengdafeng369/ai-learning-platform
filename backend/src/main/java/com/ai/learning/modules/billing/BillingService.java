@@ -203,6 +203,79 @@ public class BillingService {
         else db.update("DELETE FROM t_access_exemption WHERE audience = ? AND target_id = ?", audience, id);
     }
 
+    public record Member(String id, String name, String role, String state, String source, LocalDate validUntil) {}
+
+    public record MemberOrganization(Long id, String name, int status, LocalDate subscriptionUntil) {}
+
+    public record MemberOverview(MemberOrganization organization, List<Member> members) {}
+
+    private record RawMember(String id, String name, String role, LocalDateTime created, LocalDate paidUntil,
+                             LocalDate trialUntil, boolean exempt, LocalDate grantUntil) {}
+
+    /**
+     * 只读概览：机构管理员看本机构成员，平台管理员需显式指定机构。
+     * 判定顺序与 access() 保持一致（临时试用 > 免收费/无需付费 > 已缴费 > 新用户试用 > 已过期）。
+     */
+    public MemberOverview members(Long requestedTenant, String query) {
+        long tenant = managementScope();
+        if (tenant == 0) {
+            if (requestedTenant == null || requestedTenant <= 0) throw new BusinessException("请指定机构");
+            tenant = requestedTenant;
+        }
+        var org = db.query("""
+                SELECT id, tenant_name, status FROM t_tenant WHERE id = ? AND deleted = 0
+                """, (rs, n) -> new MemberOrganization(rs.getLong(1), rs.getString(2), rs.getInt(3), null), tenant)
+                .stream().findFirst().orElseThrow(() -> new BusinessException("机构不存在"));
+        MemberOrganization organization = new MemberOrganization(org.id(), org.name(), org.status(),
+                activePaymentEnd("INSTITUTION", tenant, LocalDate.now()));
+        String like = "%" + (query == null ? "" : query.trim()) + "%";
+        var found = db.query("""
+                SELECT u.id, u.user_name, u.role, u.create_time,
+                       p.end_date AS paid_until, g.end_date AS trial_until,
+                       x.target_id IS NOT NULL AS exempt, m.end_date AS grant_until
+                FROM t_user u
+                LEFT JOIN (SELECT audience, target_id, MAX(valid_until) AS end_date FROM t_access_payment
+                           WHERE valid_until >= CURDATE() GROUP BY audience, target_id) p
+                       ON p.audience = u.role AND p.target_id = u.id
+                LEFT JOIN (SELECT audience, target_id, MAX(DATE(expires_at)) AS end_date FROM t_access_trial_grant
+                           WHERE expires_at > NOW() GROUP BY audience, target_id) g
+                       ON g.audience = u.role AND g.target_id = u.id
+                LEFT JOIN t_access_exemption x ON x.audience = u.role AND x.target_id = u.id
+                LEFT JOIN (SELECT student_id, MAX(valid_until) AS end_date FROM t_student_month_grant
+                           WHERE tenant_id = ? AND valid_until >= CURDATE() GROUP BY student_id) m
+                       ON m.student_id = u.id
+                WHERE u.deleted = 0 AND u.status = 1 AND u.tenant_id = ? AND u.role IN ('STUDENT', 'TEACHER')
+                  AND u.user_name LIKE ?
+                ORDER BY u.role, u.user_name, u.id LIMIT 200
+                """, (rs, n) -> new RawMember(rs.getString("id"), rs.getString("user_name"), rs.getString("role"),
+                rs.getObject("create_time", LocalDateTime.class), rs.getObject("paid_until", LocalDate.class),
+                rs.getObject("trial_until", LocalDate.class), rs.getBoolean("exempt"),
+                rs.getObject("grant_until", LocalDate.class)), tenant, tenant, like);
+        var policies = new java.util.HashMap<String, Policy>();
+        LocalDate today = LocalDate.now();
+        List<Member> members = found.stream().map(row -> {
+            Policy rule = policies.computeIfAbsent(row.role(), key -> policy(0, key));
+            if (row.trialUntil() != null)
+                return new Member(row.id(), row.name(), row.role(), "trial", "临时试用", row.trialUntil());
+            if (row.exempt() || !rule.paymentRequired() || effectivePrice(rule).signum() == 0)
+                return new Member(row.id(), row.name(), row.role(), "free",
+                        row.exempt() ? "免收费" : "无需付费", null);
+            LocalDate paid = row.paidUntil();
+            String source = "个人缴费";
+            if (row.grantUntil() != null && (paid == null || row.grantUntil().isAfter(paid))) {
+                paid = row.grantUntil();
+                source = "机构开通";
+            }
+            if (paid != null) return new Member(row.id(), row.name(), row.role(), "paid", source, paid);
+            LocalDate trialUntil = row.created() == null ? null
+                    : row.created().toLocalDate().plusDays(rule.trialDays() - 1L);
+            if (rule.trialDays() > 0 && trialUntil != null && !today.isAfter(trialUntil))
+                return new Member(row.id(), row.name(), row.role(), "trial", "新用户试用", trialUntil);
+            return new Member(row.id(), row.name(), row.role(), "expired", "已过期", null);
+        }).toList();
+        return new MemberOverview(organization, members);
+    }
+
     public record TrialGrant(String audience, String targetId, String targetName, LocalDate expiresAt) {}
 
     /** 当前有效的平台临时试用；与收费规则里的「新用户试用」相互独立，判定时优先命中。 */

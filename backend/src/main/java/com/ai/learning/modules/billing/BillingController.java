@@ -81,6 +81,13 @@ public class BillingController extends BaseController {
         return success(billing.payments());
     }
 
+    /** 只读：本机构成员的会员概览。机构管理员只能看自己机构，平台管理员需传 tenantId。 */
+    @GetMapping("/members")
+    public Result<BillingService.MemberOverview> members(@RequestParam(required = false) Long tenantId,
+                                                         @RequestParam(required = false) String query) {
+        return success(billing.members(tenantId, query));
+    }
+
     /** 临时试用只保存到期日，到期前由 access() 按「临时试用」放行。 */
     public record TrialRequest(java.time.LocalDate expiresAt) {}
 

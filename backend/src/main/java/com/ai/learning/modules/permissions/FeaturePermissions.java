@@ -155,7 +155,8 @@ public class FeaturePermissions {
 
     private Feature feature(String path, String method) {
         // Keep login recovery, membership status and the tenant/student's own checkout accessible.
-        if (path.equals("/api/billing/me") || PATHS.match("/api/billing/recharge/mine/**", path)
+        if (path.equals("/api/billing/me") || path.equals("/api/billing/members")
+                || PATHS.match("/api/billing/recharge/mine/**", path)
                 || PATHS.match("/api/notices/**", path) && !("POST".equals(method) && path.equals("/api/notices"))
                 || path.equals("/api/practice/managed-students") || path.equals("/api/practice/open-subjects")) return null;
         for (Feature feature : Feature.values())
