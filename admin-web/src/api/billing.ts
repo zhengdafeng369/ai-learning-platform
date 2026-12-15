@@ -163,3 +163,12 @@ export function grantBillingTrial(audience: Audience, id: string, expiresAt: str
 export function revokeBillingTrial(audience: Audience, id: string) {
   return request({ url: `/api/billing/trial-grants/${audience}/${id}`, method: 'delete' })
 }
+
+export interface MemberRow { id: string; name: string; role: string; state: string; source: string; validUntil: string | null }
+export interface MemberOrganization { id: string; name: string; status: string; subscriptionUntil: string | null }
+export interface MemberOverview { organization: MemberOrganization; members: MemberRow[] }
+
+/** 只读：成员会员概览。机构管理员不传 tenantId 时，服务端按登录账号取本机构。 */
+export function billingMembers(tenantId?: string, query?: string): Promise<Response<MemberOverview>> {
+  return request({ url: '/api/billing/members', method: 'get', params: { tenantId, query } })
+}

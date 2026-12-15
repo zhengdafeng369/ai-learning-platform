@@ -43,6 +43,7 @@ const menuConfig: Record<string, MenuItem[]> = {
                 { path: '/finance/fee', meta: { title: '收费标准', icon: 'SetUp' } },
                 { path: '/finance/ai-cost', meta: { title: 'AI 成本核算', icon: 'DataAnalysis' } },
                 { path: '/finance/record', meta: { title: '充值审核', icon: 'List' } },
+                { path: '/finance/members', meta: { title: '成员会员', icon: 'User' } },
             ],
         },
         {
@@ -129,6 +130,7 @@ const menuConfig: Record<string, MenuItem[]> = {
                 { path: '/finance/fee', meta: { title: '收费标准', icon: 'SetUp' } },
                 { path: '/finance/record', meta: { title: '充值审核', icon: 'List' } },
                 { path: '/finance/access', meta: { title: '机构充值与续费', icon: 'Wallet' } },
+                { path: '/finance/members', meta: { title: '成员会员', icon: 'User' } },
             ],
         },
 
@@ -172,6 +174,7 @@ const menuConfig: Record<string, MenuItem[]> = {
                 { path: '/finance/fee', meta: { title: '收费标准', icon: 'SetUp' } },
                 { path: '/finance/record', meta: { title: '充值审核', icon: 'List' } },
                 { path: '/finance/access', meta: { title: '机构充值与续费', icon: 'Wallet' } },
+                { path: '/finance/members', meta: { title: '成员会员', icon: 'User' } },
             ],
         },
         institutionSettings,

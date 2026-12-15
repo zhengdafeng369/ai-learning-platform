@@ -48,6 +48,7 @@ public class FeaturePermissions {
         INSTITUTION_PROFILE("机构基本信息", "/settings/info", "/api/institution/profile"),
         COOPERATION("机构合作", "/finance/cooperation", "/api/billing/cooperation/**"),
         BILLING_CONFIG("收费设置", "/finance/fee", "/api/billing/**"),
+        MEMBERS("成员会员概览", "/finance/members", "/api/billing/members"),
         DASHBOARD("控制台", "/dashboard", "/api/dashboard/**"),
         KNOWLEDGE("知识点查询", "/knowledge", "/api/knowledge/**"),
         NOTICES("公告发布", "", "/api/notices");
@@ -178,7 +179,7 @@ public class FeaturePermissions {
 
     private boolean supports(String role, Feature feature) {
         return switch (feature) {
-            case PAYROLL, TEACHERS, BILLING_REVIEW, COOPERATION, INSTITUTION_PROFILE, BILLING_CONFIG, NOTICES -> "ADMIN".equals(role);
+            case PAYROLL, TEACHERS, BILLING_REVIEW, COOPERATION, INSTITUTION_PROFILE, BILLING_CONFIG, MEMBERS, NOTICES -> "ADMIN".equals(role);
             case STUDENTS, COURSE_RECORD, SCHEDULE, CLASSES, DASHBOARD -> !"STUDENT".equals(role);
             case MANUAL_GRADING -> !"STUDENT".equals(role);
             case QUESTION_BANK -> "TEACHER".equals(role);

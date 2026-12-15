@@ -259,7 +259,7 @@ public class BillingService {
                 return new Member(row.id(), row.name(), row.role(), "trial", "临时试用", row.trialUntil());
             if (row.exempt() || !rule.paymentRequired() || effectivePrice(rule).signum() == 0)
                 return new Member(row.id(), row.name(), row.role(), "free",
-                        row.exempt() ? "免收费" : "无需付费", null);
+                        row.exempt() ? "免收费" : "未启用收费", null);
             LocalDate paid = row.paidUntil();
             String source = "个人缴费";
             if (row.grantUntil() != null && (paid == null || row.grantUntil().isAfter(paid))) {

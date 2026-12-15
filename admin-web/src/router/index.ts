@@ -89,6 +89,7 @@ const routes: RouteRecordRaw[] = [
 
             // 收费管理
             { path: 'finance/fee', name: 'FinanceFee', component: () => import('@/views/finance/Fee.vue'), meta: { title: '收费标准', requiresAuth: true } },
+            { path: 'finance/members', name: 'FinanceMembers', component: () => import('@/views/finance/Members.vue'), meta: { title: '成员会员', requiresAuth: true } },
             { path: 'finance/account', redirect: { name: 'FinanceFee' } },
             { path: 'finance/access', name: 'FinanceAccess', component: () => import('@/views/finance/Access.vue'), meta: { title: '充值与使用权限', requiresAuth: true } },
             { path: 'finance/ai-cost', component: () => import('@/views/finance/AiCost.vue'), meta: { title: 'AI 成本核算', requiresAuth: true, platformOnly: true } },
@@ -149,6 +150,7 @@ const directRoutes: Record<string, readonly string[]> = {
     '/exam/upload': [...staff, ROLE.STUDENT],
     '/exam/result': [...staff, ROLE.STUDENT],
     '/finance/cooperation': [ROLE.ADMIN, ROLE.TENANT_ADMIN, 'INSTITUTION_ADMIN'],
+    '/finance/members': [ROLE.ADMIN, ROLE.TENANT_ADMIN, 'INSTITUTION_ADMIN'],
     '/finance/access': [...staff, ROLE.STUDENT],
 }
 
