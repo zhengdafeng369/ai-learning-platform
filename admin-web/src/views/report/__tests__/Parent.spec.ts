@@ -2,7 +2,7 @@ import { defineComponent, h, KeepAlive, nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { StudyBaseline, WeeklyStudy } from '@/api/exam'
+import type { LevelProfile, StudyBaseline, WeeklyStudy } from '@/api/exam'
 import ReportParent from '../Parent.vue'
 
 const mock = vi.hoisted(() => {
@@ -89,7 +89,26 @@ const actionEvidence = [
   { practiceId: 'practice-8', questionId: 'q-8-2', questionNo: '12', title: '周末练习卷' },
 ]
 
-function buildReport(options: { emptyWeakness?: boolean; baseline?: StudyBaseline | null } = {}): WeeklyStudy {
+/** 学科分层 fixture：数值按 @/api/exam 归一化后的结果构造（后端原始返回是字符串）。 */
+const levelProfileFixture: LevelProfile = {
+  level: 'middle',
+  confidence: 'high',
+  thresholds: { minValid: 8, minLevelSamples: 3, highConfidenceSample: 30, weakRateBelow: 70,
+    advancedRateAtLeast: 90, stabilityWindow: 5, stabilityMin: 3 },
+  typeRates: [{ type: '1', graded: 52, correct: 45, rate: 80 }],
+  difficultyCurve: [
+    { level: 1, graded: 7, correct: 7, rate: 88 },
+    { level: 2, graded: 9, correct: 7, rate: 75 },
+  ],
+  stability: { stable: 8, unstable: 4, insufficient: 2 },
+  stabilityScope: 'history',
+  sample: { graded: 76, wrong: 14 },
+  subjects: ['JHighSchool_Math'],
+}
+
+function buildReport(options: {
+  emptyWeakness?: boolean; baseline?: StudyBaseline | null; levelProfile?: LevelProfile | null
+} = {}): WeeklyStudy {
   const evidence = (list: typeof actionEvidence) => options.emptyWeakness ? [] : list
   const report: WeeklyStudy = {
     week: '2026-11-24',
@@ -147,6 +166,9 @@ function buildReport(options: { emptyWeakness?: boolean; baseline?: StudyBaselin
     ? { currentRate: 71, previousRate: 65, classRate: 63, classSize: 18, targetRate: 80, hasClassData: true }
     : options.baseline
   if (baseline) report.baseline = baseline
+  // 默认带学科分层；显式传 null 表示该科目不在白名单，后端未下发 levelProfile。
+  const levelProfile = options.levelProfile === undefined ? levelProfileFixture : options.levelProfile
+  if (levelProfile) report.levelProfile = levelProfile
   return report
 }
 
@@ -301,6 +323,77 @@ describe('家长报告页 · 基线对比', () => {
     expect(wrapper.find('.report-sheet').exists()).toBe(true)
     expect(wrapper.text()).not.toMatch(/NaN|undefined/)
     expect(wrapper.findAll('.toolbar-actions .el-button')).toHaveLength(actionLabels.length)
+
+    wrapper.unmount()
+  })
+})
+
+describe('家长报告页 · 学科分层', () => {
+  it('有 levelProfile 时展示分层标签、置信度、难度正确率、稳定度与样本量', async () => {
+    mock.weeklyStudy.mockResolvedValue({ data: buildReport() })
+
+    const wrapper = mountReport()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    const block = wrapper.find('.level-profile')
+    expect(block.exists()).toBe(true)
+    expect(block.find('h3').text()).toBe('学科分层')
+    expect(block.find('.tag').text()).toBe('中等')
+    expect(block.text()).toContain('判定置信度高')
+
+    const rows = block.findAll('.bar-row')
+    expect(rows.map(row => row.find('.bar-name').text())).toEqual(['简单题', '中档题'])
+    expect(rows.map(row => row.find('.bar-value').text())).toEqual(['88%', '75%'])
+    expect(block.text()).toContain('8 个知识点稳定')
+    expect(block.text()).toContain('4 个不稳定')
+    expect(block.text()).toContain('2 个样本不足')
+    expect(block.text()).toContain('76 题有效作答')
+    // 判定线来自 thresholds，让分档口径可追溯。
+    expect(block.find('.block-note').text()).toContain('低于 70%')
+    expect(block.find('.block-note').text()).toContain('不低于 90%')
+
+    wrapper.unmount()
+  })
+
+  it('levelProfile 缺失时整块不渲染，页面不报错', async () => {
+    mock.weeklyStudy.mockResolvedValue({ data: buildReport({ levelProfile: null }) })
+
+    const wrapper = mountReport()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('.level-profile').exists()).toBe(false)
+    expect(wrapper.find('.report-sheet').exists()).toBe(true)
+    expect(wrapper.find('.baseline-block').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('学科分层')
+    expect(wrapper.text()).not.toMatch(/NaN|undefined/)
+
+    wrapper.unmount()
+  })
+
+  it('难度曲线缺少某一档时该档显示「—」', async () => {
+    mock.weeklyStudy.mockResolvedValue({ data: buildReport({ levelProfile: {
+      ...levelProfileFixture,
+      level: 'weak',
+      confidence: 'low',
+      difficultyCurve: [{ level: 1, graded: 7, correct: 5, rate: 71 }],
+    } }) })
+
+    const wrapper = mountReport()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    const block = wrapper.find('.level-profile')
+    expect(block.find('.tag').text()).toBe('基础薄弱')
+    expect(block.text()).toContain('判定置信度低')
+    const rows = block.findAll('.bar-row')
+    expect(rows[0].find('.bar-value').text()).toBe('71%')
+    expect(rows[1].find('.bar-value').text()).toBe('—')
+    expect(block.text()).not.toMatch(/NaN|undefined/)
 
     wrapper.unmount()
   })

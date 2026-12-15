@@ -182,8 +182,34 @@ export interface WeekTrend {
     from: string; to: string; graded: number; correct: number; blank: number
     subjects: { subject: string; graded: number; correct: number; blank: number }[]
 }
+/** 学科分层档位：weak 基础薄弱 / middle 中等 / advanced 进阶 / unknown 样本不足。 */
+export type LevelTier = 'weak' | 'middle' | 'advanced' | 'unknown'
+export type LevelConfidence = 'high' | 'medium' | 'low'
+/** 判定口径：样本门槛、档位判定线与稳定度窗口，用于把结论口径追溯到具体数值。 */
+export interface LevelThresholds {
+    minValid: number; minLevelSamples: number; highConfidenceSample: number
+    weakRateBelow: number; advancedRateAtLeast: number
+    stabilityWindow: number; stabilityMin: number
+}
+export interface LevelTypeRate { type: string; graded: number; correct: number; rate: number }
+export interface LevelCurveRow { level: number; graded: number; correct: number; rate: number }
+export interface LevelStability { stable: number; unstable: number; insufficient: number }
+export interface LevelSample { graded: number; wrong: number }
+/** 学科分层画像：只在本学科白名单内下发，缺失时前端整块不渲染。 */
+export interface LevelProfile {
+    level: LevelTier
+    confidence: LevelConfidence
+    thresholds: LevelThresholds
+    typeRates: LevelTypeRate[]
+    difficultyCurve: LevelCurveRow[]
+    stability: LevelStability
+    stabilityScope: string
+    sample: LevelSample
+    subjects: string[]
+}
 export interface WeeklyStudy {
     week: string
+    levelProfile?: LevelProfile
     latestAnswerDate?: string | null
     subjects: string[]
     reviewEvidence?: { pointId: string; time: string; correct: boolean; variant: boolean; question: StudyEvidence }[]
@@ -231,11 +257,34 @@ function normalizeBaseline(baseline: StudyBaseline): StudyBaseline {
         targetRate: rateOrNull(baseline.targetRate), hasClassData: Boolean(baseline.hasClassData) }
 }
 
+/** 学科分层同样把数字字符串归一成 number，缺失的子结构原样保留。 */
+function normalizeLevelProfile(profile: LevelProfile): LevelProfile {
+    return { ...profile,
+        thresholds: profile.thresholds && { ...profile.thresholds,
+            minValid: Number(profile.thresholds.minValid),
+            minLevelSamples: Number(profile.thresholds.minLevelSamples),
+            highConfidenceSample: Number(profile.thresholds.highConfidenceSample),
+            weakRateBelow: Number(profile.thresholds.weakRateBelow),
+            advancedRateAtLeast: Number(profile.thresholds.advancedRateAtLeast),
+            stabilityWindow: Number(profile.thresholds.stabilityWindow),
+            stabilityMin: Number(profile.thresholds.stabilityMin) },
+        typeRates: (profile.typeRates || []).map(row => ({ ...row,
+            graded: Number(row.graded), correct: Number(row.correct), rate: Number(row.rate) })),
+        difficultyCurve: (profile.difficultyCurve || []).map(row => ({ ...row,
+            level: Number(row.level), graded: Number(row.graded), correct: Number(row.correct), rate: Number(row.rate) })),
+        stability: profile.stability && { ...profile.stability,
+            stable: Number(profile.stability.stable), unstable: Number(profile.stability.unstable),
+            insufficient: Number(profile.stability.insufficient) },
+        sample: profile.sample && { ...profile.sample,
+            graded: Number(profile.sample.graded), wrong: Number(profile.sample.wrong) } }
+}
+
 function normalizeWeeklyStudy(report: WeeklyStudy): WeeklyStudy {
     const latest = report.latest
     return { ...report,
         current: normalizeStudyPeriod(report.current), previous: normalizeStudyPeriod(report.previous),
         baseline: report.baseline && normalizeBaseline(report.baseline),
+        levelProfile: report.levelProfile && normalizeLevelProfile(report.levelProfile),
         subjectResults: report.subjectResults?.map(row => ({ ...row,
             graded: Number(row.graded), correct: Number(row.correct),
             blank: Number(row.blank), review: Number(row.review) })),

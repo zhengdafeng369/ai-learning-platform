@@ -122,6 +122,39 @@ const difficultySummary = computed(() => {
   if (hard == null) return '基础题掌握较稳，可继续巩固中等题。'
   return hard < 0.5 ? '基础题掌握较稳，主要失分在难题。' : '各难度表现均衡，可尝试提升题目复杂度。'
 })
+/** 学科分层：后端只对白名单科目下发 levelProfile，缺失时整块不渲染。 */
+const levelNames: Record<string, string> = { weak: '基础薄弱', middle: '中等', advanced: '进阶', unknown: '样本不足' }
+const confidenceNames: Record<string, string> = { high: '高', medium: '中', low: '低' }
+const levelProfile = computed(() => {
+  const data = report.value?.levelProfile
+  if (!data) return null
+  const curveOf = (level: number) => {
+    const row = (data.difficultyCurve || []).find(item => item.level === level)
+    const rate = row ? Number(row.rate) : Number.NaN
+    const known = Number.isFinite(rate)
+    return { text: known ? `${Math.round(rate)}%` : '—', width: known ? `${Math.round(rate)}%` : '0%',
+      tone: !known ? 'low' : rate >= 80 ? 'good' : rate >= 60 ? 'mid' : 'low',
+      count: row ? `${row.correct}/${row.graded} 题` : '' }
+  }
+  const thresholds = data.thresholds
+  const stability = data.stability
+  const sample = data.sample
+  const detail = [
+    stability ? `稳定度：${stability.stable} 个知识点稳定 · ${stability.unstable} 个不稳定 · ${stability.insufficient} 个样本不足` : '',
+    sample ? `样本量：${sample.graded} 题有效作答` : '',
+  ].filter(Boolean).join('　')
+  const basis = '按简单题与中档题正确率分档，样本不足时不下结论'
+  return {
+    name: levelNames[data.level] || '样本不足',
+    confidence: confidenceNames[data.confidence] || '低',
+    easy: curveOf(1),
+    middle: curveOf(2),
+    detail,
+    note: thresholds
+      ? `${basis}；本学科判定线：简单题正确率低于 ${thresholds.weakRateBelow}% 记为基础薄弱，中档题正确率不低于 ${thresholds.advancedRateAtLeast}% 记为进阶。`
+      : `${basis}。`,
+  }
+})
 const parentTips = computed(() => {
   const tips = ['先让孩子说出错在哪里，再查看标准答案，不直接代替完成。']
   weakPoints.value.slice(0, 2).forEach(point => {
@@ -467,6 +500,26 @@ onDeactivated(() => { active = false; revision++; followupRevision++ })
               <small class="bar-count">{{ row.correct }}/{{ row.total }}</small>
             </div>
           </div>
+        </div>
+        <div class="block level-profile" v-if="levelProfile">
+          <h3>学科分层</h3>
+          <p class="dimension-note">当前分层为<span class="tag">{{ levelProfile.name }}</span>，判定置信度{{ levelProfile.confidence }}。</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <span class="bar-name">简单题</span>
+              <div class="bar-track"><i :class="levelProfile.easy.tone" :style="{ width: levelProfile.easy.width }" /></div>
+              <b class="bar-value">{{ levelProfile.easy.text }}</b>
+              <small class="bar-count">{{ levelProfile.easy.count }}</small>
+            </div>
+            <div class="bar-row">
+              <span class="bar-name">中档题</span>
+              <div class="bar-track"><i :class="levelProfile.middle.tone" :style="{ width: levelProfile.middle.width }" /></div>
+              <b class="bar-value">{{ levelProfile.middle.text }}</b>
+              <small class="bar-count">{{ levelProfile.middle.count }}</small>
+            </div>
+          </div>
+          <p v-if="levelProfile.detail" class="dimension-note">{{ levelProfile.detail }}</p>
+          <p class="block-note">{{ levelProfile.note }}</p>
         </div>
       </section>
 

@@ -2,7 +2,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReportFollowupHistory, ReportFollowupState, WeeklyStudy } from '@/api/exam'
+import type { LevelProfile, ReportFollowupHistory, ReportFollowupState, WeeklyStudy } from '@/api/exam'
 import SharedReport from '../SharedReport.vue'
 
 const mock = vi.hoisted(() => {
@@ -75,8 +75,25 @@ const state = (overrides: Partial<ReportFollowupState> = {}): ReportFollowupStat
   ...overrides,
 })
 
-function buildReport(): WeeklyStudy {
-  return {
+/** 学科分层 fixture：数值按 @/api/exam 归一化后的结果构造（后端原始返回是字符串）。 */
+const levelProfileFixture: LevelProfile = {
+  level: 'advanced',
+  confidence: 'medium',
+  thresholds: { minValid: 8, minLevelSamples: 3, highConfidenceSample: 30, weakRateBelow: 70,
+    advancedRateAtLeast: 90, stabilityWindow: 5, stabilityMin: 3 },
+  typeRates: [{ type: '1', graded: 10, correct: 9, rate: 90 }],
+  difficultyCurve: [
+    { level: 1, graded: 4, correct: 4, rate: 100 },
+    { level: 2, graded: 6, correct: 5, rate: 83 },
+  ],
+  stability: { stable: 6, unstable: 1, insufficient: 1 },
+  stabilityScope: 'history',
+  sample: { graded: 12, wrong: 2 },
+  subjects: ['JHighSchool_Math'],
+}
+
+function buildReport(options: { levelProfile?: LevelProfile | null } = {}): WeeklyStudy {
+  const report: WeeklyStudy = {
     week: '2026-12-14',
     latestAnswerDate: '2026-12-15',
     subjects: ['JHighSchool_Math'],
@@ -97,12 +114,16 @@ function buildReport(): WeeklyStudy {
       causes: [{ name: '计算失误', count: 2 }], evidence: [] }],
     latest: null,
   }
+  // 默认带学科分层；显式传 null 表示该科目不在白名单，后端未下发 levelProfile。
+  const levelProfile = options.levelProfile === undefined ? levelProfileFixture : options.levelProfile
+  if (levelProfile) report.levelProfile = levelProfile
+  return report
 }
 
 /** 报告与已读回执都成功，用来把用例聚焦在约定、回顾与历史上。 */
-function stubLoadedPage(followup: ReportFollowupState = state()) {
+function stubLoadedPage(followup: ReportFollowupState = state(), report: WeeklyStudy = buildReport()) {
   mock.reportByCode.mockResolvedValue({
-    data: { studentName: '张小明', period: 'week', report: buildReport() },
+    data: { studentName: '张小明', period: 'week', report },
   })
   mock.reportFollowup.mockResolvedValue({ data: followup })
 }
@@ -286,6 +307,45 @@ describe('家长分享页 · 历史约定', () => {
 
     expect(wrapper.find('.followup-item').exists()).toBe(false)
     expect(wrapper.find('.followup-empty').text()).toBe('还没有历史约定，本周可以先定一个')
+
+    wrapper.unmount()
+  })
+})
+
+describe('家长分享页 · 学科分层', () => {
+  it('有 levelProfile 时展示分层标签、置信度、难度正确率、稳定度与样本量', async () => {
+    stubLoadedPage()
+
+    const wrapper = mountReport()
+    await flushPromises()
+
+    const block = wrapper.find('.level-profile')
+    expect(block.exists()).toBe(true)
+    expect(block.find('h3').text()).toBe('学科分层')
+    expect(block.find('.tag').text()).toBe('进阶')
+    expect(block.text()).toContain('判定置信度中')
+
+    const rows = block.findAll('.bar-row')
+    expect(rows.map(row => row.find('.bar-name').text())).toEqual(['简单题', '中档题'])
+    expect(rows.map(row => row.find('.bar-value').text())).toEqual(['100%', '83%'])
+    expect(block.text()).toContain('6 个知识点稳定')
+    expect(block.text()).toContain('12 题有效作答')
+    expect(block.find('.block-note').text()).toContain('低于 70%')
+    expect(block.find('.block-note').text()).toContain('不低于 90%')
+
+    wrapper.unmount()
+  })
+
+  it('levelProfile 缺失时整块不渲染，报告主体不受影响', async () => {
+    stubLoadedPage(state(), buildReport({ levelProfile: null }))
+
+    const wrapper = mountReport()
+    await flushPromises()
+
+    expect(wrapper.find('.level-profile').exists()).toBe(false)
+    expect(wrapper.find('.report-sheet').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('学科分层')
+    expect(wrapper.text()).not.toMatch(/NaN|undefined/)
 
     wrapper.unmount()
   })
