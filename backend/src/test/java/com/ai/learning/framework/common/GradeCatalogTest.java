@@ -44,6 +44,18 @@ class GradeCatalogTest {
     }
 
     @Test
+    void knowledgeLabelsRoundTrip() {
+        assertEquals("八年级", GradeCatalog.knowledgeLabel("初中二年级"));
+        assertEquals("高一", GradeCatalog.knowledgeLabel("高中一年级"));
+        assertEquals("一年级", GradeCatalog.knowledgeLabel("小学一年级"));
+        assertEquals("八年级", GradeCatalog.knowledgeLabel("八年级"));
+        assertEquals("初中二年级", GradeCatalog.fromKnowledgeLabel("八年级"));
+        assertEquals("高中三年级", GradeCatalog.fromKnowledgeLabel("高三"));
+        assertEquals("小学六年级", GradeCatalog.fromKnowledgeLabel("六年级"));
+        assertNull(GradeCatalog.knowledgeLabel(null));
+    }
+
+    @Test
     void blankBecomesNull() {
         assertNull(GradeCatalog.normalize(null));
         assertNull(GradeCatalog.normalize(""));

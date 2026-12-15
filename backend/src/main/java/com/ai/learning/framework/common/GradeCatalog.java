@@ -3,6 +3,7 @@ package com.ai.learning.framework.common;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 年级目录：小学 / 初中 / 高中三段共 12 个组合值，例如「小学三年级」「初中一年级」。
@@ -26,6 +27,17 @@ public final class GradeCatalog {
             Map.entry("初一", "初中一年级"), Map.entry("初二", "初中二年级"), Map.entry("初三", "初中三年级"),
             Map.entry("高一", "高中一年级"), Map.entry("高二", "高中二年级"), Map.entry("高三", "高中三年级"));
 
+    /** 知识库与教材使用的年级写法：小学「一年级」、初中「七年级」、高中「高一」。 */
+    private static final Map<String, String> KNOWLEDGE_LABELS = Map.ofEntries(
+            Map.entry("小学一年级", "一年级"), Map.entry("小学二年级", "二年级"),
+            Map.entry("小学三年级", "三年级"), Map.entry("小学四年级", "四年级"),
+            Map.entry("小学五年级", "五年级"), Map.entry("小学六年级", "六年级"),
+            Map.entry("初中一年级", "七年级"), Map.entry("初中二年级", "八年级"), Map.entry("初中三年级", "九年级"),
+            Map.entry("高中一年级", "高一"), Map.entry("高中二年级", "高二"), Map.entry("高中三年级", "高三"));
+
+    private static final Map<String, String> KNOWLEDGE_TO_GRADE = KNOWLEDGE_LABELS.entrySet().stream()
+            .collect(Collectors.toUnmodifiableMap(Map.Entry::getValue, Map.Entry::getKey));
+
     /** 班级与课程历史上使用的编码，统一转换为组合值。 */
     public static final Map<String, String> CODES = Map.ofEntries(
             Map.entry("G1", "小学一年级"), Map.entry("G2", "小学二年级"), Map.entry("G3", "小学三年级"),
@@ -45,5 +57,19 @@ public final class GradeCatalog {
         if (CODES.containsKey(value)) return CODES.get(value);
         if ("PRIMARY_5".equals(value)) return "小学五年级";
         return value;
+    }
+
+    /** 组合值转换成知识库与教材的写法：初中二年级 → 八年级，高中一年级 → 高一。 */
+    public static String knowledgeLabel(String grade) {
+        String value = normalize(grade);
+        return value == null ? null : KNOWLEDGE_LABELS.getOrDefault(value, value);
+    }
+
+    /** 知识库与教材的写法转换回组合值：八年级 → 初中二年级，高三 → 高中三年级。 */
+    public static String fromKnowledgeLabel(String label) {
+        if (label == null) return null;
+        String value = label.trim();
+        if (value.isEmpty()) return null;
+        return KNOWLEDGE_TO_GRADE.getOrDefault(value, normalize(value));
     }
 }
