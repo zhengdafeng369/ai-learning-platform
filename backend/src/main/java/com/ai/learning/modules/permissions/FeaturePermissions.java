@@ -47,8 +47,7 @@ public class FeaturePermissions {
                 "/api/billing/payments /api/billing/recharge/pending /api/billing/recharge/review-balance /api/billing/recharge/*/decision"),
         INSTITUTION_PROFILE("机构基本信息", "/settings/info", "/api/institution/profile"),
         COOPERATION("机构合作", "/finance/cooperation", "/api/billing/cooperation/**"),
-        BILLING_CONFIG("收费设置", "/finance/fee",
-                "/api/billing/** /api/finance/**"),
+        BILLING_CONFIG("收费设置", "/finance/fee", "/api/billing/**"),
         DASHBOARD("控制台", "/dashboard", "/api/dashboard/**"),
         KNOWLEDGE("知识点查询", "/knowledge", "/api/knowledge/**"),
         NOTICES("公告发布", "", "/api/notices");

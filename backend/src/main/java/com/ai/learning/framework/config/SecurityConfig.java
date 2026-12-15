@@ -87,7 +87,7 @@ public class SecurityConfig {
                 .antMatchers("/api/independent-teacher-invites/**").hasAuthority("STUDENT")
                 .antMatchers("/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/invite-quote", "/api/billing/recharge/mine/bind-invite").authenticated()
                 .antMatchers(HttpMethod.PUT, "/api/course/schedule/mine/*/leave").hasAuthority("STUDENT")
-                .antMatchers("/api/billing/**", "/api/finance/**", "/api/teacher/**",
+                .antMatchers("/api/billing/**", "/api/teacher/**",
                         "/api/course/schedule/payroll/**").hasAnyAuthority(MANAGERS)
                 .antMatchers(HttpMethod.GET, "/api/student/**", "/api/class-record/**").hasAnyAuthority(STAFF)
                 .antMatchers("/api/student/class/**").hasAnyAuthority(MANAGERS)
