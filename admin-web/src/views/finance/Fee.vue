@@ -4,8 +4,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import BillingConfiguration from './BillingConfiguration.vue'
 import { useUserStore } from '@/stores/modules/user'
 import {
-  billingContact, billingExemption, billingPolicy, billingTargets, rechargeLabel, rechargePlans, recordBillingPayment,
-  saveBillingContact, type Audience, type BillingContact, type BillingPolicy, type BillingTarget, type RechargePublication
+  billingAudiences, billingContact, billingExemption, billingPolicy, billingTargets, billingTrialGrants,
+  grantBillingTrial, rechargeLabel, rechargePlans, recordBillingPayment, revokeBillingTrial, saveBillingContact,
+  type Audience, type BillingContact, type BillingPolicy, type BillingTarget, type RechargePublication, type TrialGrant
 } from '@/api/billing'
 
 const user = useUserStore()
@@ -24,6 +25,43 @@ const publication = ref<RechargePublication>()
 const publishing = ref(false)
 const selectedPaymentPlan = computed(() => selected.value?.plans?.find(plan => Number(plan.months) === payment.months))
 const contactSaving = ref(false)
+const platformAdmin = computed(() => user.userInfo?.role === 'SUPER_ADMIN')
+const trials = ref<TrialGrant[]>([])
+const trialTargetId = ref('')
+const trialExpires = ref(trialDefaultExpiry())
+const trialSaving = ref(false)
+
+/** 默认发放 30 天，与收费方案里的新用户试用保持同一时间感。 */
+function trialDefaultExpiry() {
+  const date = new Date()
+  date.setDate(date.getDate() + 30)
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(date)
+}
+
+async function loadTrials() {
+  try { trials.value = (await billingTrialGrants()).data } catch { /* 请求层显示错误 */ }
+}
+
+async function grantTrial() {
+  if (!trialTargetId.value || !trialExpires.value || trialSaving.value) return
+  trialSaving.value = true
+  try {
+    await grantBillingTrial(audience.value, trialTargetId.value, trialExpires.value)
+    ElMessage.success('临时试用已发放')
+    trialTargetId.value = ''
+    await loadTrials()
+  } catch { /* 请求层显示错误 */ }
+  finally { trialSaving.value = false }
+}
+
+async function revokeTrial(row: TrialGrant) {
+  try {
+    await ElMessageBox.confirm(`撤销「${row.targetName || row.targetId}」的临时试用？撤销后立即按收费规则判定。`, '撤销临时试用')
+    await revokeBillingTrial(row.audience, row.targetId)
+    ElMessage.success('已撤销临时试用')
+    await loadTrials()
+  } catch { /* 取消或请求层显示错误 */ }
+}
 let sequence = 0
 let configurationRequest = 0
 
@@ -103,7 +141,7 @@ async function pay() {
   }
 }
 
-onMounted(() => { void reload(); void loadContact() })
+onMounted(() => { void reload(); void loadContact(); if (platformAdmin.value) void loadTrials() })
 watch(audience, () => { query.value = ''; targets.value = []; void reload() })
 </script>
 
@@ -150,6 +188,31 @@ watch(audience, () => { query.value = ''; targets.value = []; void reload() })
         </template>
       </el-table-column>
     </el-table>
+    <template v-if="platformAdmin">
+      <el-divider />
+      <h3>临时试用</h3>
+      <p class="help-text">给未缴费的收费对象临时开通，到期前按「临时试用」放行；同一对象再次发放会覆盖原到期日。与收费方案里的新用户试用相互独立。</p>
+      <el-space wrap>
+        <el-select v-model="trialTargetId" filterable clearable placeholder="选择收费对象" style="width:220px">
+          <el-option v-for="row in targets" :key="row.id" :label="row.name" :value="row.id" />
+        </el-select>
+        <el-date-picker v-model="trialExpires" type="date" value-format="YYYY-MM-DD" placeholder="到期日" style="width:160px" />
+        <el-button type="primary" :loading="trialSaving" :disabled="!trialTargetId || !trialExpires" @click="grantTrial">发放试用</el-button>
+      </el-space>
+      <p v-if="!targets.length" class="help-text">先在上方查询出对象名单，再从下拉中选择。</p>
+      <el-table :data="trials" empty-text="暂无生效中的临时试用" size="small">
+        <el-table-column prop="targetName" label="对象" />
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">{{ billingAudiences[row.audience as Audience] || row.audience }}</template>
+        </el-table-column>
+        <el-table-column prop="expiresAt" label="到期日" width="120" />
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="revokeTrial(row)">撤销</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
     <el-dialog v-model="paymentVisible" title="登记已收款项" width="460px" append-to-body>
       <p class="help-text">选择缴费周期后自动显示对应金额。核对实收金额后，填写银行或支付平台的交易流水号。</p>
       <el-form label-width="100px">

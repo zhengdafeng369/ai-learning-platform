@@ -80,4 +80,25 @@ public class BillingController extends BaseController {
     public Result<List<BillingService.Payment>> payments() {
         return success(billing.payments());
     }
+
+    /** 临时试用只保存到期日，到期前由 access() 按「临时试用」放行。 */
+    public record TrialRequest(java.time.LocalDate expiresAt) {}
+
+    @GetMapping("/trial-grants")
+    public Result<List<BillingService.TrialGrant>> trialGrants() {
+        return success(billing.trialGrants());
+    }
+
+    @PostMapping("/trial-grants/{audience}/{id}")
+    public Result<Void> grantTrial(@PathVariable String audience, @PathVariable Long id,
+                                   @RequestBody TrialRequest request) {
+        billing.grantTrial(audience, id, request == null ? null : request.expiresAt());
+        return success();
+    }
+
+    @DeleteMapping("/trial-grants/{audience}/{id}")
+    public Result<Void> revokeTrial(@PathVariable String audience, @PathVariable Long id) {
+        billing.revokeTrial(audience, id);
+        return success();
+    }
 }

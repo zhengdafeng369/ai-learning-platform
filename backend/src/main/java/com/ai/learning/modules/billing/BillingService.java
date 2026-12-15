@@ -199,6 +199,49 @@ public class BillingService {
         else db.update("DELETE FROM t_access_exemption WHERE audience = ? AND target_id = ?", audience, id);
     }
 
+    public record TrialGrant(String audience, String targetId, String targetName, LocalDate expiresAt) {}
+
+    /** 当前有效的平台临时试用；与收费规则里的「新用户试用」相互独立，判定时优先命中。 */
+    public List<TrialGrant> trialGrants() {
+        requirePlatform();
+        return db.query("""
+                SELECT g.audience, g.target_id, g.expires_at,
+                       COALESCE(u.user_name, t.tenant_name, '') AS target_name
+                FROM t_access_trial_grant g
+                LEFT JOIN t_user u ON g.audience <> 'INSTITUTION' AND u.id = g.target_id
+                LEFT JOIN t_tenant t ON g.audience = 'INSTITUTION' AND t.id = g.target_id
+                WHERE g.expires_at > NOW()
+                ORDER BY g.expires_at, g.audience, g.target_id LIMIT 100
+                """, (rs, n) -> new TrialGrant(rs.getString("audience"), rs.getString("target_id"),
+                rs.getString("target_name"), rs.getObject("expires_at", LocalDateTime.class).toLocalDate()));
+    }
+
+    /** 发放或顺延临时试用：到期日当天仍然有效，最长一年；同一对象重复发放覆盖原到期日。 */
+    @Transactional
+    public void grantTrial(String audience, Long id, LocalDate expiresAt) {
+        requirePlatform();
+        LocalDate today = LocalDate.now();
+        if (expiresAt == null || expiresAt.isBefore(today) || expiresAt.isAfter(today.plusDays(365))) {
+            throw new BusinessException("请选择今天起一年内的试用到期日");
+        }
+        verifyTarget(audience, id, false);
+        db.update("""
+                INSERT INTO t_access_trial_grant (audience, target_id, expires_at) VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at)
+                """, audience, id, expiresAt.atTime(23, 59, 59));
+    }
+
+    /** 撤销临时试用：到期前收回免收费，账号立即回到按收费规则判定。 */
+    @Transactional
+    public void revokeTrial(String audience, Long id) {
+        requirePlatform();
+        db.update("DELETE FROM t_access_trial_grant WHERE audience = ? AND target_id = ?", audience, id);
+    }
+
+    private void requirePlatform() {
+        if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理临时试用");
+    }
+
     @Transactional
     public void recordPayment(String audience, Long id, PaymentCommand command) {
         long tenant = verifyTarget(audience, id, true);

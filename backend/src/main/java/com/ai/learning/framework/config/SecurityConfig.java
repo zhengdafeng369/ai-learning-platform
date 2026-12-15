@@ -77,7 +77,8 @@ public class SecurityConfig {
                 .antMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .antMatchers(PERMIT_ALL_URLS).permitAll()
                 .antMatchers("/api/saas/**", "/api/role/**", "/api/user/add", "/api/user/update",
-                        "/api/user/detail", "/api/user/delete", "/api/user/page", "/api/user/roleList")
+                        "/api/user/detail", "/api/user/delete", "/api/user/page", "/api/user/roleList",
+                        "/api/billing/trial-grants/**")
                         .hasAuthority("SUPER_ADMIN")
                 .antMatchers("/api/institution/profile", "/api/institution/profile/**").hasAuthority("INSTITUTION_ADMIN")
                 .antMatchers("/api/knowledge/directory", "/api/knowledge/directory/**").hasAuthority("SUPER_ADMIN")

@@ -60,6 +60,12 @@
 
 学生套餐已发布且有效价格大于零时，可自愿购买或续费。账号是否被要求付费只决定访问权限，不阻止自愿购买。
 
+### 临时试用
+
+`GET /api/billing/trial-grants` 列出未到期的临时试用；`POST /api/billing/trial-grants/{audience}/{id}` 以 `{expiresAt}` 发放或顺延；`DELETE` 同一路径撤销。三个接口仅超级管理员可调用，`audience` 取 `STUDENT`、`TEACHER`、`INSTITUTION`。
+
+到期日必须落在今天起一年内，服务端按当天 `23:59:59` 保存，因此到期日当天仍然有效。临时试用优先于收费规则里的新用户试用，命中时 `GET /api/billing/me` 返回原因为「临时试用」并带到期日；撤销或到期后立即回到按收费规则判定。同一对象重复发放覆盖原到期日，不累加时长。
+
 ## 机构与学生批量管理
 
 `GET /api/user/info` 对机构成员返回当前机构名称 `tenantName`。教师批量创建使用 `POST /api/teacher/import`，请求为 `{tenantId, teachers}`，每行采用新增教师 DTO。平台管理员需选目标机构，机构管理员由服务端限定为本机构。每次 1 至 100 行，任一行失败整批回滚。

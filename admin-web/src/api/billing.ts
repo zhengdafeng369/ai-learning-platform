@@ -150,3 +150,16 @@ export function saveDeepBillingDraft(prices: number[]) {
 export function bindStudentInvite(inviteCode: string) {
   return request({ url: '/api/billing/recharge/mine/bind-invite', method: 'post', data: { inviteCode } })
 }
+
+export interface TrialGrant { audience: Audience; targetId: string; targetName: string; expiresAt: string }
+
+/** 平台发放的临时试用：到期前按「临时试用」放行，与收费方案里的新用户试用相互独立。 */
+export function billingTrialGrants(): Promise<Response<TrialGrant[]>> {
+  return request({ url: '/api/billing/trial-grants', method: 'get' })
+}
+export function grantBillingTrial(audience: Audience, id: string, expiresAt: string) {
+  return request({ url: `/api/billing/trial-grants/${audience}/${id}`, method: 'post', data: { expiresAt } })
+}
+export function revokeBillingTrial(audience: Audience, id: string) {
+  return request({ url: `/api/billing/trial-grants/${audience}/${id}`, method: 'delete' })
+}
