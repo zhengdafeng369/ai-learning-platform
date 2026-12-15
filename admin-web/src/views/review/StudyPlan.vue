@@ -199,6 +199,8 @@ const answer = ref('')
 const submitted = ref<boolean>()
 const usedVariants = ref(new Set<string>())
 const original = computed(() => reviewing.value ? rowByQuestion.value.get(reviewing.value.record.questionId) : undefined)
+/** 后端 write_numbers_as_strings 会把 figureCount 下发成字符串，"0" 在模板里是真值，先归一成数字。 */
+const originalFigureCount = computed(() => Number(original.value?.figureCount) || 0)
 const stage = computed<ReviewStage>(() => reviewing.value?.stage ?? 'w1_morning')
 const action = computed(() => actionForStage(stage.value))
 const exercise = computed(() => {
@@ -208,6 +210,9 @@ const exercise = computed(() => {
   if (!point) return undefined
   return variation(point, new Set([...usedVariants.value, original.value?.content ?? '']))
 })
+/** 提交后 usedVariants 变化会立刻换新题，展示仍用刚作答的那道，参考答案才不会和题干错位。 */
+const answeredExercise = ref<ReturnType<typeof variation>>()
+const shownExercise = computed(() => answeredExercise.value ?? exercise.value)
 const actionHint = computed(() => {
   switch (action.value) {
     case 'variant': return '同类题练习：独立完成下面这道题，提交后按答案判定结果。'
@@ -222,6 +227,7 @@ function openReview(entry: ReviewEntry) {
   reviewing.value = entry
   result.value = undefined
   submitted.value = undefined
+  answeredExercise.value = undefined
   answer.value = ''
   reviewOpen.value = true
 }
@@ -274,6 +280,7 @@ function submitVariant() {
   const current = exercise.value
   const input = answer.value.normalize('NFKC').trim().replace(/−/g, '-')
   if (!current || !/^[+-]?\d+$/.test(input)) return
+  answeredExercise.value = current
   submitted.value = Number(input) === current.answer
   usedVariants.value = new Set(usedVariants.value).add(current.signature)
   void submit(submitted.value ? 'smooth' : 'wrong')
@@ -434,9 +441,9 @@ watch(account, () => {
       :title="reviewing ? `${entryName(reviewing)} · ${STAGE_LABELS[reviewing.stage]}` : '复习'">
       <template v-if="reviewing">
         <el-alert type="info" :closable="false" :title="actionHint" />
-        <template v-if="exercise">
+        <template v-if="shownExercise">
           <p class="summary">同类题练习</p>
-          <QuestionText :content="exercise.stem" />
+          <QuestionText :content="shownExercise.stem" />
           <el-form @submit.prevent="submitVariant">
             <el-form-item label="独立作答">
               <el-input v-model="answer" :disabled="Boolean(result)" placeholder="输入整数答案" />
@@ -444,13 +451,13 @@ watch(account, () => {
             <el-button v-if="!result" type="primary" native-type="submit"
               :disabled="saving || !/^[-+−＋－]?[０-９0-9]+$/.test(answer.trim())">提交答案</el-button>
           </el-form>
-          <p v-if="result" class="summary">{{ submitted ? '答对了' : '答错了' }}，参考答案 {{ exercise.answer }}。</p>
+          <p v-if="result" class="summary">{{ submitted ? '答对了' : '答错了' }}，参考答案 {{ shownExercise.answer }}。</p>
         </template>
         <template v-else>
           <QuestionText :content="original?.content || '暂无题干文本'" />
-          <QuestionFigures v-if="original && (original.figureCount || original.hasCrop)"
+          <QuestionFigures v-if="original && (originalFigureCount || original.hasCrop)"
             :practice-id="original.practiceId" :question-id="original.questionId"
-            :count="original.figureCount" :has-crop="original.hasCrop" />
+            :count="originalFigureCount" :has-crop="original.hasCrop" />
           <template v-if="result">
             <el-divider />
             <p>参考答案 <MathText :text="original?.standardAnswer || '—'" /></p>

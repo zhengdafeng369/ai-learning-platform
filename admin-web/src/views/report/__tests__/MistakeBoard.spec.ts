@@ -155,3 +155,27 @@ describe('错题集复习状态', () => {
     wrapper.unmount()
   })
 })
+
+describe('错题集配图', () => {
+  it('figureCount 以字符串 "0" 下发时不渲染配图区块，非零时照常渲染', async () => {
+    // 后端 write_numbers_as_strings 会把 figureCount 序列化成字符串
+    mock.mistakesBoard.mockResolvedValue(board([
+      boardItem({ mistakeId: '1', mistake: mistake({ questionId: '1', questionNo: '1',
+        figureCount: '0' as unknown as number }) }),
+      boardItem({ mistakeId: '2', mistake: mistake({ questionId: '2', questionNo: '2',
+        figureCount: '2' as unknown as number }) })
+    ]))
+    const wrapper = mountPage()
+    await flushPromises()
+    const views = () => wrapper.findAll('button').filter(button => button.text() === '查看')
+    await views()[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.empty-stub').exists()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '返回错题列表')!.trigger('click')
+    await flushPromises()
+    await views()[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.empty-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})

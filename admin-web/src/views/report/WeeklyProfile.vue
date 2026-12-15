@@ -44,6 +44,8 @@ const evidenceVisible = ref(false)
 const evidenceTitle = ref('')
 const evidenceList = ref<StudyEvidence[]>([])
 const evidenceSelected = ref<MistakeRecord>()
+/** 后端 write_numbers_as_strings 会把 figureCount 下发成字符串，"0" 在模板里是真值，先归一成数字。 */
+const evidenceFigureCount = computed(() => Number(evidenceSelected.value?.figureCount) || 0)
 const evidenceLoading = ref(false)
 const evidenceFailed = ref(false)
 const tiers = ['基础', '进阶', '拓展']
@@ -838,9 +840,9 @@ const poll = setInterval(() => {
       <div v-loading="evidenceLoading" class="evidence-detail">
         <template v-if="evidenceSelected">
           <QuestionText :content="evidenceSelected.content || ''" />
-          <QuestionFigures v-if="evidenceSelected.figureCount || evidenceSelected.hasCrop"
+          <QuestionFigures v-if="evidenceFigureCount || evidenceSelected.hasCrop"
                            :practice-id="evidenceSelected.practiceId" :question-id="evidenceSelected.questionId"
-                           :count="evidenceSelected.figureCount" :has-crop="evidenceSelected.hasCrop" />
+                           :count="evidenceFigureCount" :has-crop="evidenceSelected.hasCrop" />
           <el-descriptions :column="1" border>
             <el-descriptions-item label="学生作答"><MathText :text="evidenceSelected.studentAnswer || '—'" /></el-descriptions-item>
             <el-descriptions-item label="标准答案"><MathText :text="evidenceSelected.standardAnswer || '—'" /></el-descriptions-item>

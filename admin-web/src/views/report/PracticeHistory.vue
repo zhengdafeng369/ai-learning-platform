@@ -81,6 +81,9 @@ const testing = ref<MistakeRow>()
 const testOpen = ref(false)
 const testBusy = ref(false)
 const testResult = ref<ReviewStateResult>()
+/** 后端 write_numbers_as_strings 会把 figureCount 下发成字符串，"0" 在模板里是真值，先归一成数字。 */
+const selectedFigureCount = computed(() => Number(selected.value?.figureCount) || 0)
+const testingFigureCount = computed(() => Number(testing.value?.figureCount) || 0)
 
 /** 数量口径：状态筛选按页生效，不能当成精确总数展示。 */
 const countText = computed(() => {
@@ -270,9 +273,9 @@ onMounted(async () => {
         </div>
       </template>
       <QuestionText :content="selected.content || ''" />
-      <QuestionFigures v-if="selected.figureCount || selected.hasCrop"
+      <QuestionFigures v-if="selectedFigureCount || selected.hasCrop"
         :practice-id="selected.practiceId" :question-id="selected.questionId"
-        :count="selected.figureCount" :has-crop="selected.hasCrop" />
+        :count="selectedFigureCount" :has-crop="selected.hasCrop" />
       <el-descriptions :column="1" border>
         <el-descriptions-item label="作答"><MathText :text="selected.studentAnswer || '—'" /></el-descriptions-item>
         <el-descriptions-item label="标准答案">
@@ -428,9 +431,9 @@ onMounted(async () => {
       <template v-if="testing">
         <el-tag :type="stateTagType(testing.state)">{{ stateLabel(testing.state) }}</el-tag>
         <QuestionText :content="testing.content || '暂无题干文本'" />
-        <QuestionFigures v-if="testing.figureCount || testing.hasCrop"
+        <QuestionFigures v-if="testingFigureCount || testing.hasCrop"
           :practice-id="testing.practiceId" :question-id="testing.questionId"
-          :count="testing.figureCount" :has-crop="testing.hasCrop" />
+          :count="testingFigureCount" :has-crop="testing.hasCrop" />
         <el-alert type="info" :closable="false" title="答案已遮住：先口述这道题的错因和正确思路，再按实际表现选择结果。" />
         <template v-if="testResult">
           <p class="test-summary">

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BoardRow, MistakeRecord } from '@/api/exam'
 import { useUserStore } from '@/stores/modules/user'
 import { offset, today } from '../studyPlan'
+import { variation } from '../localVariants'
 import StudyPlan from '../StudyPlan.vue'
 
 const mock = vi.hoisted(() => ({
@@ -278,6 +279,36 @@ describe('学习计划 · 变式练习', () => {
       mistakeId: 5, stage: 'w2', action: 'variant', result: 'wrong', corrected: false
     }))
     expect(wrapper.text()).toContain('下一次复习：第三周 · 同类题')
+    wrapper.unmount()
+  })
+
+  it('提交后不换题：参考答案与刚作答的题干一致，已作答的变式仍参与去重', async () => {
+    const day = today()
+    mock.mistakeReviewPlan.mockResolvedValue(plan([
+      { mistakeId: 6, questionId: '22', questionNo: '3', subject: 'JHighSchool_Math',
+        knowledgePointName: '有理数的减法', state: 'reviewing', firstWrongTime: '2026-12-08T09:00:00',
+        slots: [{ date: day, stage: 'w2', action: 'variant' }] }
+    ]))
+    mock.mistakesBoard.mockResolvedValue(board([boardItem({ mistakeId: '6', state: 'reviewing',
+      knowledgePoint: '有理数的减法', knowledgePoints: [{ name: '有理数的减法' }], content: '计算 9 - (-4)' })]))
+    mock.submitMistakeReview.mockResolvedValue({ data: { mistakeId: 6, state: 'reviewing', nextStage: 'w3',
+      relapseCount: 0, lastReviewAt: '2026-12-15T10:00:00', fixedAt: null, dormantAt: null, repeated: false } })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '开始复习')!.trigger('click')
+    await flushPromises()
+    const stem = wrapper.find('.dialog-stub .text-stub').text()
+    const [, left, right] = stem.match(/计算 \$(\d+) - \(-(\d+)\)\$/)!
+    const expected = Number(left) + Number(right)
+    await wrapper.find('.dialog-stub input').setValue(String(expected))
+    await wrapper.find('.dialog-stub form').trigger('submit')
+    await flushPromises()
+    // 提交后换题会让「参考答案」和题干错位，这里题干必须还是刚作答的那道
+    expect(wrapper.find('.dialog-stub .text-stub').text()).toBe(stem)
+    expect(wrapper.find('.dialog-stub').text()).toContain(`答对了，参考答案 ${expected}。`)
+    // 已作答的变式写进 usedVariants：同一知识点再次生成时不会重复给出这道题
+    const next = variation('有理数的减法', new Set([stem]))!
+    expect(next.stem).not.toBe(stem)
     wrapper.unmount()
   })
 
