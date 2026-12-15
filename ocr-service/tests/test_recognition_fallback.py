@@ -42,8 +42,6 @@ class RecognitionFallbackTest(unittest.TestCase):
 
 class NativeBaiduPageFallbackTests(unittest.TestCase):
     def test_baidu_business_error_keeps_diagnostic_and_recovers_with_web(self):
-        from tempfile import TemporaryDirectory
-        from pathlib import Path
         from requests import Response
         from app.core.logger import logger
         from app.service.ocr.ocr_service import OCRService
@@ -54,18 +52,18 @@ class NativeBaiduPageFallbackTests(unittest.TestCase):
         response.status_code = 200
         response._content = b'{"error_code":17,"error_msg":"Open api daily request limit reached","log_id":8123}'
         image = np.full((800, 600, 3), 255, dtype=np.uint8)
-        transcription = {"questions": [{"number": 1, "complete": True, "stem": "Calculate the quotient of twelve divided by three.",
-                                        "options": [], "box": [50, 100, 900, 500], "answer": "4", "status": "ok"}]}
-        verification = {"verified_questions": [1], "verified_handwriting": [1]}
+        # 统一兜底的返回约定：request_json 返回 result 字典，题目放在 questions 里。
+        recovered = {"questions": [{"number": "1", "type": 1,
+                                    "content": "Calculate the quotient of twelve divided by three.",
+                                    "student_answer": "4"}]}
         collector = TokenUsageCollector(1)
-        with TemporaryDirectory() as directory, \
-             patch.object(OCRService, "_safe_imread", return_value=(image, None)), \
-             patch.object(OCRService, "_make_crop_batch_dir", return_value=Path(directory)), \
+        with patch.object(OCRService, "_safe_imread", return_value=(image, None)), \
+             patch.object(OCRService, "_make_crop_batch_dir"), \
              patch("app.service.ocr.baidu_ocr.access_token", return_value="local-fixture"), \
              patch("app.service.ocr.baidu_ocr.requests.post", return_value=response) as post, \
              patch("app.service.ocr.baidu_ocr._notify_unavailable"), \
              patch("app.service.ocr.ocr_service.web_recovery_enabled", return_value=True), \
-             patch("app.service.ocr.independent_routes._web_vision", side_effect=[transcription, verification]) as web, \
+             patch("app.service.ocr.qwen_web.request_json", return_value=recovered) as qwen, \
              patch.object(logger, "warning", wraps=logger.warning) as warnings:
             result = OCRService._recognize_with_aliyun(
                 ["page.jpg"], "SHighSchool_English", token_collector=collector,
@@ -76,50 +74,55 @@ class NativeBaiduPageFallbackTests(unittest.TestCase):
                                               "Open api daily request limit reached", "8123"))
             self.assertEqual(result["failed_pages"], [])
             question = result["questions"][0]
-            self.assertEqual((question["student_answer"], question["handwriting_source"]), ("4", "qwen_web:page"))
-            self.assertTrue(Path(question["crop_path"]).is_file())
+            self.assertEqual(question["student_answer"], "4")
         self.assertTrue(post.call_args.args[0].endswith("/doc_analysis"))
         post.assert_called_once()
-        self.assertEqual([call.args[2] for call in web.call_args_list],
-                         ["vision_page_transcription", "vision_page_verify"])
+        # 失败页由统一兜底一次性送千问，阶段标识固定为 combined_fallback。
+        self.assertEqual(qwen.call_args.args[2], "combined_fallback")
+        self.assertTrue(qwen.call_args.args[0].startswith("data:image/jpeg;base64,"))
+        self.assertIn("第1页", qwen.call_args.args[1])
         self.assertIn("ocr_api_rejected", {entry["stage"] for entry in collector.records()})
 
     def test_failed_native_page_calls_qwen_on_the_original_image(self):
-        from unittest.mock import patch
         import numpy as np
         from app.service.ocr.ocr_service import OCRService
         from app.service.ocr.runtime_settings import RuntimeSettings
 
         image = np.zeros((20, 30, 3), dtype=np.uint8)
-        question = {"number": "12", "original_number": "12", "content": "Original printed question",
-                    "handwriting_text": "B", "recognition_source": "qwen"}
+        recovered = {"questions": [{"number": "12", "type": 1,
+                                    "content": "Original printed question", "student_answer": "B"}]}
         with patch.object(OCRService, "_safe_imread", return_value=(image, None)), \
              patch.object(OCRService, "_make_crop_batch_dir"), \
              patch("app.service.ocr.baidu_grading.recognize_baidu_page", side_effect=RuntimeError), \
              patch("app.service.ocr.ocr_service.web_recovery_enabled", return_value=True), \
-             patch("app.service.ocr.independent_routes.recognize_page", return_value=([question], [])) as qwen:
+             patch("app.service.ocr.qwen_web.request_json", return_value=recovered) as qwen:
             result = OCRService._recognize_with_aliyun(
                 ["page.jpg"], "SHighSchool_English", runtime_settings=RuntimeSettings(), native_grading=True)
-        self.assertEqual(qwen.call_args.args[0], "qwen_web")
-        self.assertIs(qwen.call_args.args[1], image)
+        # 兜底送的是失败页原图（拼接图经 base64 编码），不再逐页调用 recognize_page。
+        self.assertTrue(qwen.call_args.args[0].startswith("data:image/jpeg;base64,"))
+        self.assertIn("第1页", qwen.call_args.args[1])
+        self.assertEqual(qwen.call_args.args[2], "combined_fallback")
         self.assertEqual(result["failed_pages"], [])
-        self.assertEqual(result["questions"][0]["handwriting_text"], "B")
+        self.assertEqual(result["questions"][0]["student_answer"], "B")
 
     def test_aliyun_page_failure_uses_same_qwen_fallback(self):
         from app.service.ocr.ocr_service import OCRService
         from app.service.ocr.runtime_settings import RuntimeSettings
 
         image = np.zeros((20, 30, 3), dtype=np.uint8)
-        question = {"number": "12", "original_number": "12", "content": "Verified stem",
-                    "handwriting_text": "B", "recognition_source": "qwen"}
+        recovered = {"questions": [{"number": "12", "type": 1,
+                                    "content": "Verified stem", "student_answer": "B"}]}
         with patch.object(OCRService, "_safe_imread", return_value=(image, None)), \
              patch.object(OCRService, "_make_crop_batch_dir"), \
              patch("app.service.ocr.ocr_service.web_recovery_enabled", return_value=True), \
              patch("app.service.ocr.independent_routes.recognize_page",
-                   side_effect=[RuntimeError("Aliyun failed"), ([question], [])]) as reader:
+                   side_effect=RuntimeError("Aliyun failed")) as reader, \
+             patch("app.service.ocr.qwen_web.request_json", return_value=recovered) as qwen:
             result = OCRService._recognize_with_aliyun(
                 ["page.jpg"], "SHighSchool_English", runtime_settings=RuntimeSettings(paper_provider="aliyun"))
-        self.assertEqual([call.args[0] for call in reader.call_args_list], ["aliyun", "qwen_web"])
+        # 主链路只尝试一次 aliyun，失败后由统一兜底接管。
+        self.assertEqual([call.args[0] for call in reader.call_args_list], ["aliyun"])
+        self.assertEqual(qwen.call_args.args[2], "combined_fallback")
         self.assertEqual(result["failed_pages"], [])
 
     def test_empty_answer_card_tries_qwen(self):

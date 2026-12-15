@@ -56,7 +56,8 @@ class ReferenceDocumentsTests(unittest.TestCase):
                     self.assertEqual(fetch.call_args.args[0], url)
                     outcomes = [event["result"] for event in events]
                     if configured and readable:
-                        self.assertIn("zxxk_archive_read", outcomes)
+                        # 归档命中后走的是授权归档校验分支，事件名为 authorized_archive_verified。
+                        self.assertIn("authorized_archive_verified", outcomes)
                         self.assertEqual(questions[-1]["published_answer"], "10 m/s")
                         self.assertEqual(questions[-1]["reference_solution_steps"], ["Divide distance by time."])
                         self.assertTrue(any(event.get("anchors") == 3 or event.get("anchors") == 4
