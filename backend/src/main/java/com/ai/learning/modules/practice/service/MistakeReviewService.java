@@ -11,10 +11,12 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 错题集复习服务端状态：状态落库、复习事件流水、周计划、月度统计与期末清单。
@@ -45,9 +47,12 @@ public class MistakeReviewService {
                                LocalDateTime lastReviewAt, LocalDateTime fixedAt, LocalDateTime dormantAt,
                                boolean repeated) {}
 
+    /** 周计划里的一个槽位：某天某个阶段的一次复习，done 表示该错题该日期该阶段已有复习记录。 */
+    public record PlanSlot(LocalDate date, String stage, String action, boolean done) {}
+
     public record PlanItem(long mistakeId, String questionId, String questionNo, String subject,
                            String knowledgePointName, String state, LocalDateTime firstWrongTime,
-                           List<MistakeReviewRules.Slot> slots) {}
+                           List<PlanSlot> slots) {}
 
     public record Plan(String studentId, LocalDate weekStart, LocalDate weekEnd, List<PlanItem> records) {}
 
@@ -107,7 +112,8 @@ public class MistakeReviewService {
 
     /**
      * 提交一次复习结果：写事件流水、更新最近复习时间，并按双级证据重算状态。
-     * 同一错题同一天同一阶段、动作、结果重复提交时直接返回当前状态，避免重复累计复发或重写修正时间。
+     * 同一错题同一天同一阶段只记一次：重复提交不再写事件、不再推进状态，直接返回当前状态并标记 repeated，
+     * 避免连点或刷新重提把复发次数、修正时间改乱。
      */
     @Transactional(rollbackFor = Exception.class)
     public ReviewResult review(PracticeAccess.Account account, ReviewRequest request) {
@@ -142,7 +148,7 @@ public class MistakeReviewService {
         var now = LocalDateTime.now(ZONE);
         var event = new MistakeReviewRules.Event(request.stage(), request.action(), request.result(),
                 Boolean.TRUE.equals(request.corrected()));
-        if (duplicated(item.id(), event, now.toLocalDate())) {
+        if (duplicated(item.id(), request.stage(), now.toLocalDate())) {
             return new ReviewResult(item.id(), item.state(), MistakeReviewRules.nextStage(item.state(), request.stage()),
                     item.relapseCount(), item.lastReviewAt(), item.fixedAt(), item.dormantAt(), true);
         }
@@ -172,6 +178,8 @@ public class MistakeReviewService {
 
     /**
      * 周计划：按 ISO 周返回该周的复习安排，已修正与休眠不排周任务。
+     * 每个槽位带完成标记，口径是「该错题 + 该日期 + 该阶段」在复习事件流水里是否已有记录，
+     * 因此同一天早/中/晚三条槽位各算各的，不会因为提交了其中一条就把另外两条也标成已完成。
      * 若该周包含月末最后一天，额外追加已修正错题的月末回归。
      */
     public Plan plan(Long tenant, Long student, LocalDate week) {
@@ -179,25 +187,35 @@ public class MistakeReviewService {
         if (student == null) {
             return new Plan(null, range.start(), range.endExclusive(), List.of());
         }
-        var records = new ArrayList<PlanItem>();
+        var scheduled = new ArrayList<PlanItem>();
         activeItems(tenant, student).forEach(item -> {
             if (item.firstWrongTime() == null || !MistakeReviewRules.scheduled(item.state())) {
                 return;
             }
             var slots = MistakeReviewRules.weeklySlots(item.firstWrongTime().toLocalDate(), range.start());
             if (!slots.isEmpty()) {
-                records.add(new PlanItem(item.mistakeId(), item.questionId(), item.questionNo(), item.subject(),
-                        item.knowledgePointName(), item.state(), item.firstWrongTime(), slots));
+                scheduled.add(withSlots(item, slots));
             }
         });
         var monthEnd = MistakeReviewRules.monthEndInWeek(range.start());
         if (monthEnd != null) {
-            monthlyItems(tenant, student).forEach(item -> records.add(new PlanItem(item.mistakeId(), item.questionId(),
-                    item.questionNo(), item.subject(), item.knowledgePointName(), item.state(),
-                    item.firstWrongTime(), List.of(new MistakeReviewRules.Slot(monthEnd,
-                    MistakeReviewRules.MONTHLY, MistakeReviewRules.MONTHLY_RECAP)))));
+            monthlyItems(tenant, student).forEach(item -> scheduled.add(withSlots(item, List.of(
+                    new MistakeReviewRules.Slot(monthEnd, MistakeReviewRules.MONTHLY,
+                            MistakeReviewRules.MONTHLY_RECAP)))));
         }
-        return new Plan(student.toString(), range.start(), range.endExclusive(), List.copyOf(records));
+        var done = doneSlots(student, scheduled, range);
+        var records = scheduled.stream().map(item -> new PlanItem(item.mistakeId(), item.questionId(),
+                item.questionNo(), item.subject(), item.knowledgePointName(), item.state(), item.firstWrongTime(),
+                item.slots().stream().map(slot -> new PlanSlot(slot.date(), slot.stage(), slot.action(),
+                        done.contains(slotKey(item.mistakeId(), slot.date(), slot.stage())))).toList())).toList();
+        return new Plan(student.toString(), range.start(), range.endExclusive(), records);
+    }
+
+    /** 把规则算出的槽位包成待判定的计划项，完成标记先给 false，随后由一次批量查询补齐。 */
+    private static PlanItem withSlots(PlanItem item, List<MistakeReviewRules.Slot> slots) {
+        return new PlanItem(item.mistakeId(), item.questionId(), item.questionNo(), item.subject(),
+                item.knowledgePointName(), item.state(), item.firstWrongTime(),
+                slots.stream().map(slot -> new PlanSlot(slot.date(), slot.stage(), slot.action(), false)).toList());
     }
 
     /** 自然月统计：当月新收集、当月转修正、当月复发、当月进入休眠。 */
@@ -375,6 +393,39 @@ public class MistakeReviewService {
                 tenant, student);
     }
 
+    /**
+     * 一次查询取回该周内所有已提交的复习槽位：按「错题 + 日期 + 阶段」拼键。
+     * 错题范围已由 activeItems/monthlyItems 按租户与权限筛过，这里只按学生、错题与日期收敛，避免逐槽位查库。
+     */
+    private Set<String> doneSlots(Long student, List<PlanItem> scheduled, MistakeReviewRules.WeekRange range) {
+        if (scheduled.isEmpty()) {
+            return Set.of();
+        }
+        var ids = scheduled.stream().map(PlanItem::mistakeId).distinct().toList();
+        var params = new ArrayList<Object>();
+        params.add(student);
+        params.add(range.start().atStartOfDay());
+        params.add(range.endExclusive().atStartOfDay());
+        params.addAll(ids);
+        var done = new HashSet<String>();
+        db.query("""
+                SELECT mistake_id, DATE(answered_at) AS answered_day, stage
+                FROM t_mistake_review_log
+                WHERE student_id = ? AND answered_at >= ? AND answered_at < ?
+                  AND mistake_id IN (%s)
+                """.formatted(String.join(",", java.util.Collections.nCopies(ids.size(), "?"))),
+                rs -> {
+                    done.add(slotKey(rs.getLong("mistake_id"),
+                            rs.getObject("answered_day", LocalDate.class), rs.getString("stage")));
+                },
+                params.toArray());
+        return done;
+    }
+
+    private static String slotKey(long mistakeId, LocalDate date, String stage) {
+        return mistakeId + ":" + date + ":" + stage;
+    }
+
     private Item item(long id) {
         var rows = db.query("SELECT " + ITEM_COLUMNS + " FROM t_mistake_item WHERE id = ?",
                 (rs, row) -> new Item(rs.getLong("id"), rs.getObject("student_id", Long.class),
@@ -409,11 +460,12 @@ public class MistakeReviewService {
         return new MistakeReviewRules.Evidence(questionDays == null ? 0 : questionDays, streak);
     }
 
-    private boolean duplicated(long mistakeId, MistakeReviewRules.Event event, LocalDate day) {
+    /** 同一错题同一天同一阶段是否已提交过；口径与 {@link #plan} 的槽位完成标记一致。 */
+    private boolean duplicated(long mistakeId, String stage, LocalDate day) {
         Integer count = db.queryForObject("""
                 SELECT COUNT(*) FROM t_mistake_review_log
-                WHERE mistake_id = ? AND stage = ? AND action = ? AND result = ? AND DATE(answered_at) = ?
-                """, Integer.class, mistakeId, event.stage(), event.action(), event.result(), day);
+                WHERE mistake_id = ? AND stage = ? AND DATE(answered_at) = ?
+                """, Integer.class, mistakeId, stage, day);
         return count != null && count > 0;
     }
 

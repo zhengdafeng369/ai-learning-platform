@@ -16,6 +16,10 @@ import java.time.LocalDateTime;
  * 一条 INSERT ... SELECT ... ON DUPLICATE KEY UPDATE 覆盖全量或增量，重复执行不产生副作用。
  * 判错口径直接复用 {@link LearningHistory#MISTAKE}，与错题集派生查询保持一致。
  * <p>
+ * 学生归一化按三级回连 t_user：先按 student_code 直接当 t_user.id，再按「练习归属人 + user_no」，
+ * 最后兜底按 t_user.user_no 单独的等值匹配（t_user.user_no 全局唯一）。三级都以租户、角色与
+ * 逻辑删除为前置条件，解析不出真实学生时整行跳过，不会写入无主记录。
+ * <p>
  * 对账只增不删：人工改判或重批后不再判错的条目仍留在表里作为历史，状态只由复习事件推进，
  * 排期侧用 {@link LearningHistory#STILL_MISTAKE} 把这类条目过滤掉。
  */
@@ -33,12 +37,19 @@ public class MistakeReconcileService {
      * 对账 SQL 模板：两个占位分别放判错口径与可选的增量下界。
      * 插入取值为空时补展示字段，ON DUPLICATE KEY UPDATE 不碰 state、fixed_at、dormant_at、
      * last_review_at、relapse_count 与 first_wrong_time，状态只能由复习事件推进。
+     * <p>
+     * 学生归一化的三条路径：
+     * 1. enrolled：student_code 就是 t_user.id（学生自己上传的练习）；
+     * 2. legacy：student_code 是练习归属人的 user_no（历史编号规则）；
+     * 3. fallback：user_no 全局唯一，前两条都不成立时按 user_no 单独匹配，覆盖「练习由教师代传、
+     *    t_practice.user_id 不是学生本人」的情况。三条都要求租户一致、角色为学生且未删除，
+     *    因此兜底只会命中真实存在的学生账号。
      */
     private static final String TEMPLATE = """
             INSERT INTO t_mistake_item (tenant_id, student_id, question_id, practice_id, subject,
                 knowledge_point_id, knowledge_point_name, first_wrong_time, state, relapse_count,
                 created_time, updated_time)
-            SELECT p.tenant_id, COALESCE(enrolled.id, legacy.id), a.question_id, p.id, p.subject,
+            SELECT p.tenant_id, COALESCE(enrolled.id, legacy.id, fallback.id), a.question_id, p.id, p.subject,
                    q.knowledge_point_id, kp.name, p.finish_time, ?, 0, ?, ?
             FROM t_practice p
             JOIN t_student_answer a ON a.exam_activity_id = p.id AND a.student_code = p.student_code
@@ -50,8 +61,11 @@ public class MistakeReconcileService {
             LEFT JOIN t_user legacy ON enrolled.id IS NULL AND legacy.id = p.user_id
                 AND legacy.user_no = p.student_code AND legacy.tenant_id <=> p.tenant_id
                 AND legacy.role = 'STUDENT' AND legacy.deleted = 0
+            LEFT JOIN t_user fallback ON enrolled.id IS NULL AND legacy.id IS NULL
+                AND fallback.user_no = p.student_code AND fallback.tenant_id <=> p.tenant_id
+                AND fallback.role = 'STUDENT' AND fallback.deleted = 0
             WHERE COALESCE(p.deleted,0) = 0 AND p.finish_time IS NOT NULL
-              AND COALESCE(enrolled.id, legacy.id) IS NOT NULL
+              AND COALESCE(enrolled.id, legacy.id, fallback.id) IS NOT NULL
               AND %s
               %s
             ON DUPLICATE KEY UPDATE

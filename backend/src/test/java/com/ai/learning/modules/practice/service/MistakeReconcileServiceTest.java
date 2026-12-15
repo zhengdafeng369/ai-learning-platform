@@ -85,7 +85,51 @@ class MistakeReconcileServiceTest {
         assertTrue(sql.contains("COALESCE(p.deleted,0) = 0"));
         assertTrue(sql.contains("p.finish_time IS NOT NULL"), "未批改完成的练习不登记");
         assertTrue(sql.contains("q.deleted = 0"), "已删除的题目不登记");
-        assertTrue(sql.contains("COALESCE(enrolled.id, legacy.id) IS NOT NULL"), "无法定位学生时跳过");
+        assertTrue(sql.contains("COALESCE(enrolled.id, legacy.id, fallback.id) IS NOT NULL"), "无法定位学生时跳过");
+    }
+
+    /** 主路径（student_code 即用户 ID、或归属人 user_no 匹配）成功时，兜底连接必须不生效。 */
+    @Test
+    void fallbackJoinOnlyWhenPrimaryPathsFail() {
+        var db = new Stub();
+        service(db, true).reconcile();
+
+        String sql = db.sqls.get(0);
+        assertTrue(sql.contains("LEFT JOIN t_user legacy ON enrolled.id IS NULL AND legacy.id = p.user_id"),
+                "第二条路径只在直接解析失败后尝试");
+        assertTrue(sql.contains("LEFT JOIN t_user fallback ON enrolled.id IS NULL AND legacy.id IS NULL"),
+                "兜底要求前两条路径都未命中");
+    }
+
+    /** 兜底只用 user_no 等值匹配真实学生：租户一致、角色学生、未删除，不允许写入无主记录。 */
+    @Test
+    void fallbackMatchesUserNoScopedByTenantRoleAndDeletion() {
+        var db = new Stub();
+        service(db, true).reconcile();
+
+        String sql = db.sqls.get(0);
+        int fallback = sql.indexOf("LEFT JOIN t_user fallback");
+        assertTrue(fallback > 0);
+        String clause = sql.substring(fallback, sql.indexOf("WHERE COALESCE(p.deleted,0) = 0"));
+        assertTrue(clause.contains("fallback.user_no = p.student_code"), "按学生编号等值回连 t_user");
+        assertTrue(clause.contains("fallback.tenant_id <=> p.tenant_id"), "必须在同一租户内解析");
+        assertTrue(clause.contains("fallback.role = 'STUDENT'"), "只认学生账号");
+        assertTrue(clause.contains("fallback.deleted = 0"), "已删除账号不参与");
+        assertTrue(sql.contains("SELECT p.tenant_id, COALESCE(enrolled.id, legacy.id, fallback.id)"),
+                "入账学生 ID 取三条路径中第一个命中的");
+    }
+
+    /** 三条路径都解析不出时整行跳过：不拿练习归属人 p.user_id 凑数，避免写入无主记录。 */
+    @Test
+    void unresolvedStudentIsSkippedInsteadOfGuessingOwner() {
+        var db = new Stub();
+        service(db, true).reconcile();
+
+        String sql = db.sqls.get(0);
+        assertFalse(sql.contains("COALESCE(enrolled.id, legacy.id, p.user_id)"), "兜底不能直接信任练习归属人");
+        assertFalse(sql.contains("COALESCE(enrolled.id, legacy.id, fallback.id, p.user_id)"));
+        assertTrue(sql.contains("AND COALESCE(enrolled.id, legacy.id, fallback.id) IS NOT NULL"),
+                "解析不出学生账号时由 WHERE 整行过滤");
     }
 
     @Test
