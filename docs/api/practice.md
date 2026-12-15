@@ -102,6 +102,63 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 试卷上传的 `subject` 可使用小学语文 `PrimarySchool_Chinese`、小学数学 `PrimarySchool_Math` 或小学英语 `PrimarySchool_English`。初高中沿用原学段学科编码。试卷列表可只按学段筛选，例如 `GET /api/practice/records?schoolStage=PrimarySchool&pageNum=1`。若同时提供 `subject`，按具体学科继续筛选。
 
+## 错题集复习状态机
+
+错题本体仍由 `GET /api/practice/mistakes` 派生，本组接口只补复习状态。错题由后台对账登记进 `t_mistake_item`（见下节），学生查看错题集时再补一次当页懒登记作为兜底（幂等）；没有状态记录的历史错题按 `pending` 返回，因此复习进度不再依赖前端本地存储。状态表由 `sql/add_mistake_review_state.sql` 创建，字段与 `init.sql` 一致。
+
+### 错题如何入库（后台对账）
+
+批改结果由 OCR 服务直接写 `t_student_answer`，Java 侧没有批改链路可埋点，所以错题入库改为后台对账，不依赖学生是否打开错题集：
+
+- 对账主体是 `MistakeReconcileService`，用一条 `INSERT INTO t_mistake_item ... SELECT ... FROM t_student_answer JOIN t_practice JOIN t_question ... ON DUPLICATE KEY UPDATE` 完成全量或增量登记，不逐题查库。
+- 幂等：唯一键是 `(student_id, question_id)`，重复执行只刷新 `updated_time`，并在 `subject`、`knowledge_point_id`、`knowledge_point_name` 为空时补齐展示字段；`state`、`fixed_at`、`dormant_at`、`last_review_at`、`relapse_count`、`first_wrong_time` 一律不由对账改写，状态只能由复习事件推进。
+- 取数口径与错题集派生查询完全一致（复用 `LearningHistory.MISTAKE`）：只登记 `is_correct = 0` 的作答，排除 `grade_status` 为 `blank` 的空卷与 `ungraded` 的未判定行，排除错因为「未识别到完整有效作答 / 未作答」以及作答为空的记录；同时要求题目未删除（`t_question.deleted = 0`）、练习未删除（`COALESCE(p.deleted,0) = 0`）且已批改完成（`p.finish_time IS NOT NULL`），能否定位到学生账号由练习的 `student_code` / `user_id` 归一化为 `t_user.id`。
+- 只增不删：人工改判为「正确」或整卷重批后不再算错题的条目保留在表里作为历史，不回删。**语义约定**：教师改判只说明这题当时批错，不等于学生独立答对，因此该条目退出周计划与期末清单，但不置为 `fixed`，仍计入当月 `stats.total`（当月新增错题）。为免它继续被排期，`GET /api/practice/mistakes/plan` 与 `GET /api/practice/mistakes/final-review` 都追加了与错题集口径一致的 `EXISTS` 子查询（复用 `LearningHistory.STILL_MISTAKE`）；接口返回结构不变。
+- 延迟：对账是异步后台任务，默认 5 分钟一轮（`practice.mistake-reconcile-interval-ms`，默认 `300000`）。窗口由 `practice.mistake-reconcile-window-minutes` 控制，默认 `0` 表示**每轮全量对账**；填正数时实际窗口取 `max(配置值, 2×间隔, 60 分钟)`，因此把间隔调大也不会漏账。未赶上对账的错题仍可在学生打开错题集时懒登记。开关 `practice.mistake-reconcile-enabled`（默认 `true`）关闭后只剩懒登记。历史数据可用 `reconcileSince` 加时间下界分批回填。
+
+### 状态与判定
+
+- 状态迁移：`pending`（待巩固）→ `reviewing`（复习中）→ `fixed`（已修正）→ `dormant`（休眠）；任意阶段答错都回到 `reviewing` 并累加 `relapseCount`。
+- 已修正采用双级判定，两级同时满足才置 `fixed`：题目级要求同一道错题在不同日期独立答对 2 次；知识点级要求该知识点在首次答错后的新作答中连续正确 3 次。数据都取自 `t_student_answer`（`is_correct = 1`，按 `update_time` 排序）。
+- 已修正的错题在月末回归中答对后进入 `dormant`；`fixed` 与 `dormant` 都不进周计划。
+- 同一错题同一天、同阶段、同动作、同结果重复提交时直接返回当前状态，不会重复累计复发，也不会重写修正时间。
+
+### 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/practice/mistakes/board?studentId=&state=&pageNum=1&pageSize=10` | 错题集列表，在既有派生错题上合并 `state`、`lastReviewAt`、`relapseCount` 与 `mistakeId`。`state` 取 `pending` / `reviewing` / `fixed` / `dormant`，作用于合并后的当页结果；`total` 仍是派生错题总数。全平台或整机构视图无法定位到单个学生，状态统一按 `pending` 返回且 `mistakeId` 为空。 |
+| `POST /api/practice/mistakes/review` | 提交一次复习结果，服务端写事件流水、更新 `lastReviewAt`、按双级规则重算状态，并返回新状态与下一次复习阶段。 |
+| `GET /api/practice/mistakes/plan?studentId=&week=YYYY-MM-DD` | 该 ISO 周（周一为第一天，时区 Asia/Shanghai）应复习的错题与阶段安排。`week` 缺省取本周。 |
+| `GET /api/practice/mistakes/stats?studentId=&month=YYYY-MM` | 自然月统计：`total` 当月新收集、`fixed` 当月转为已修正、`relapse` 当月复发次数、`dormant` 当月进入休眠。`month` 缺省取本月。 |
+| `GET /api/practice/mistakes/final-review?studentId=&term=` | 期末重点清单，未修正优先、复发次数降序、首次答错时间升序，最多 100 条。`term` 为可选字符串，原样回传，暂不做学期主数据。 |
+
+`POST /api/practice/mistakes/review` 请求体：
+
+```json
+{
+  "mistakeId": 1024,
+  "stage": "w2",
+  "action": "variant",
+  "result": "smooth",
+  "corrected": true
+}
+```
+
+`stage` 取 `w1_morning` / `w1_noon` / `w1_evening` / `w2` / `w3` / `w4` / `monthly`；`action` 取 `self_test`（原题自测）/ `variant`（同类题）/ `acceptance`（W4 验收）/ `monthly_recap`（月末回归）；`result` 取 `smooth`（顺畅）/ `stuck`（卡住）/ `wrong`（答错）；`corrected` 表示本次是否答对，`result` 为 `wrong` 时不能标记为已答对。响应包含 `state`、`nextStage`、`relapseCount`、`lastReviewAt`、`fixedAt`、`dormantAt` 与 `repeated`（是否重复提交）。
+
+### 排期规则
+
+- W1：收集当天早、中、晚各一次原题自测（`w1_morning` / `w1_noon` / `w1_evening`）。
+- W2：第二周每天一次同类题（`w2`）；W3：第三周周一与周三（`w3`）；W4：第四周周五验收（`w4`）。
+- 超过 W4 仍未修正的错题按 W4 验收节奏继续安排，避免逾期错题从周计划里消失。
+- 该 ISO 周包含月末最后一天时，额外返回已修正错题的 `monthly` 月末回归项，答对后进入休眠。
+
+### 权限
+
+四个读接口与 `GET /api/practice/mistakes` 完全一致：超级管理员可查看全平台、机构管理员查看本机构、教师与学生按各自数据权限；传入无权访问的 `studentId` 返回「无权查看该学生」。提交复习结果要求当前账号对该错题的学生有读权限，且机构一致。
+
+
 ## 百度 OCR 与教师复核上线
 
 ### 数据库迁移

@@ -62,6 +62,8 @@ Java 的 `local` 配置预填阿里云短信认证快速测试的签名、模板
 
 启用跨设备复习进度前，在共享开发或正式数据库执行 `sql/add_study_review_attempt.sql`。历史浏览器数据仅在持有旧记录的浏览器展示，机构报告统计功能启用后写入服务端的复习记录。
 
+错题集复习状态机上线前执行 `sql/add_mistake_review_state.sql`，创建错题状态表与复习事件流水。脚本只新增表，不回填历史数据；回滚应用版本时可保留两张表。错题入库改为后台对账后，历史错题由对账任务按 `pending` 补登记，无需另做数据迁移。对账默认每 5 分钟一轮，由 `practice.mistake-reconcile-interval-ms`（默认 `300000`）控制；窗口由 `practice.mistake-reconcile-window-minutes` 控制，默认 `0` 为每轮全量对账，填正数时实际取 `max(配置值, 2×间隔, 60 分钟)`，因此调大间隔也不会漏账。`practice.mistake-reconcile-enabled`（默认 `true`）关闭后不再后台对账，只剩学生打开错题集时的懒登记，此时历史错题要等学生访问才进状态表。对账依赖 `PracticeSocketConfig` 上已有的 `@EnableScheduling`，多实例部署会各自调度，重复执行幂等。补历史数据可用同一条 SQL 加时间下界分批回填。
+
 共享 MySQL 升级需执行 `sql/add_grading_claim.sql`，新增字段由 Python 批改扫描器使用。先结束旧版扫描器和在途任务，避免两代任务认领逻辑并行。
 
 

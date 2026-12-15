@@ -82,6 +82,14 @@ server:
 # 部署时可用 PRACTICE_CROP_ROOT 覆盖为绝对路径。
 practice:
   crop-root: ${PRACTICE_CROP_ROOT:../ocr-service/outputs/crops}
+  # 错题对账：后台定时把「已批改且判错」的作答幂等登记进错题状态表 t_mistake_item，
+  # 与 Python 批改结果解耦，不依赖学生打开错题集。关闭后只保留学生查看错题集时的懒登记。
+  mistake-reconcile-enabled: ${PRACTICE_MISTAKE_RECONCILE_ENABLED:true}
+  # 对账间隔（毫秒），默认 5 分钟一轮；开关关闭时该值不生效。
+  mistake-reconcile-interval-ms: ${PRACTICE_MISTAKE_RECONCILE_INTERVAL_MS:300000}
+  # 增量窗口（分钟）：0 表示每轮全量对账（默认，最稳）；
+  # 填正数时实际窗口取 max(配置值, 2×间隔, 60 分钟)，因此把间隔调大也不会漏账。
+  mistake-reconcile-window-minutes: ${PRACTICE_MISTAKE_RECONCILE_WINDOW_MINUTES:0}
   # 知识点掌握度阈值：按知识点聚合近 window-days 天作答，
   # 以 exp(-Δ天/decay-days) 加权计算正确率，再结合最近一次作答与错因判定状态。
   mastery:

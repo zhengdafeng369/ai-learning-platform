@@ -53,6 +53,25 @@ public class LearningHistory {
               AND COALESCE(TRIM(a.student_answer),'') NOT IN ('','未作答')))
             """;
 
+    /**
+     * 这条错题当前是否仍然判错：后台对账只增不删，人工改判或重批后不再算错题的条目会留在
+     * t_mistake_item 里作历史，周计划与期末清单用它排除。判错口径复用 {@link #MISTAKE}，
+     * 与错题集派生查询一致；排除空卷的写法也与 {@link #mistakes} 相同。
+     * 使用时外层需以 m 别名引用 t_mistake_item，并用 m.student_id、m.question_id 关联。
+     */
+    public static final String STILL_MISTAKE = """
+            EXISTS (
+                SELECT 1 FROM t_practice ap
+                JOIN t_student_answer a ON a.exam_activity_id = ap.id AND a.student_code = ap.student_code
+                JOIN t_question aq ON aq.id = a.question_id AND aq.exam_activity_id = ap.id AND aq.deleted = 0
+                WHERE COALESCE(ap.deleted,0) = 0 AND ap.finish_time IS NOT NULL
+                  AND a.question_id = m.question_id
+                  AND COALESCE(a.grade_status,'') <> 'blank'
+                  AND (ap.student_code = CAST(m.student_id AS CHAR) OR (ap.user_id = m.student_id AND EXISTS (
+                      SELECT 1 FROM t_user owner WHERE owner.id = ap.user_id AND owner.user_no = ap.student_code)))
+                  AND
+                  """ + MISTAKE + ")\n";
+
     public Report report(Long tenant, Long student) {
         var scores = new HashMap<PointKey, int[]>();
         int[] counts = new int[2];
