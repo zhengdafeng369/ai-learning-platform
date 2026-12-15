@@ -34,10 +34,16 @@
             <el-tag :type="stateType(row.state)" size="small">{{ stateLabel(row.state) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="source" label="来源" width="120" />
-        <el-table-column label="到期日" width="130">
+        <el-table-column label="可用" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.usable ? 'success' : 'danger'" size="small">{{ row.usable ? '可用' : '不可用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source" label="来源" width="110" />
+        <el-table-column label="到期日" width="120">
           <template #default="{ row }">{{ row.validUntil || '—' }}</template>
         </el-table-column>
+        <el-table-column prop="reason" label="判定说明" min-width="180" />
       </el-table>
     </template>
   </el-card>

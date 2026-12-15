@@ -164,7 +164,10 @@ export function revokeBillingTrial(audience: Audience, id: string) {
   return request({ url: `/api/billing/trial-grants/${audience}/${id}`, method: 'delete' })
 }
 
-export interface MemberRow { id: string; name: string; role: string; state: string; source: string; validUntil: string | null }
+export interface MemberRow {
+  id: string; name: string; role: string; state: string; source: string
+  validUntil: string | null; usable: boolean; reason: string
+}
 export interface MemberOrganization { id: string; name: string; status: string; subscriptionUntil: string | null }
 export interface MemberOverview { organization: MemberOrganization; members: MemberRow[] }
 

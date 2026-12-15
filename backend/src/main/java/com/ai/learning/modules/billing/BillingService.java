@@ -203,34 +203,49 @@ public class BillingService {
         else db.update("DELETE FROM t_access_exemption WHERE audience = ? AND target_id = ?", audience, id);
     }
 
-    public record Member(String id, String name, String role, String state, String source, LocalDate validUntil) {}
+    public record Member(String id, String name, String role, String state, String source, LocalDate validUntil,
+                         boolean usable, String reason) {}
 
     public record MemberOrganization(Long id, String name, int status, LocalDate subscriptionUntil) {}
 
     public record MemberOverview(MemberOrganization organization, List<Member> members) {}
 
-    private record RawMember(String id, String name, String role, LocalDateTime created, LocalDate paidUntil,
-                             LocalDate trialUntil, boolean exempt, LocalDate grantUntil) {}
+    private record RawMember(String id, String name, String role, String userType, LocalDateTime created,
+                             LocalDate paidUntil, LocalDate trialUntil, boolean exempt, LocalDate grantUntil) {}
+
+    private record RawOrganization(Long id, String name, int status, LocalDateTime created) {}
+
+    /** 与 access() 同序的总判定结果。 */
+    record Verdict(boolean usable, String reason, LocalDate until) {}
 
     /**
      * 只读概览：机构管理员看本机构成员，平台管理员需显式指定机构。
-     * 判定顺序与 access() 保持一致（临时试用 > 免收费/无需付费 > 已缴费 > 新用户试用 > 已过期）。
+     * usable 与 access() 走同一套判定顺序，state/source 仅用于展示。
      */
     public MemberOverview members(Long requestedTenant, String query) {
-        long tenant = managementScope();
-        if (tenant == 0) {
+        long resolved = managementScope();
+        if (resolved == 0) {
             if (requestedTenant == null || requestedTenant <= 0) throw new BusinessException("请指定机构");
-            tenant = requestedTenant;
+            resolved = requestedTenant;
         }
-        var org = db.query("""
-                SELECT id, tenant_name, status FROM t_tenant WHERE id = ? AND deleted = 0
-                """, (rs, n) -> new MemberOrganization(rs.getLong(1), rs.getString(2), rs.getInt(3), null), tenant)
+        final long tenant = resolved;
+        var raw = db.query("""
+                SELECT id, tenant_name, status, create_time FROM t_tenant WHERE id = ? AND deleted = 0
+                """, (rs, n) -> new RawOrganization(rs.getLong(1), rs.getString(2), rs.getInt(3),
+                rs.getObject("create_time", LocalDateTime.class)), tenant)
                 .stream().findFirst().orElseThrow(() -> new BusinessException("机构不存在"));
-        MemberOrganization organization = new MemberOrganization(org.id(), org.name(), org.status(),
-                activePaymentEnd("INSTITUTION", tenant, LocalDate.now()));
+        LocalDate today = LocalDate.now();
+        LocalDate subscriptionUntil = activePaymentEnd("INSTITUTION", tenant, today);
+        MemberOrganization organization = new MemberOrganization(raw.id(), raw.name(), raw.status(), subscriptionUntil);
+        String mode = cooperation.mode(tenant);
+        boolean orgDisabled = raw.status() != 1 && raw.status() != 2;
+        boolean orgLapsed = raw.status() == 2 && subscriptionUntil == null;
+        Verdict orgAccess = orgDisabled
+                ? new Verdict(false, "机构账号已禁用", null)
+                : toVerdict(entitlement("INSTITUTION", tenant, 0, raw.created(), "机构订阅已到期，请联系机构管理员"));
         String like = "%" + (query == null ? "" : query.trim()) + "%";
         var found = db.query("""
-                SELECT u.id, u.user_name, u.role, u.create_time,
+                SELECT u.id, u.user_name, u.role, u.user_type, u.create_time,
                        p.end_date AS paid_until, g.end_date AS trial_until,
                        x.target_id IS NOT NULL AS exempt, m.end_date AS grant_until
                 FROM t_user u
@@ -248,32 +263,87 @@ public class BillingService {
                   AND u.user_name LIKE ?
                 ORDER BY u.role, u.user_name, u.id LIMIT 200
                 """, (rs, n) -> new RawMember(rs.getString("id"), rs.getString("user_name"), rs.getString("role"),
-                rs.getObject("create_time", LocalDateTime.class), rs.getObject("paid_until", LocalDate.class),
-                rs.getObject("trial_until", LocalDate.class), rs.getBoolean("exempt"),
-                rs.getObject("grant_until", LocalDate.class)), tenant, tenant, like);
+                rs.getString("user_type"), rs.getObject("create_time", LocalDateTime.class),
+                rs.getObject("paid_until", LocalDate.class), rs.getObject("trial_until", LocalDate.class),
+                rs.getBoolean("exempt"), rs.getObject("grant_until", LocalDate.class)), tenant, tenant, like);
         var policies = new java.util.HashMap<String, Policy>();
-        LocalDate today = LocalDate.now();
         List<Member> members = found.stream().map(row -> {
-            Policy rule = policies.computeIfAbsent(row.role(), key -> policy(0, key));
-            if (row.trialUntil() != null)
-                return new Member(row.id(), row.name(), row.role(), "trial", "临时试用", row.trialUntil());
-            if (row.exempt() || !rule.paymentRequired() || effectivePrice(rule).signum() == 0)
-                return new Member(row.id(), row.name(), row.role(), "free",
-                        row.exempt() ? "免收费" : "未启用收费", null);
+            boolean managed = "STUDENT".equals(row.role()) && !"LEGACY".equals(mode);
+            boolean independent = row.userType() != null && row.userType().startsWith("INDEPENDENT_");
+            long policyScope = "GENERAL".equals(mode) && managed ? 0 : tenant;
+            Policy rule = policies.computeIfAbsent(policyScope + "|" + row.role(),
+                    key -> policy(policyScope, row.role()));
+            Verdict verdict = verdict(row.role(), mode, independent, orgDisabled, orgLapsed, orgAccess,
+                    row.exempt(), rule, row.created(), row.paidUntil(), row.trialUntil(), row.grantUntil(), today);
             LocalDate paid = row.paidUntil();
             String source = "个人缴费";
             if (row.grantUntil() != null && (paid == null || row.grantUntil().isAfter(paid))) {
                 paid = row.grantUntil();
                 source = "机构开通";
             }
-            if (paid != null) return new Member(row.id(), row.name(), row.role(), "paid", source, paid);
-            LocalDate trialUntil = row.created() == null ? null
+            LocalDate trialEnd = row.created() == null ? null
                     : row.created().toLocalDate().plusDays(rule.trialDays() - 1L);
-            if (rule.trialDays() > 0 && trialUntil != null && !today.isAfter(trialUntil))
-                return new Member(row.id(), row.name(), row.role(), "trial", "新用户试用", trialUntil);
-            return new Member(row.id(), row.name(), row.role(), "expired", "已过期", null);
+            String state;
+            String shownSource;
+            LocalDate until;
+            if (row.trialUntil() != null) {
+                state = "trial";
+                shownSource = "临时试用";
+                until = row.trialUntil();
+            } else if (row.exempt() || !rule.paymentRequired() || effectivePrice(rule).signum() == 0) {
+                state = "free";
+                shownSource = row.exempt() ? "免收费" : "未启用收费";
+                until = null;
+            } else if (paid != null) {
+                state = "paid";
+                shownSource = source;
+                until = paid;
+            } else if (rule.trialDays() > 0 && trialEnd != null && !today.isAfter(trialEnd)) {
+                state = "trial";
+                shownSource = "新用户试用";
+                until = trialEnd;
+            } else {
+                state = "expired";
+                shownSource = "已过期";
+                until = null;
+            }
+            return new Member(row.id(), row.name(), row.role(), state, shownSource, until,
+                    verdict.usable(), verdict.reason());
         }).toList();
         return new MemberOverview(organization, members);
+    }
+
+    /**
+     * 总判定，顺序与 access() 对齐：机构禁用/订阅 → 机构订阅约束 → 个人缴费或机构开通
+     * → 临时试用 → 免收费 → 建号试用期 → 深度合作必须机构开通 → 其余过期。
+     */
+    Verdict verdict(String role, String mode, boolean independent, boolean orgDisabled, boolean orgLapsed,
+                    Verdict orgAccess, boolean exempt, Policy policy, LocalDateTime created,
+                    LocalDate paidUntil, LocalDate trialUntil, LocalDate grantUntil, LocalDate today) {
+        if (!independent) {
+            if (orgDisabled) return new Verdict(false, "机构账号已禁用", null);
+            if (orgLapsed) return new Verdict(false, "机构订阅已到期", null);
+        }
+        boolean managed = "STUDENT".equals(role) && !"LEGACY".equals(mode);
+        LocalDate paid = paidUntil;
+        if (grantUntil != null && (paid == null || grantUntil.isAfter(paid))) paid = grantUntil;
+        if (!independent && !"DEEP".equals(mode) && !managed && paidUntil == null && !orgAccess.usable())
+            return new Verdict(false, orgAccess.reason(), null);
+        if (paid != null) return new Verdict(true, "会员有效", paid);
+        if (trialUntil != null) return new Verdict(true, "临时试用", trialUntil);
+        boolean free = exempt || !policy.paymentRequired() || effectivePrice(policy).signum() == 0;
+        if (free) return "DEEP".equals(mode) && managed
+                ? new Verdict(false, "请联系机构开通会员", null)
+                : new Verdict(true, "免费使用", null);
+        LocalDate trialEnd = created == null ? null : created.toLocalDate().plusDays(policy.trialDays() - 1L);
+        if (policy.trialDays() > 0 && trialEnd != null && !today.isAfter(trialEnd))
+            return new Verdict(true, "免费试用", trialEnd);
+        if ("DEEP".equals(mode) && managed) return new Verdict(false, "请联系机构开通会员", null);
+        return new Verdict(false, "账号未缴费或使用期已到期，请联系管理员", null);
+    }
+
+    private static Verdict toVerdict(Access access) {
+        return new Verdict(access.allowed(), access.reason(), access.validUntil());
     }
 
     public record TrialGrant(String audience, String targetId, String targetName, LocalDate expiresAt) {}
