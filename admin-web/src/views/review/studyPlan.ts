@@ -1,5 +1,5 @@
 import request from '@/utils/request'
-import { practiceMistakes, type MistakeFilters, type MistakeRecord } from '@/api/exam'
+import { mistakesBoard, type BoardRow, type MistakeRecord, type ReviewPlan } from '@/api/exam'
 
 export interface Attempt {
   at: string
@@ -9,11 +9,12 @@ export interface Attempt {
   answer?: string
 }
 export type Progress = Record<string, Attempt[]>
-export interface Topic {
+/** 知识点分组：同一知识点的错题归到一起，用于「已掌握」等按知识点汇总的展示。 */
+export interface Topic<T extends MistakeRecord = MistakeRecord> {
   key: string
   subject: string
   name: string
-  items: MistakeRecord[]
+  items: T[]
 }
 
 const format = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
@@ -28,19 +29,22 @@ export function offset(date: string, days: number) {
 const MISTAKE_PAGE_SIZE = 100
 const MISTAKE_MAX_PAGES = 10
 
-export async function allMistakes(filters: MistakeFilters = {}, current = () => true) {
-  const records = new Map<string, MistakeRecord>()
+/** 按页累积错题集状态列表，口径与错题集页一致：单页 100 条、最多 10 页。 */
+export async function allBoardRows(studentId: string, current = () => true) {
+  const rows: BoardRow[] = []
   let total = 0
   let truncated = false
   for (let page = 1; page <= MISTAKE_MAX_PAGES && current(); page++) {
-    const { data } = await practiceMistakes(page, MISTAKE_PAGE_SIZE, undefined, filters)
+    const { data } = await mistakesBoard(page, MISTAKE_PAGE_SIZE, { studentId })
     total = Number(data.total)
-    for (const item of data.records as MistakeRecord[]) records.set(`${item.practiceId}:${item.questionId}`, item)
-    if (page * MISTAKE_PAGE_SIZE >= total || !data.records.length) break
-    // 还有下一页却已经到翻页上限，说明结果被截断，调用方需要提示用户缩小筛选范围。
+    for (const item of data.records) {
+      rows.push({ ...item.mistake, mistakeId: item.mistakeId, state: item.state,
+        lastReviewAt: item.lastReviewAt, relapseCount: item.relapseCount })
+    }
+    if (page * MISTAKE_PAGE_SIZE >= total) break
     if (page === MISTAKE_MAX_PAGES) truncated = true
   }
-  return { items: [...records.values()], truncated, total }
+  return { rows, total, truncated }
 }
 
 export function pointKeys(item: MistakeRecord) {
@@ -49,9 +53,9 @@ export function pointKeys(item: MistakeRecord) {
   return names.map(name => ({ name, key: JSON.stringify([item.subject, name]) }))
 }
 
-export function groupMistakes(items: MistakeRecord[]) {
-  const groups = new Map<string, Topic>()
-  const unclassified: MistakeRecord[] = []
+export function groupMistakes<T extends MistakeRecord>(items: T[]) {
+  const groups = new Map<string, Topic<T>>()
+  const unclassified: T[] = []
   for (const item of items) {
     const keys = pointKeys(item)
     if (!keys.length) unclassified.push(item)
@@ -67,11 +71,14 @@ export function groupMistakes(items: MistakeRecord[]) {
   return { topics: [...groups.values()], unclassified }
 }
 
-export async function loadStudyProgress(): Promise<Progress> {
-  const { data }: { data: Progress } = await request.get('/api/practice/review/progress')
-  return data
+/** 单题预计用时：证明、作图、长题干这类题按 5 分钟，其余按 3 分钟。 */
+export function estimatedMinutes(item?: MistakeRecord) {
+  if (!item) return 3
+  return item.type === 5 || (item.figureCount ?? 0) > 0 || (item.content?.length ?? 0) > 160
+    || /证明|作图|任务[一二]|（[23]）|\([23]\)/.test(item.content ?? '') ? 5 : 3
 }
 
+/** 读取既有复习记录接口的单次写入，迁移复用它，不新增重复接口。 */
 export async function recordStudyAttempt(topic: string, original: MistakeRecord,
                                          correct: boolean, variant?: string, answer?: string): Promise<Attempt> {
   const { data }: { data: Attempt } = await request.post('/api/practice/review/progress', {
@@ -80,102 +87,80 @@ export async function recordStudyAttempt(topic: string, original: MistakeRecord,
   return data
 }
 
-export function mergeProgress(local: Progress, saved: Progress): Progress {
-  const result: Progress = { ...local }
-  for (const [topic, rows] of Object.entries(saved)) {
-    const attempts = new Map((local[topic] ?? []).map(row => [row.date, row]))
-    for (const row of rows) attempts.set(row.date, row)
-    result[topic] = [...attempts.values()].sort((a, b) => a.at.localeCompare(b.at))
-  }
-  return result
-}
-
+/** 本地历史记录：既是离线数据，也是旧进度迁移的来源。 */
 export function readProgress(account?: string) {
   if (!account) return {}
   try { return JSON.parse(localStorage.getItem(`study-plan-v1:${account}`) || '{}') as Progress }
   catch { return {} }
 }
-export function writeProgress(account: string, value: Progress) {
-  localStorage.setItem(`study-plan-v1:${account}`, JSON.stringify(value))
+
+/** 服务端周计划的离线缓存：只在服务端读取失败时用于兜底展示。 */
+export function readPlanCache(account?: string): ReviewPlan | undefined {
+  if (!account) return undefined
+  try { return JSON.parse(localStorage.getItem(`study-plan-cache-v1:${account}`) || 'null') as ReviewPlan | undefined }
+  catch { return undefined }
+}
+export function writePlanCache(account: string, plan: ReviewPlan) {
+  try { localStorage.setItem(`study-plan-cache-v1:${account}`, JSON.stringify(plan)) } catch { /* 缓存写不进去不影响页面 */ }
 }
 
-function mistakeDate(item: MistakeRecord) {
-  const value = item.time
-  if (!value) return ''
-  const time = Date.parse(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value.replace(' ', 'T') + '+08:00')
-  return Number.isFinite(time) ? new Date(time).toISOString() : ''
+/** 迁移标记键：同一账号只迁移一次，失败时不写标记以便下次重试。 */
+export const migrationKey = (account: string) => `study-plan-migrated-v1:${account}`
+
+/** 本地还有历史复习记录且尚未迁移过时才需要上报。 */
+export function needsMigration(account: string): boolean {
+  if (!account || localStorage.getItem(migrationKey(account))) return false
+  return Object.keys(readProgress(account)).length > 0
 }
 
-export function recentAttempts(topic: Topic, progress: Progress) {
-  const lastWrong = topic.items.reduce((latest, item) => {
-    const date = mistakeDate(item)
-    return date > latest ? date : latest
-  }, '')
-  return (progress[topic.key] ?? []).filter(attempt => attempt.at > lastWrong)
+/** 迁移请求上限：每个知识点一次请求，历史很长时不把首屏拖住。 */
+const MIGRATION_LIMIT = 100
+
+function clip(value?: string, max = 500) {
+  const text = (value ?? '').trim()
+  return text ? text.slice(0, max) : undefined
 }
 
-export function streak(topic: Topic, progress: Progress) {
-  const dates = new Set<string>()
-  const variants = new Set<string>()
-  for (const attempt of [...recentAttempts(topic, progress)].reverse()) {
-    if (!attempt.correct) break
-    if (!attempt.variant || dates.has(attempt.date) || variants.has(attempt.variant)) continue
-    dates.add(attempt.date)
-    variants.add(attempt.variant)
+/** 本地知识点键（JSON 的 [学科, 知识点]）匹配当前错题，用于补齐既有接口要求的题目定位。 */
+function matchTopic(key: string, items: MistakeRecord[]) {
+  let subject = ''
+  let name = ''
+  try {
+    const parsed = JSON.parse(key)
+    if (!Array.isArray(parsed) || parsed.length !== 2) return undefined
+    subject = String(parsed[0] ?? '')
+    name = String(parsed[1] ?? '')
+  } catch { return undefined }
+  if (!subject || !name) return undefined
+  return items.find(item => item.subject === subject && pointKeys(item).some(point => point.name === name))
+}
+
+export interface MigrationResult { uploaded: number; skipped: number; failed: number }
+
+/**
+ * 把本地历史复习记录一次性上报到既有复习记录接口（POST /api/practice/review/progress），不新增接口。
+ * 该接口按（学生、知识点、复习日期）唯一，且复习日期取服务端当天，因此每个知识点只上报最近一次结果；
+ * 接口本身幂等，重复上报不会产生重复数据，成功后再写迁移标记，保证只迁一次。
+ */
+export async function migrateLocalProgress(account: string, items: MistakeRecord[]): Promise<MigrationResult> {
+  const progress = readProgress(account)
+  const keys = Object.keys(progress)
+  if (!keys.length) return { uploaded: 0, skipped: 0, failed: 0 }
+  let uploaded = 0
+  let failed = 0
+  let skipped = 0
+  for (const key of keys.slice(0, MIGRATION_LIMIT)) {
+    const attempts = progress[key] ?? []
+    const latest = [...attempts].sort((a, b) =>
+      String(a.at || a.date).localeCompare(String(b.at || b.date))).at(-1)
+    const target = latest && matchTopic(key, items)
+    if (!latest || !target) { skipped++; continue }
+    try {
+      await recordStudyAttempt(key, target, latest.correct, clip(latest.variant), clip(latest.answer))
+      uploaded++
+    } catch { failed++ }
   }
-  return dates.size
-}
-
-export function archived(item: MistakeRecord, masteredKeys: Set<string>) {
-  const keys = pointKeys(item)
-  return keys.length > 0 && keys.every(({ key }) => masteredKeys.has(key))
-}
-
-export function estimatedMinutes(topic: Topic) {
-  return topic.items.some(item => Number(item.type) === 5 || item.figureCount > 0 || (item.content?.length ?? 0) > 160
-    || /证明|作图|任务[一二]|（[23]）|\([23]\)/.test(item.content ?? '')) ? 5 : 3
-}
-
-function nextReview(attempts: Attempt[], start: string, mastered: boolean) {
-  const last = attempts.at(-1)
-  if (!last) return start
-  if (!last.correct) return offset(last.date, 1)
-  if (mastered) return offset(last.date, 30)
-  // The windows are measured from the first actual practice. Skipped days roll forward.
-  const extra = attempts.length >= 2 && attempts.slice(0, 2).some(item => !item.correct)
-  const milestones = extra ? [0, 1, 3, 4, 6, 8, 10, 13, 16, 20, 27] : [0, 1, 3, 6, 8, 10, 13, 16, 20, 27]
-  const milestone = milestones[attempts.length]
-  if (milestone == null) return offset(last.date, 7)
-  const target = offset(attempts[0]!.date, milestone)
-  const earliest = offset(last.date, 1)
-  return target > earliest ? target : earliest
-}
-
-export function planWeek(topics: Topic[], progress: Progress, start: string, minutes: number, intake: Record<string, string>) {
-  const queue = topics.map(topic => {
-    const attempts = recentAttempts(topic, progress)
-    const mastered = streak(topic, progress) >= 3
-    return { topic, attempts, mastered, due: nextReview(attempts, intake[topic.key] ?? start, mastered) }
-  })
-  const week = Array.from({ length: 8 }, (_, index) => {
-    const date = offset(start, index)
-    // Keep completed work in today's budget even if solving it already archived the topic.
-    const completed = index === 0 ? topics.filter(topic => progress[topic.key]?.some(item => item.date === date)) : []
-    let used = completed.reduce((sum, topic) => sum + estimatedMinutes(topic), 0)
-    const tasks: Topic[] = []
-    const due = queue.filter(item => item.due <= date && !completed.includes(item.topic))
-      .sort((a, b) => a.due.localeCompare(b.due) || Number(b.attempts.at(-1)?.correct === false)
-        - Number(a.attempts.at(-1)?.correct === false) || a.topic.key.localeCompare(b.topic.key))
-    let queued = 0
-    for (const item of due) {
-      const cost = estimatedMinutes(item.topic)
-      if (used + cost > minutes) { queued++; continue }
-      used += cost
-      tasks.push(item.topic)
-      item.attempts = [...item.attempts, { date, at: '', correct: true }]
-      item.due = nextReview(item.attempts, start, item.mastered)
-    }
-    return { date, used, tasks, completed, queued }
-  })
-  return week
+  skipped += Math.max(0, keys.length - MIGRATION_LIMIT)
+  if (uploaded > 0 || failed === 0) localStorage.setItem(migrationKey(account), new Date().toISOString())
+  return { uploaded, skipped, failed }
 }

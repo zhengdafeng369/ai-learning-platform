@@ -2,12 +2,14 @@
 import PracticeDisciplineTabs from '@/components/PracticeDisciplineTabs.vue'
 import AppPagination from '@/components/AppPagination.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ElCard } from 'element-plus'
+import { ElCard, ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/modules/user'
-import { allMistakes, archived, groupMistakes, pointKeys, readProgress, streak, loadStudyProgress, mergeProgress } from '@/views/review/studyPlan'
-import { practiceManagedStudents, practiceMistakes } from '@/api/exam'
-import type { ManagedStudent, MistakeFilters, MistakeRecord } from '@/api/exam'
+import { usePermissionStore } from '@/stores/permission'
+import { pointKeys } from '@/views/review/studyPlan'
+import { correctedFor, formatTime, nextStageLabel, stageForSelfTest, stateLabel, stateTagType } from '@/views/review/mistakeReview'
+import { mistakesBoard, practiceManagedStudents, practiceMistakes, submitMistakeReview } from '@/api/exam'
+import type { ManagedStudent, MistakeFilters, MistakeRecord, MistakeState, ReviewOutcome, ReviewStateResult } from '@/api/exam'
 import { matchesPracticeDiscipline, practiceSubjects } from '@/api/practiceSubjects'
 import { usePracticeEvents } from '@/composables/usePracticeEvents'
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
@@ -16,8 +18,31 @@ import QuestionText from '@/components/QuestionText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
 import { reasonBody, reasonTag, reasonTagType } from '@/utils/errorReason'
 
+/** 错题行：派生错题字段 + 复习状态三字段，模板直接使用。 */
+type MistakeRow = MistakeRecord & {
+  mistakeId: string | null
+  state: MistakeState
+  lastReviewAt: string | null
+  relapseCount: number
+}
+
+/** 状态筛选项：已修正之外的更细口径（休眠）不单独开放筛选，避免与「已修正」混淆。 */
+const STATE_FILTERS: { value: '' | MistakeState; label: string }[] = [
+  { value: '', label: '全部' },
+  { value: 'pending', label: '待巩固' },
+  { value: 'reviewing', label: '复习中' },
+  { value: 'fixed', label: '已修正' }
+]
+
+/** 单页 100 条、最多翻 10 页：状态筛选是页内过滤，只能按页累积后本地再筛一次。 */
+const BOARD_PAGE_SIZE = 100
+const BOARD_MAX_PAGES = 10
+
 const route = useRoute()
 const user = useUserStore()
+const permissions = usePermissionStore()
+const students = ref<ManagedStudent[]>([])
+const studentId = ref('')
 const ownStudent = computed(() => (user.userInfo?.role ?? user.userInfo?.userType) === 'STUDENT' && !studentId.value)
 const institutionAdmin = computed(() => ['ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN']
   .includes(user.userInfo?.role ?? user.userInfo?.userType ?? ''))
@@ -25,16 +50,18 @@ const platformAdmin = computed(() => (user.userInfo?.role ?? user.userInfo?.user
 const defaultScope = computed(() => platformAdmin.value ? '全平台' : institutionAdmin.value ? '本机构全部学生' : '本人')
 const teacherWorkspace = computed(() => (user.userInfo?.role ?? user.userInfo?.userType) === 'TEACHER')
 const useWorkspace = computed(() => ownStudent.value || teacherWorkspace.value)
-const ownMistakes = ref<MistakeRecord[]>([])
+/** 定位到具体学生时才有逐题状态；全平台或整机构视图后端统一按待巩固返回。 */
+const scopedStudentId = computed(() => studentId.value
+  || (ownStudent.value || teacherWorkspace.value ? String(user.userInfo?.id ?? '') : ''))
+const tracksState = computed(() => scopedStudentId.value !== '')
+const canSelfTest = computed(() => !permissions.effective.readOnlyPages.includes(route.path))
+const derivedTotal = ref(0)
 const truncated = ref(false)
-const masteredKeys = ref(new Set<string>())
-const archiveView = ref(false)
+const stateFilter = ref<'' | MistakeState>('')
 const active = computed(() => route.name === 'Mistake')
-const students = ref<ManagedStudent[]>([])
-const studentId = ref('')
 const loading = ref(false)
 const loadFailed = ref(false)
-const mistakes = ref<MistakeRecord[]>([])
+const mistakes = ref<MistakeRow[]>([])
 const total = ref(0)
 const pageNum = ref(1)
 const pageSize = ref(5)
@@ -44,10 +71,28 @@ const searchForm = reactive({ title: '', type: undefined as number | undefined, 
   dateRange: null as [string, string] | null })
 const filters = ref<MistakeFilters>({})
 const discipline = ref('')
-const selected = ref<MistakeRecord>()
+const selected = ref<MistakeRow>()
 const points = computed(() => [...new Set([
   ...(selected.value?.knowledgePoints ?? []).map(point => point.name), selected.value?.knowledgePoint
 ].filter(Boolean))].join('、'))
+
+/** 自测弹层：只展示题干，答案在提交后再展开。 */
+const testing = ref<MistakeRow>()
+const testOpen = ref(false)
+const testBusy = ref(false)
+const testResult = ref<ReviewStateResult>()
+
+/** 数量口径：状态筛选按页生效，不能当成精确总数展示。 */
+const countText = computed(() => {
+  const suffix = truncated.value ? '（结果过多，仅加载最近 1000 题，可缩小筛选范围）' : ''
+  if (!tracksState.value) return `共 ${total.value} 题${suffix}`
+  if (!stateFilter.value) return `共 ${total.value} 题${suffix}`
+  return `本页筛选后 ${total.value} 题；派生错题共 ${derivedTotal.value} 题，状态筛选按页生效，非精确总数${suffix}`
+})
+
+function pendingRow(item: MistakeRecord): MistakeRow {
+  return { ...item, mistakeId: null, state: 'pending', lastReviewAt: null, relapseCount: 0 }
+}
 
 function setPageSize(size: number) {
   pageSize.value = size
@@ -70,6 +115,37 @@ function resetMistakes() {
   Object.assign(searchForm, { title: '', type: undefined, knowledgePoint: '', dateRange: null })
   searchMistakes()
 }
+
+/** 本地筛选：服务端只支持状态筛选，其余条件仍在已加载的错题里过滤。 */
+function matchesFilters(item: MistakeRow) {
+  const terms = filters.value
+  const date = item.time?.slice(0, 10) ?? ''
+  return matchesPracticeDiscipline(item.subject, discipline.value)
+    && (!stateFilter.value || item.state === stateFilter.value)
+    && (!terms.title || item.title?.includes(terms.title))
+    && (terms.type == null || Number(item.type) === terms.type)
+    && (!terms.knowledgePoint || pointKeys(item).some(point => point.name.includes(terms.knowledgePoint!)))
+    && (!terms.from || date >= terms.from) && (!terms.to || date <= terms.to)
+}
+
+/** 按页累积错题集状态列表；状态筛选交给后端，遇到空页也要继续翻页才算取完。 */
+async function loadBoard(student: string, state: '' | MistakeState, current: () => boolean) {
+  const rows: MistakeRow[] = []
+  let total = 0
+  let truncated = false
+  for (let page = 1; page <= BOARD_MAX_PAGES && current(); page++) {
+    const { data } = await mistakesBoard(page, BOARD_PAGE_SIZE, { studentId: student, state: state || undefined })
+    total = Number(data.total)
+    for (const item of data.records) {
+      rows.push({ ...item.mistake, mistakeId: item.mistakeId, state: item.state,
+        lastReviewAt: item.lastReviewAt, relapseCount: item.relapseCount })
+    }
+    if (page * BOARD_PAGE_SIZE >= total) break
+    if (page === BOARD_MAX_PAGES) truncated = true
+  }
+  return { rows, total, truncated }
+}
+
 const labels: Record<string, string> = practiceSubjects
 let requestId = 0
 
@@ -79,37 +155,24 @@ async function refresh() {
   loading.value = true
   loadFailed.value = false
   try {
-    if (ownStudent.value) {
-      if (!ownMistakes.value.length) {
-        const { items: records, truncated: cut } = await allMistakes({}, () => id === requestId)
-        if (id !== requestId) return
-        ownMistakes.value = records
-        truncated.value = cut
-      }
-      const saved = await loadStudyProgress()
+    if (tracksState.value) {
+      const loaded = await loadBoard(scopedStudentId.value, stateFilter.value, () => id === requestId)
       if (id !== requestId) return
-      const progress = mergeProgress(readProgress(String(user.userInfo?.id ?? '')), saved)
-      masteredKeys.value = new Set(groupMistakes(ownMistakes.value).topics
-        .filter(topic => streak(topic, progress) >= 3).map(topic => topic.key))
-      const terms = filters.value
-      const displayed = ownMistakes.value.filter(item => {
-        const date = item.time?.slice(0, 10) ?? ''
-        return matchesPracticeDiscipline(item.subject, discipline.value)
-          && archived(item, masteredKeys.value) === archiveView.value
-          && (!terms.title || item.title?.includes(terms.title))
-          && (terms.type == null || Number(item.type) === terms.type)
-          && (!terms.knowledgePoint || pointKeys(item).some(point => point.name.includes(terms.knowledgePoint!)))
-          && (!terms.from || date >= terms.from) && (!terms.to || date <= terms.to)
-      })
-      total.value = displayed.length
+      derivedTotal.value = loaded.total
+      truncated.value = loaded.truncated
+      const shown = loaded.rows.filter(matchesFilters)
+      total.value = shown.length
       pageNum.value = Math.min(pageNum.value, pageCount.value)
-      mistakes.value = displayed.slice((pageNum.value - 1) * pageSize.value, pageNum.value * pageSize.value)
+      mistakes.value = shown.slice((pageNum.value - 1) * pageSize.value, pageNum.value * pageSize.value)
       return
     }
-    const res = await practiceMistakes(pageNum.value, pageSize.value, studentId.value || undefined, { ...filters.value, discipline: discipline.value || undefined })
+    const res = await practiceMistakes(pageNum.value, pageSize.value, undefined,
+      { ...filters.value, discipline: discipline.value || undefined })
     if (id !== requestId) return
-    mistakes.value = res.data.records
-    total.value = Number(res.data.total)
+    derivedTotal.value = 0
+    truncated.value = false
+    mistakes.value = ((res.data.records ?? []) as MistakeRecord[]).map(pendingRow)
+    total.value = Number(res.data.total ?? 0)
   } catch {
     if (id === requestId) {
       loadFailed.value = true
@@ -121,16 +184,44 @@ async function refresh() {
   }
 }
 
+function openTest(row: MistakeRow) {
+  if (!row.mistakeId || !canSelfTest.value) return
+  testing.value = row
+  testResult.value = undefined
+  testOpen.value = true
+}
+
+/** 自测结论提交：顺畅记为答对，卡住与答错都不算答对。 */
+async function sendSelfTest(result: ReviewOutcome) {
+  const row = testing.value
+  const mistakeId = Number(row?.mistakeId)
+  if (!row || !Number.isFinite(mistakeId) || testBusy.value) return
+  testBusy.value = true
+  try {
+    const { data } = await submitMistakeReview({ mistakeId, stage: stageForSelfTest(row.time),
+      action: 'self_test', result, corrected: correctedFor(result) })
+    testResult.value = data
+    // 只刷新这一条的状态，避免整页重排打断阅读
+    row.state = data.state
+    row.relapseCount = data.relapseCount
+    row.lastReviewAt = data.lastReviewAt
+    ElMessage.success(`已记录「${stateLabel(data.state)}」，下一次复习：${nextStageLabel(data.nextStage)}`)
+  } catch { /* 请求层已提示失败原因 */ } finally {
+    testBusy.value = false
+  }
+}
+
 watch(studentId, () => {
   selected.value = undefined
   mistakes.value = []
   pageNum.value = 1
   void refresh()
 })
-watch(archiveView, () => { pageNum.value = 1; void refresh() })
+watch(stateFilter, () => {
+  pageNum.value = 1
+  void refresh()
+})
 watch(() => user.userInfo?.id, () => {
-  ownMistakes.value = []
-  archiveView.value = false
   pageNum.value = 1
   void refresh()
 })
@@ -141,13 +232,11 @@ watch(active, (next) => {
     return
   }
   selected.value = undefined
-  ownMistakes.value = []
   void refresh()
 }, { immediate: true })
-const realtime = usePracticeEvents(() => { ownMistakes.value = []; void refresh() }, studentId)
+const realtime = usePracticeEvents(() => { void refresh() }, studentId)
 const fallback = window.setInterval(() => {
   if (active.value && !realtime.value && !loading.value && document.visibilityState === 'visible') {
-    ownMistakes.value = []
     void refresh()
   }
 }, 30000)
@@ -159,7 +248,7 @@ onMounted(async () => {
 
 <template>
   <div class="history" :class="{ 'role-workspace': useWorkspace }" v-loading="loading">
-    <WorkspacePageHeader v-if="ownStudent" title="错题集" description="按试卷或知识点查找错题，回看作答、错因和解析。" />
+    <WorkspacePageHeader v-if="ownStudent" title="错题集" description="按复习状态查找错题，回看作答、错因和解析，并就地自测。" />
     <WorkspacePageHeader v-else-if="teacherWorkspace" title="错题辅导"
       description="按学生、试卷或知识点查找错题，查看作答、标准答案和错因。" />
     <div v-else class="history-header">
@@ -175,6 +264,7 @@ onMounted(async () => {
         <div class="history-header detail-header">
           <el-button @click="selected = undefined">返回错题列表</el-button>
           <strong>第 {{ selected.questionNo }} 题</strong>
+          <el-tag :type="stateTagType(selected.state)">{{ stateLabel(selected.state) }}</el-tag>
           <el-tag v-if="selected.type">{{ questionTypes[selected.type] || '其他' }}</el-tag>
           <span>{{ selected.title }}</span>
         </div>
@@ -203,15 +293,18 @@ onMounted(async () => {
           </span>
         </el-descriptions-item>
         <el-descriptions-item v-if="selected.feedback" label="学习建议"><MathText :text="selected.feedback" /></el-descriptions-item>
+        <el-descriptions-item label="最近复习">{{ formatTime(selected.lastReviewAt) }}
+          <template v-if="selected.relapseCount"> · 已复发 {{ selected.relapseCount }} 次</template>
+        </el-descriptions-item>
       </el-descriptions>
     </el-card>
     <template v-else>
       <PracticeDisciplineTabs v-model="discipline" @update:model-value="searchMistakes" />
       <component :is="useWorkspace ? ElCard : 'div'" class="workspace-filters" shadow="never">
-        <el-radio-group v-if="ownStudent" v-model="archiveView" class="archive-tabs">
-          <el-radio-button :value="false">待巩固</el-radio-button>
-          <el-radio-button :value="true">已掌握</el-radio-button>
+        <el-radio-group v-if="tracksState" v-model="stateFilter" class="state-tabs" aria-label="按复习状态筛选">
+          <el-radio-button v-for="item in STATE_FILTERS" :key="item.value" :value="item.value">{{ item.label }}</el-radio-button>
         </el-radio-group>
+        <p v-else class="scope-note">全平台 / 整机构视图不跟踪逐题复习状态，统一按「待巩固」显示。</p>
         <el-form :inline="true" :model="searchForm" @submit.prevent="searchMistakes">
           <el-form-item v-if="teacherWorkspace && students.length" label="学生">
             <el-select v-model="studentId" filterable placeholder="本人" style="width: 160px">
@@ -246,19 +339,22 @@ onMounted(async () => {
       <el-card v-else-if="teacherWorkspace && !mistakes.length" shadow="never">
         <el-empty description="暂无符合条件的错题" />
       </el-card>
-      <el-empty v-else-if="!mistakes.length" :description="archiveView ? '暂无已掌握错题' : '暂无待巩固错题'" />
+      <el-empty v-else-if="!mistakes.length" :description="stateFilter ? `暂无「${stateLabel(stateFilter)}」错题` : '暂无错题'" />
       <template v-else>
         <div v-if="useWorkspace" class="mistake-results">
           <div class="results-heading">
-            <h2>{{ teacherWorkspace ? '错题列表' : archiveView ? '已掌握错题' : '待巩固错题' }}</h2>
-            <span>共 {{ total }} 题<template v-if="truncated">（结果过多，仅加载最近 1000 题，可缩小筛选范围）</template></span>
+            <h2>错题列表</h2>
+            <span>{{ countText }}</span>
           </div>
           <div class="mistake-grid">
             <el-card v-for="row in mistakes" :key="`${row.practiceId}:${row.questionId}`" shadow="never" class="mistake-card">
               <template #header>
                 <div class="mistake-caption">
                   <strong>{{ row.title }} · 第 {{ row.questionNo }} 题</strong>
-                  <el-tag size="small">{{ questionTypes[row.type ?? 0] || '其他' }}</el-tag>
+                  <span class="row-tags">
+                    <el-tag size="small" :type="stateTagType(row.state)">{{ stateLabel(row.state) }}</el-tag>
+                    <el-tag size="small">{{ questionTypes[row.type ?? 0] || '其他' }}</el-tag>
+                  </span>
                 </div>
                 <div class="mistake-meta">{{ labels[row.subject] || row.subject }} · {{ row.time?.replace('T', ' ') || '—' }}</div>
               </template>
@@ -266,7 +362,11 @@ onMounted(async () => {
                 <QuestionText v-if="row.content" :content="row.content" />
                 <span v-else>暂无题干文本</span>
               </div>
-              <el-button link type="primary" @click="selected = row">查看</el-button>
+              <div class="row-actions">
+                <el-button link type="primary" @click="selected = row">查看</el-button>
+                <el-button v-if="canSelfTest && row.mistakeId && (row.state === 'pending' || row.state === 'reviewing')"
+                  link type="primary" @click="openTest(row)">自测</el-button>
+              </div>
             </el-card>
           </div>
         </div>
@@ -277,6 +377,11 @@ onMounted(async () => {
             <template #default="{ row }">{{ labels[row.subject] || row.subject }}</template>
           </el-table-column>
           <el-table-column prop="questionNo" label="题号" width="66" />
+          <el-table-column label="复习状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="stateTagType(row.state)">{{ stateLabel(row.state) }}</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="题型" width="75">
             <template #default="{ row }">{{ questionTypes[row.type] || '—' }}</template>
           </el-table-column>
@@ -303,9 +408,11 @@ onMounted(async () => {
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="85">
+          <el-table-column label="操作" width="110">
             <template #default="{ row }">
               <el-button link type="primary" @click="selected = row">查看</el-button>
+              <el-button v-if="canSelfTest && row.mistakeId && (row.state === 'pending' || row.state === 'reviewing')"
+                link type="primary" @click="openTest(row)">自测</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -316,14 +423,43 @@ onMounted(async () => {
         />
       </template>
     </template>
-
+    <el-dialog v-model="testOpen" width="min(720px, 95vw)"
+      :title="testing ? `自测 · ${testing.title} 第 ${testing.questionNo} 题` : '自测'">
+      <template v-if="testing">
+        <el-tag :type="stateTagType(testing.state)">{{ stateLabel(testing.state) }}</el-tag>
+        <QuestionText :content="testing.content || '暂无题干文本'" />
+        <QuestionFigures v-if="testing.figureCount || testing.hasCrop"
+          :practice-id="testing.practiceId" :question-id="testing.questionId"
+          :count="testing.figureCount" :has-crop="testing.hasCrop" />
+        <el-alert type="info" :closable="false" title="答案已遮住：先口述这道题的错因和正确思路，再按实际表现选择结果。" />
+        <template v-if="testResult">
+          <p class="test-summary">
+            已记录为「{{ stateLabel(testResult.state) }}」，下一次复习：{{ nextStageLabel(testResult.nextStage) }}。
+            <template v-if="testResult.repeated">同一天同一阶段已提交过相同结果，本次未重复累计。</template>
+          </p>
+          <el-divider />
+          <p>参考答案 <MathText :text="testing.standardAnswer || '—'" /></p>
+          <ol v-if="testing.solutionSteps?.length" class="standard-solution">
+            <li v-for="(step, index) in testing.solutionSteps" :key="index"><MathText :text="step" /></li>
+          </ol>
+        </template>
+        <el-space v-else wrap class="test-actions">
+          <el-button type="primary" :loading="testBusy" @click="sendSelfTest('smooth')">顺畅</el-button>
+          <el-button :disabled="testBusy" @click="sendSelfTest('stuck')">卡住</el-button>
+          <el-button :disabled="testBusy" @click="sendSelfTest('wrong')">答错</el-button>
+        </el-space>
+        <p v-if="!testResult" class="test-hint">自测不需要输入答案，选择后本次结果会同步到服务端的复习状态。</p>
+      </template>
+      <template #footer><el-button @click="testOpen = false">关闭</el-button></template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .history { padding: 20px; }
 .history-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-.archive-tabs { margin-bottom: 14px; }
+.state-tabs { margin-bottom: 14px; }
+.scope-note { margin: 0 0 12px; color: var(--el-text-color-secondary); font-size: 13px; }
 .history-header h2 { margin: 0 auto 0 0; }
 .detail-header { margin-bottom: 0; flex-wrap: wrap; }
 .standard-answer { color: #176340; background: #edf7ef; padding: 8px 12px; }
@@ -334,9 +470,12 @@ onMounted(async () => {
 .results-heading, .mistake-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .results-heading { margin-bottom: 12px; }
 .results-heading span, .mistake-meta { color: var(--el-text-color-secondary); font-size: 13px; }
+.row-tags, .row-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mistake-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mistake-caption strong { overflow-wrap: anywhere; }
 .mistake-meta { margin-top: 6px; }
 .mistake-stem { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; margin-bottom: 10px; }
+.test-actions { margin-top: 14px; }
+.test-hint, .test-summary { color: var(--el-text-color-secondary); font-size: 13px; }
 @media (max-width: 850px) { .mistake-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
