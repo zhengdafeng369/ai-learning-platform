@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppPagination from '@/components/AppPagination.vue'
+import { schoolGrades } from '@/utils/registration'
 import { reactive, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { classPage, classAdd, classUpdate, classDelete, classDetail } from '@/api/student'
@@ -37,12 +38,7 @@ const pageSize = ref(10)
 const searchForm = reactive({ className: '', gradeCode: '', status: null as number | null })
 
 // ============ 年级选项 ============
-const gradeOptions = [
-  { label: '一年级', value: 'G1' }, { label: '二年级', value: 'G2' }, { label: '三年级', value: 'G3' },
-  { label: '四年级', value: 'G4' }, { label: '五年级', value: 'G5' }, { label: '六年级', value: 'G6' },
-  { label: '初一', value: 'C1' }, { label: '初二', value: 'C2' }, { label: '初三', value: 'C3' },
-  { label: '高一', value: 'H1' }, { label: '高二', value: 'H2' }, { label: '高三', value: 'H3' }
-]
+const gradeOptions = schoolGrades.map(grade => ({ label: grade, value: grade }))
 
 const classTypeOptions = [
   { label: '普通班', value: 1 }, { label: 'VIP班', value: 2 },

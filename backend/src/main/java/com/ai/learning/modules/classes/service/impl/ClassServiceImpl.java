@@ -2,6 +2,7 @@ package com.ai.learning.modules.classes.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import com.ai.learning.framework.common.TenantContext;
+import com.ai.learning.framework.common.GradeCatalog;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.framework.response.PageResult;
 import com.ai.learning.modules.classRecord.entity.ClassRecord;
@@ -106,7 +107,11 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
                 ? staffAccess.account(Long.valueOf(dto.getAssistantTeacherId()), "TEACHER").getTenantId() : null;
         Long tenant = staffAccess.targetTenant(requestedTenant);
         conflicts.lockTenant(tenant);
-        validateNewClassName(dto.getClassName(), dto.getGradeCode(), tenant);
+        String grade = GradeCatalog.normalize(dto.getGradeCode());
+        if (dto.getGradeCode() != null && !dto.getGradeCode().isBlank()
+                && (grade == null || !GradeCatalog.GRADES.contains(grade)))
+            throw new BusinessException("请选择有效的年级");
+        validateNewClassName(dto.getClassName(), grade, tenant);
         StudentClass entity = buildClassEntity(dto, tenant);
         this.save(entity);
         saveClassConfiguration(entity, dto);
@@ -119,7 +124,12 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         staffAccess.requireAdmin();
         StudentClass entity = lockClass(dto.getId());
         if (dto.getClassName() != null && !dto.getClassName().isBlank()) entity.setClassName(dto.getClassName().trim());
-        if (dto.getGradeCode() != null) entity.setGradeCode(dto.getGradeCode());
+        if (dto.getGradeCode() != null && !dto.getGradeCode().isBlank()) {
+            String grade = GradeCatalog.normalize(dto.getGradeCode());
+            if (grade == null || !GradeCatalog.GRADES.contains(grade))
+                throw new BusinessException("请选择有效的年级");
+            entity.setGradeCode(grade);
+        }
         if (dto.getClassType() != null) entity.setClassType(dto.getClassType());
         if (dto.getMaxStudentCount() != null) entity.setMaxStudentCount(dto.getMaxStudentCount());
         if (dto.getClassroom() != null) entity.setClassroom(dto.getClassroom());
@@ -444,10 +454,11 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
 
     @Override
     public PageResult<StudentClass> pageQuery(Integer pageNum, Integer pageSize, String className, String gradeCode, Integer status) {
+        String grade = GradeCatalog.normalize(gradeCode);
         LambdaQueryWrapper<StudentClass> wrapper = new LambdaQueryWrapper<StudentClass>()
                 .eq(staffAccess.readTenant() != null, StudentClass::getTenantId, staffAccess.readTenant())
                 .like(className != null, StudentClass::getClassName, className)
-                .eq(gradeCode != null, StudentClass::getGradeCode, gradeCode)
+                .eq(grade != null, StudentClass::getGradeCode, grade)
                 .eq(status != null, StudentClass::getStatus, status)
                 .orderByAsc(StudentClass::getGradeCode, StudentClass::getClassName);
         applyTeacherClassScope(wrapper);
@@ -546,7 +557,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         StudentClass entity = new StudentClass();
         entity.setClassName(dto.getClassName().trim());
         entity.setClassCode(generateClassCode());
-        entity.setGradeCode(dto.getGradeCode());
+        entity.setGradeCode(GradeCatalog.normalize(dto.getGradeCode()));
         entity.setClassType(dto.getClassType());
         entity.setMaxStudentCount(dto.getMaxStudentCount() != null ? dto.getMaxStudentCount() : 30);
         entity.setClassroom(dto.getClassroom());

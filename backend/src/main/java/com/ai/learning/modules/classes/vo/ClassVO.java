@@ -1,5 +1,6 @@
 package com.ai.learning.modules.classes.vo;
 
+import com.ai.learning.framework.common.GradeCatalog;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
@@ -77,14 +78,9 @@ public class ClassVO {
     // ========== 计算属性 ==========
 
     public String getGradeName() {
-        if (gradeCode == null) return "";
-        return switch (gradeCode) {
-            case "G1" -> "一年级"; case "G2" -> "二年级"; case "G3" -> "三年级";
-            case "G4" -> "四年级"; case "G5" -> "五年级"; case "G6" -> "六年级";
-            case "C1" -> "初一"; case "C2" -> "初二"; case "C3" -> "初三";
-            case "H1" -> "高一"; case "H2" -> "高二"; case "H3" -> "高三";
-            default -> gradeCode;
-        };
+        // 班级年级已与学生年级统一为「学段+年级」组合值；这里保留对旧编码的兼容转换。
+        String grade = GradeCatalog.normalize(gradeCode);
+        return grade == null ? "" : grade;
     }
 
     public String getClassTypeName() {

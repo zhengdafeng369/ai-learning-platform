@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppPagination from '@/components/AppPagination.vue'
+import { schoolGrades } from '@/utils/registration'
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
 import { isAxiosError } from 'axios'
 import TeacherAvailability from './TeacherAvailability.vue'
@@ -27,12 +28,7 @@ const pageSize = ref(10)
 
 const searchForm = reactive({ className: '', gradeCode: '', status: null as number | null })
 
-const gradeOptions = [
-  { label: '一年级', value: 'G1' }, { label: '二年级', value: 'G2' }, { label: '三年级', value: 'G3' },
-  { label: '四年级', value: 'G4' }, { label: '五年级', value: 'G5' }, { label: '六年级', value: 'G6' },
-  { label: '初一', value: 'C1' }, { label: '初二', value: 'C2' }, { label: '初三', value: 'C3' },
-  { label: '高一', value: 'H1' }, { label: '高二', value: 'H2' }, { label: '高三', value: 'H3' }
-]
+const gradeOptions = schoolGrades.map(grade => ({ label: grade, value: grade }))
 const classTypeOptions = [
   { label: '普通班', value: 1 }, { label: 'VIP班', value: 2 },
   { label: '一对一', value: 3 }, { label: '直播班', value: 4 }, { label: 'AI训练班', value: 5 }

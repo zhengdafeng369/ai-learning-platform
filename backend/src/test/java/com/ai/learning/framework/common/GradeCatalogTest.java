@@ -35,6 +35,15 @@ class GradeCatalogTest {
     }
 
     @Test
+    void classCodesAreNormalized() {
+        assertEquals(12, GradeCatalog.CODES.size());
+        assertEquals("小学一年级", GradeCatalog.normalize("G1"));
+        assertEquals("初中二年级", GradeCatalog.normalize("C2"));
+        assertEquals("高中三年级", GradeCatalog.normalize("H3"));
+        assertEquals("小学五年级", GradeCatalog.normalize("PRIMARY_5"));
+    }
+
+    @Test
     void blankBecomesNull() {
         assertNull(GradeCatalog.normalize(null));
         assertNull(GradeCatalog.normalize(""));

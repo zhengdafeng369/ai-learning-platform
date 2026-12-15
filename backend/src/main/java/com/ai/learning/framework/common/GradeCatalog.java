@@ -26,6 +26,13 @@ public final class GradeCatalog {
             Map.entry("初一", "初中一年级"), Map.entry("初二", "初中二年级"), Map.entry("初三", "初中三年级"),
             Map.entry("高一", "高中一年级"), Map.entry("高二", "高中二年级"), Map.entry("高三", "高中三年级"));
 
+    /** 班级与课程历史上使用的编码，统一转换为组合值。 */
+    public static final Map<String, String> CODES = Map.ofEntries(
+            Map.entry("G1", "小学一年级"), Map.entry("G2", "小学二年级"), Map.entry("G3", "小学三年级"),
+            Map.entry("G4", "小学四年级"), Map.entry("G5", "小学五年级"), Map.entry("G6", "小学六年级"),
+            Map.entry("C1", "初中一年级"), Map.entry("C2", "初中二年级"), Map.entry("C3", "初中三年级"),
+            Map.entry("H1", "高中一年级"), Map.entry("H2", "高中二年级"), Map.entry("H3", "高中三年级"));
+
     private GradeCatalog() {
     }
 
@@ -34,6 +41,9 @@ public final class GradeCatalog {
         if (grade == null) return null;
         String value = grade.trim();
         if (value.isEmpty()) return null;
-        return LEGACY.getOrDefault(value, value);
+        if (LEGACY.containsKey(value)) return LEGACY.get(value);
+        if (CODES.containsKey(value)) return CODES.get(value);
+        if ("PRIMARY_5".equals(value)) return "小学五年级";
+        return value;
     }
 }
