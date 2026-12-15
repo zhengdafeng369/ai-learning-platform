@@ -188,7 +188,7 @@ watch(audience, () => { query.value = ''; targets.value = []; void reload() })
         </template>
       </el-table-column>
     </el-table>
-    <template v-if="platformAdmin">
+    <div v-if="platformAdmin" class="trial-grant">
       <el-divider />
       <h3>临时试用</h3>
       <p class="help-text">给未缴费的收费对象临时开通，到期前按「临时试用」放行；同一对象再次发放会覆盖原到期日。与收费方案里的新用户试用相互独立。</p>
@@ -212,7 +212,7 @@ watch(audience, () => { query.value = ''; targets.value = []; void reload() })
           </template>
         </el-table-column>
       </el-table>
-    </template>
+    </div>
     <el-dialog v-model="paymentVisible" title="登记已收款项" width="460px" append-to-body>
       <p class="help-text">选择缴费周期后自动显示对应金额。核对实收金额后，填写银行或支付平台的交易流水号。</p>
       <el-form label-width="100px">
