@@ -75,6 +75,10 @@ public class FeaturePermissions {
         return (feature == Feature.SIMILAR_EXERCISE || feature == Feature.MANUAL_GRADING) ? NOT_GRANTED : DEFAULT;
     }
 
+    /** 会员收费相关的配置、审批与合作结算只归平台，机构管理员即使有角色记录也不生效。 */
+    private static final java.util.Set<Feature> PLATFORM_ONLY =
+            java.util.EnumSet.of(Feature.BILLING_CONFIG, Feature.BILLING_REVIEW, Feature.COOPERATION);
+
     private boolean similarExerciseAllowed(String role, Rule grading, Rule grant) {
         if (!"STUDENT".equals(role) || !grading.write() || !grant.read()) return false;
         long student = billing.currentUser();
@@ -87,6 +91,7 @@ public class FeaturePermissions {
     public Effective current() {
         String role = role(TenantContext.getTenantName());
         var rules = rules(role);
+        if (!TenantContext.isPlatformAdmin()) PLATFORM_ONLY.forEach(feature -> rules.put(feature, NOT_GRANTED));
         var hidden = rules.entrySet().stream().filter(entry -> !entry.getValue().read())
                 .flatMap(entry -> entry.getKey().pages.stream()).distinct().toList();
         var readOnly = rules.entrySet().stream().filter(entry -> entry.getValue().read() && !entry.getValue().write())

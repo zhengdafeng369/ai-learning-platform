@@ -140,10 +140,12 @@ public class BillingService {
     }
 
     public Policy managedPolicy(String audience) {
+        requirePlatform();
         return policy(scopeFor(audience), audience);
     }
 
     public void savePolicy(String audience, Policy policy) {
+        requirePlatform();
         long scope = scopeFor(audience);
         if (policy.trialDays() < 0 || policy.trialDays() > 365 || policy.price() == null
                 || policy.price().signum() < 0 || policy.price().stripTrailingZeros().scale() > 2
@@ -160,6 +162,7 @@ public class BillingService {
     }
 
     public List<Target> targets(String audience, String query) {
+        requirePlatform();
         long scope = scopeFor(audience);
         String like = "%" + (query == null ? "" : query.trim()) + "%";
         List<RawTarget> found;
@@ -188,6 +191,7 @@ public class BillingService {
     }
 
     public void setExempt(String audience, Long id, boolean value) {
+        requirePlatform();
         long tenant = verifyTarget(audience, id, false);
         if ("STUDENT".equals(audience) && managementScope() != 0 && !"LEGACY".equals(cooperation.mode(tenant))) {
             throw new BusinessException("合作机构学生的会员权益由合作模式管理");
@@ -239,11 +243,12 @@ public class BillingService {
     }
 
     private void requirePlatform() {
-        if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理临时试用");
+        if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理收费");
     }
 
     @Transactional
     public void recordPayment(String audience, Long id, PaymentCommand command) {
+        requirePlatform();
         long tenant = verifyTarget(audience, id, true);
         if ("STUDENT".equals(audience) && !"LEGACY".equals(cooperation.mode(tenant))) {
             throw new BusinessException("合作机构学生请通过学生月数开通或平台审核");
@@ -336,6 +341,7 @@ public class BillingService {
     }
 
     public List<Payment> payments() {
+        requirePlatform();
         long scope = managementScope();
         return db.query("""
                 SELECT p.*, COALESCE(u.user_name, t.tenant_name, '') AS target_name

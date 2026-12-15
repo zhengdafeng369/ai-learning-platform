@@ -77,8 +77,7 @@ public class SecurityConfig {
                 .antMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .antMatchers(PERMIT_ALL_URLS).permitAll()
                 .antMatchers("/api/saas/**", "/api/role/**", "/api/user/add", "/api/user/update",
-                        "/api/user/detail", "/api/user/delete", "/api/user/page", "/api/user/roleList",
-                        "/api/billing/trial-grants/**")
+                        "/api/user/detail", "/api/user/delete", "/api/user/page", "/api/user/roleList")
                         .hasAuthority("SUPER_ADMIN")
                 .antMatchers("/api/institution/profile", "/api/institution/profile/**").hasAuthority("INSTITUTION_ADMIN")
                 .antMatchers("/api/knowledge/directory", "/api/knowledge/directory/**").hasAuthority("SUPER_ADMIN")
@@ -86,9 +85,10 @@ public class SecurityConfig {
                 .antMatchers("/api/knowledge/**").hasAuthority("SUPER_ADMIN")
                 .antMatchers("/api/independent-teacher-invites/roster").hasAuthority("TEACHER")
                 .antMatchers("/api/independent-teacher-invites/**").hasAuthority("STUDENT")
-                .antMatchers("/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/invite-quote", "/api/billing/recharge/mine/bind-invite").authenticated()
+                .antMatchers("/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/**").authenticated()
                 .antMatchers(HttpMethod.PUT, "/api/course/schedule/mine/*/leave").hasAuthority("STUDENT")
-                .antMatchers("/api/billing/**", "/api/teacher/**",
+                .antMatchers("/api/billing/**").hasAuthority("SUPER_ADMIN")
+                .antMatchers("/api/teacher/**",
                         "/api/course/schedule/payroll/**").hasAnyAuthority(MANAGERS)
                 .antMatchers(HttpMethod.GET, "/api/student/**", "/api/class-record/**").hasAnyAuthority(STAFF)
                 .antMatchers("/api/student/class/**").hasAnyAuthority(MANAGERS)

@@ -261,6 +261,7 @@ public class RechargeService {
     }
 
     public void publishPlans(String audience, Publication publication) {
+        requirePlatform();
         catalog.publishPlans(audience, publication);
     }
 
@@ -273,7 +274,12 @@ public class RechargeService {
     }
 
     public void saveContact(Contact value) {
+        requirePlatform();
         catalog.saveContact(value);
+    }
+
+    private void requirePlatform() {
+        if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理收费");
     }
 
     @Transactional
@@ -310,7 +316,8 @@ public class RechargeService {
         if (submission.quotedAmount()==null || amount.compareTo(submission.quotedAmount())!=0)
             throw new BusinessException("充值金额已变化，请刷新后再提交");
         String id=UUID.randomUUID().toString();
-        long orderScope=platform ? 0 : target.scope();
+        // 充值申请统一由平台受理：机构管理员不再审批，订单若落在机构范围将无人可审。
+        long orderScope=0;
         db.update("""
                 INSERT INTO t_recharge_order (id,requester_id,audience,target_id,scope_id,amount,days,months,reference,package_json)
                 VALUES (?,?,?,?,?,?,0,?,?,?)
@@ -324,12 +331,14 @@ public class RechargeService {
     }
 
     public List<Order> pending() {
+        requirePlatform();
         long scope = billing.managementScope();
         return list("o.status='PENDING' AND (?=0 OR o.scope_id=?)", scope, scope);
     }
 
     @Transactional
     public void decide(UUID id, Decision decision) {
+        requirePlatform();
         long scope = billing.managementScope();
         long actor = billing.currentUser();
         if (decision.approve() == null) throw new BusinessException("请选择审核结果");

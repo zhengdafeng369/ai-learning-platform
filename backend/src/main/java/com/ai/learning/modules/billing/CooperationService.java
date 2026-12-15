@@ -127,6 +127,7 @@ public class CooperationService {
     private boolean percent(Integer value, int max) { return value != null && value >= 0 && value <= max; }
 
     public Overview overview() {
+        requirePlatform();
         access.requireAdmin();
         long tenant = access.tenant();
         return new Overview(setting(tenant), db.query("""
@@ -165,6 +166,7 @@ public class CooperationService {
 
     @Transactional
     public void grant(Grant command, long actor) {
+        requirePlatform();
         access.requireAdmin();
         long tenant = access.tenant();
         if (command.id() == null || command.studentId() == null || command.months() == null

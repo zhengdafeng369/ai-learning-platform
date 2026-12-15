@@ -36,6 +36,7 @@ public class BillingDefaults {
 
     @Transactional
     public void publish(String audience, Publication value) {
+        requirePlatform();
         long scope = billing.scopeFor(audience);
         if (value == null || value.policy() == null || value.plans() == null)
             throw new BusinessException("请填写收费规则和套餐");
