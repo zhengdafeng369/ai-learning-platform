@@ -19,6 +19,21 @@ export const STAGE_LABELS: Record<ReviewStage, string> = {
   monthly: '月末回归'
 }
 
+/** 槽位短名：同一天多个槽位时逐条打勾，早/中/晚不再合并成一条。 */
+export const STAGE_SHORT: Record<ReviewStage, string> = {
+  w1_morning: '早',
+  w1_noon: '中',
+  w1_evening: '晚',
+  w2: '第二周',
+  w3: '第三周',
+  w4: '验收',
+  monthly: '月末'
+}
+
+export function stageShort(stage?: string | null): string {
+  return stage && stage in STAGE_SHORT ? STAGE_SHORT[stage as ReviewStage] : '复习'
+}
+
 export function stateOf(state?: string | null): MistakeState {
   return state === 'reviewing' || state === 'fixed' || state === 'dormant' ? state : 'pending'
 }

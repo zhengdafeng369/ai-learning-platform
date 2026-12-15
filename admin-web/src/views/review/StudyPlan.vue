@@ -13,7 +13,7 @@ import QuestionText from '@/components/QuestionText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
 import MathText from '@/components/MathText.vue'
 import { STAGE_LABELS, actionForStage, correctedFor, formatDate, formatTime, nextStageLabel,
-  stateLabel, stateTagType } from './mistakeReview'
+  stageShort, stateLabel, stateTagType } from './mistakeReview'
 import { allBoardRows, estimatedMinutes, groupMistakes, migrateLocalProgress, needsMigration, offset,
   readPlanCache, today, writePlanCache } from './studyPlan'
 import { variation } from './localVariants'
@@ -48,8 +48,8 @@ const finals = ref<FinalReview>()
 const rows = ref<BoardRow[]>([])
 /** 错题状态是否取到：取不到时不做迁移，避免把无法匹配的旧记录误判成已迁移。 */
 const boardLoaded = ref(false)
-/** 本次会话里已提交的错题，避免服务端未及时回写 lastReviewAt 时仍显示待做。 */
-const doneToday = ref(new Set<number>())
+/** 本次会话里刚提交的槽位（错题 + 日期 + 阶段），服务端返回前先本地打勾，避免重复提示待做。 */
+const doneToday = ref(new Set<string>())
 const rangeSubject = ref('')
 const rangePoints = ref<string[]>([])
 const checklist = ref<FinalReviewItem[]>()
@@ -60,23 +60,29 @@ let migrating = false
 const rowByQuestion = computed(() => new Map(rows.value.map(row => [row.questionId, row])))
 const weekText = computed(() => plan.value?.weekStart ? `${formatDate(plan.value.weekStart)} 起的一周` : '本周')
 
-/** today 已完成：服务端 lastReviewAt 落在今天，或本次会话刚刚提交过。 */
-function doneOn(record: PlanRecord, date: string) {
-  if (date !== day.value) return false
-  if (doneToday.value.has(record.mistakeId)) return true
-  return Boolean(rowByQuestion.value.get(record.questionId)?.lastReviewAt?.startsWith(day.value))
+/** 槽位唯一键：错题 + 日期 + 阶段，与后端完成判定口径一致。 */
+function slotKey(record: PlanRecord, date: string, stage: ReviewStage) {
+  return `${date || '—'}:${record.mistakeId}:${stage}`
 }
 
-/** 槽位按日期聚合成「今天 / 未来 7 天」：数据来自服务端计划，离线时来自缓存。 */
+/**
+ * 槽位按日期聚合成「今天 / 未来 7 天」：数据来自服务端计划，离线时来自缓存。
+ * 是否完成只看该槽位自己的 done，不再用 lastReviewAt 是否落在今天来判断整条错题，
+ * 否则同一天早/中/晚三条槽位会一起变成已完成。
+ */
 const entries = computed<ReviewEntry[]>(() => (plan.value?.records ?? []).flatMap(record =>
-  (record.slots ?? []).map(slot => ({
-    id: `${slot.date || '—'}:${record.mistakeId}:${slot.stage}`,
-    date: slot.date || '',
-    stage: slot.stage,
-    record,
-    minutes: estimatedMinutes(rowByQuestion.value.get(record.questionId)),
-    done: doneOn(record, slot.date || '')
-  }))))
+  (record.slots ?? []).map(slot => {
+    const date = slot.date || ''
+    const id = slotKey(record, date, slot.stage)
+    return {
+      id,
+      date,
+      stage: slot.stage,
+      record,
+      minutes: estimatedMinutes(rowByQuestion.value.get(record.questionId)),
+      done: Boolean(slot.done) || doneToday.value.has(id)
+    }
+  })))
 
 /** 按每日时间预算切分：超出预算的条目顺延，与原信息结构一致。 */
 function byBudget(list: ReviewEntry[]) {
@@ -94,10 +100,13 @@ function byBudget(list: ReviewEntry[]) {
 const todayEntries = computed(() => entries.value.filter(entry => entry.date === day.value))
 const todayDone = computed(() => todayEntries.value.filter(entry => entry.done))
 const todayPlan = computed(() => byBudget(todayEntries.value.filter(entry => !entry.done)))
+/** 未来 7 天同样按槽位统计：待做与已完成分开算，已完成不占当天时间预算。 */
 const upcoming = computed(() => Array.from({ length: 7 }, (_, index) => {
   const date = offset(day.value, index + 1)
-  const planned = byBudget(entries.value.filter(entry => entry.date === date))
-  return { date, names: planned.tasks.map(entryName), used: planned.used, queued: planned.queued }
+  const ofDay = entries.value.filter(entry => entry.date === date)
+  const planned = byBudget(ofDay.filter(entry => !entry.done))
+  return { date, names: planned.tasks.map(entryName), used: planned.used, queued: planned.queued,
+    done: ofDay.filter(entry => entry.done).length }
 }))
 
 /** 已掌握：服务端状态为已修正或休眠的错题，按知识点分组。 */
@@ -217,10 +226,10 @@ function openReview(entry: ReviewEntry) {
   reviewOpen.value = true
 }
 
-/** 服务端有数据时以服务端为准：本次结果只更新这一条，统计随后刷新。 */
-function applyResult(mistakeId: number, next: ReviewStateResult) {
-  doneToday.value = new Set(doneToday.value).add(mistakeId)
-  const row = rows.value.find(item => item.mistakeId === String(mistakeId))
+/** 服务端有数据时以服务端为准：本次结果只给这一个槽位打勾，统计随后刷新。 */
+function applyResult(entry: ReviewEntry, next: ReviewStateResult) {
+  doneToday.value = new Set(doneToday.value).add(entry.id)
+  const row = rows.value.find(item => item.mistakeId === String(entry.record.mistakeId))
   if (row) {
     row.state = next.state
     row.lastReviewAt = next.lastReviewAt
@@ -248,8 +257,12 @@ async function submit(outcome: ReviewOutcome) {
     const { data } = await submitMistakeReview({ mistakeId: entry.record.mistakeId, stage: entry.stage,
       action: actionForStage(entry.stage), result: outcome, corrected: correctedFor(outcome) })
     result.value = data
-    applyResult(entry.record.mistakeId, data)
-    ElMessage.success(`已记录：${stateLabel(data.state)}，下一次复习：${nextStageLabel(data.nextStage)}`)
+    applyResult(entry, data)
+    if (data.repeated) {
+      ElMessage.warning('今天这一阶段已提交过，本次不重复记录、不重复推进状态。')
+    } else {
+      ElMessage.success(`已记录：${stateLabel(data.state)}，下一次复习：${nextStageLabel(data.nextStage)}`)
+    }
     void refreshSummary()
   } catch { /* 请求层已提示失败原因 */ } finally {
     saving.value = false
@@ -333,12 +346,14 @@ watch(account, () => {
                   <span v-if="entry.record.state === 'fixed'"> · 月度抽查</span></p>
               </div>
               <div class="row-tags">
+                <el-tag size="small" effect="plain">{{ stageShort(entry.stage) }}</el-tag>
                 <el-tag size="small" :type="stateTagType(entry.record.state)">{{ stateLabel(entry.record.state) }}</el-tag>
                 <el-button v-if="canPractice" type="primary" plain @click="openReview(entry)">开始复习</el-button>
               </div>
             </div>
+            <!-- 已完成按槽位展示：同一天早/中/晚各自打勾，提交其中一条不会连带另外两条。 -->
             <div v-for="entry in todayDone" :key="entry.id" class="study-row">
-              <span>{{ entryName(entry) }} · {{ STAGE_LABELS[entry.stage] }}</span>
+              <span>✓ {{ entryName(entry) }} · {{ stageShort(entry.stage) }}</span>
               <el-tag type="success">今日已完成</el-tag>
             </div>
           </el-card>
@@ -352,7 +367,7 @@ watch(account, () => {
                 <time :datetime="entry.date">{{ entry.date }}</time>
                 <p>{{ entry.names.join('、') || '暂无计划' }}</p>
               </div>
-              <span>{{ entry.used }} 分钟<span v-if="entry.queued"> · {{ entry.queued }} 项顺延</span></span>
+              <span>{{ entry.used }} 分钟<span v-if="entry.done"> · 已完成 {{ entry.done }} 项</span><span v-if="entry.queued"> · {{ entry.queued }} 项顺延</span></span>
             </div>
           </el-card>
         </div>
@@ -450,7 +465,7 @@ watch(account, () => {
           </el-space>
         </template>
         <p v-if="result" class="summary">已记录为「{{ stateLabel(result.state) }}」，下一次复习：{{ nextStageLabel(result.nextStage) }}。
-          <template v-if="result.repeated">同一天同一阶段已提交过相同结果，本次未重复累计。</template>
+          <template v-if="result.repeated">同一天同一阶段已提交过，本次未重复记录，也未重复推进状态。</template>
         </p>
       </template>
       <template #footer><el-button @click="reviewOpen = false">返回计划</el-button></template>

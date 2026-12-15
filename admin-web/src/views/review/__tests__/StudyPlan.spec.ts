@@ -124,18 +124,48 @@ describe('学习计划 · 今日与未来 7 天', () => {
     wrapper.unmount()
   })
 
-  it('今天已提交过的错题移到「今日已完成」', async () => {
+  it('槽位完成标记按早/中/晚分别打勾，不再按整条错题的 lastReviewAt 判定', async () => {
     const day = today()
     mock.mistakeReviewPlan.mockResolvedValue(plan([
       { mistakeId: 1, questionId: '22', questionNo: '3', subject: 'JHighSchool_Math', knowledgePointName: '有理数',
         state: 'reviewing', firstWrongTime: '2026-12-14T09:00:00',
-        slots: [{ date: day, stage: 'w1_morning', action: 'self_test' }] }
+        slots: [
+          { date: day, stage: 'w1_morning', action: 'self_test', done: true },
+          { date: day, stage: 'w1_noon', action: 'self_test', done: false },
+          { date: day, stage: 'w1_evening', action: 'self_test', done: false }
+        ] }
     ]))
+    // 错题今天复习过（lastReviewAt 落在今天），但只有早上那条槽位完成。
     mock.mistakesBoard.mockResolvedValue(board([boardItem({ lastReviewAt: `${day}T09:30:00` })]))
     const wrapper = mountPage()
     await flushPromises()
-    expect(wrapper.findAll('.today-card .study-row').length).toBe(1)
-    expect(wrapper.text()).toContain('今日已完成')
+    const metrics = wrapper.findAll('.today-card .study-metrics > div')
+    expect(metrics[1]!.text()).toContain('2')
+    expect(metrics[2]!.text()).toContain('1')
+    expect(wrapper.text()).toContain('✓ 有理数 · 早')
+    expect(wrapper.text()).toContain('第一周 · 中午（原题自测）')
+    expect(wrapper.text()).toContain('第一周 · 晚上（原题自测）')
+    expect(wrapper.findAll('.today-card .study-row').length).toBe(3)
+    wrapper.unmount()
+  })
+
+  it('未来 7 天的已完成项按槽位统计，不占当天时间预算', async () => {
+    const day = today()
+    mock.mistakeReviewPlan.mockResolvedValue(plan([
+      { mistakeId: 1, questionId: '22', questionNo: '3', subject: 'JHighSchool_Math', knowledgePointName: '有理数',
+        state: 'reviewing', firstWrongTime: '2026-12-14T09:00:00',
+        slots: [{ date: offset(day, 1), stage: 'w2', action: 'variant', done: true }] },
+      { mistakeId: 2, questionId: '23', questionNo: '4', subject: 'JHighSchool_Math', knowledgePointName: '整式',
+        state: 'reviewing', firstWrongTime: '2026-12-14T09:00:00',
+        slots: [{ date: offset(day, 1), stage: 'w2', action: 'variant' }] }
+    ]))
+    const wrapper = mountPage()
+    await flushPromises()
+    const tomorrow = wrapper.findAll('.upcoming-card .study-row')[0]!
+    expect(tomorrow.text()).toContain('整式')
+    expect(tomorrow.text()).not.toContain('有理数')
+    expect(tomorrow.text()).toContain('已完成 1 项')
+    expect(tomorrow.text()).toContain('3 分钟')
     wrapper.unmount()
   })
 
@@ -248,6 +278,31 @@ describe('学习计划 · 变式练习', () => {
       mistakeId: 5, stage: 'w2', action: 'variant', result: 'wrong', corrected: false
     }))
     expect(wrapper.text()).toContain('下一次复习：第三周 · 同类题')
+    wrapper.unmount()
+  })
+
+  it('同一天同一阶段重复提交时提示未重复记录，槽位仍然只打一次勾', async () => {
+    const day = today()
+    mock.mistakeReviewPlan.mockResolvedValue(plan([
+      { mistakeId: 5, questionId: '22', questionNo: '3', subject: 'JHighSchool_Math',
+        knowledgePointName: '有理数的加法', state: 'reviewing', firstWrongTime: '2026-12-08T09:00:00',
+        slots: [{ date: day, stage: 'w2', action: 'variant' }] }
+    ]))
+    mock.mistakesBoard.mockResolvedValue(board([boardItem({ mistakeId: '5', state: 'reviewing',
+      knowledgePoint: '有理数的加法', knowledgePoints: [{ name: '有理数的加法' }] })]))
+    mock.submitMistakeReview.mockResolvedValue({ data: { mistakeId: 5, state: 'reviewing', nextStage: 'w3',
+      relapseCount: 0, lastReviewAt: '2026-12-15T10:00:00', fixedAt: null, dormantAt: null, repeated: true } })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '开始复习')!.trigger('click')
+    await flushPromises()
+    await wrapper.find('.dialog-stub input').setValue('999')
+    await wrapper.find('.dialog-stub form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('本次未重复记录')
+    expect(document.body.textContent).toContain('今天这一阶段已提交过')
+    const done = wrapper.findAll('.today-card .study-row').filter(row => row.text().includes('今日已完成'))
+    expect(done.length).toBe(1)
     wrapper.unmount()
   })
 })

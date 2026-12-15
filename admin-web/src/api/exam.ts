@@ -538,6 +538,8 @@ export interface PlanSlot {
     date: string
     stage: ReviewStage
     action: ReviewAction
+    /** 该槽位是否已完成：服务端按「错题 + 日期 + 阶段」判定，同一天早/中/晚各算各的。 */
+    done: boolean
 }
 
 export interface PlanRecord {
@@ -637,7 +639,8 @@ export async function mistakeReviewPlan(params: { studentId?: string; week?: str
             mistakeId: count(record.mistakeId), state: mistakeState(record.state),
             knowledgePointName: record.knowledgePointName || null,
             slots: (record.slots || []).filter(slot => Boolean(slot?.stage))
-                .map(slot => ({ ...slot, stage: slot.stage as ReviewStage, date: slot.date || '' })) })) } }
+                .map(slot => ({ ...slot, stage: slot.stage as ReviewStage, date: slot.date || '',
+                    done: Boolean(slot.done) })) })) } }
 }
 
 /** 自然月统计：当月新收集、当月转修正、当月复发与当月进入休眠。 */
