@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BoardRow, MistakeRecord } from '@/api/exam'
 import { useUserStore } from '@/stores/modules/user'
-import { offset, today } from '../studyPlan'
+import { monthEnd, offset, today } from '../studyPlan'
 import { variation } from '../localVariants'
 import StudyPlan from '../StudyPlan.vue'
 
@@ -334,6 +334,65 @@ describe('学习计划 · 变式练习', () => {
     expect(document.body.textContent).toContain('今天这一阶段已提交过')
     const done = wrapper.findAll('.today-card .study-row').filter(row => row.text().includes('今日已完成'))
     expect(done.length).toBe(1)
+    wrapper.unmount()
+  })
+})
+
+describe('学习计划 · 月末回归', () => {
+  const end = monthEnd(today())
+  const monthlyRecord = {
+    mistakeId: 7, questionId: '22', questionNo: '3', subject: 'JHighSchool_Math', knowledgePointName: '有理数',
+    state: 'fixed', firstWrongTime: '2026-11-20T09:00:00',
+    slots: [{ date: end, stage: 'monthly', action: 'monthly_recap', done: false }]
+  }
+  /** 月末回归单独取本月最后一天那一周，周一起止与当前周无关。 */
+  const monthlyPlan = (records: unknown[]) =>
+    ({ data: { studentId: '7', weekStart: end, weekEnd: end, records } })
+
+  function byWeek(weekly: unknown[], monthly: unknown[]) {
+    return ({ week }: { week?: string }) => Promise.resolve(week === end ? monthlyPlan(monthly) : plan(weekly))
+  }
+
+  it('月末不在本周时单独提供入口，提交时按 monthly_recap 记录并打勾', async () => {
+    mock.mistakeReviewPlan.mockImplementation(byWeek([], [monthlyRecord]))
+    mock.mistakesBoard.mockResolvedValue(board([boardItem({ mistakeId: '7', state: 'fixed' })]))
+    mock.submitMistakeReview.mockResolvedValue({ data: { mistakeId: 7, state: 'dormant', nextStage: null,
+      relapseCount: 0, lastReviewAt: '2026-12-16T10:00:00', fixedAt: '2026-12-01T09:00:00',
+      dormantAt: '2026-12-16T10:00:00', repeated: false } })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(mock.mistakeReviewPlan).toHaveBeenCalledWith({ studentId: '7', week: end })
+    const card = wrapper.find('.monthly-card')
+    expect(card.text()).toContain(end)
+    expect(card.text()).toContain('0 / 1 已完成')
+    const rows = card.findAll('.study-row')
+    expect(rows.length).toBe(1)
+    expect(rows[0]!.text()).toContain('有理数')
+    await rows[0]!.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('月末回归：答案已遮住')
+    await wrapper.findAll('.dialog-stub button').find(button => button.text() === '顺畅')!.trigger('click')
+    await flushPromises()
+    expect(mock.submitMistakeReview).toHaveBeenCalledWith(expect.objectContaining({
+      mistakeId: 7, stage: 'monthly', action: 'monthly_recap', result: 'smooth', corrected: true
+    }))
+    expect(wrapper.find('.monthly-card').text()).toContain('已完成')
+    expect(wrapper.find('.monthly-card').text()).toContain('1 / 1 已完成')
+    wrapper.unmount()
+  })
+
+  it('月末落在本周时沿用周计划槽位，不重复展示', async () => {
+    mock.mistakeReviewPlan.mockImplementation(byWeek([monthlyRecord], [monthlyRecord]))
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('.monthly-card').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('没有已修正错题时不出现月末回归区块', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.find('.monthly-card').exists()).toBe(false)
     wrapper.unmount()
   })
 })

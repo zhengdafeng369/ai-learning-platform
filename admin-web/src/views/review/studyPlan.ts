@@ -25,6 +25,12 @@ export function offset(date: string, days: number) {
   return time.toISOString().slice(0, 10)
 }
 
+/** 所在自然月的最后一天，月末回归槽位固定落在该日（与后端 monthEndInWeek 口径一致）。 */
+export function monthEnd(date = today()) {
+  const [year, month] = date.split('-')
+  return new Date(Date.UTC(Number(year), Number(month), 0)).toISOString().slice(0, 10)
+}
+
 /** 单页 100 条、最多翻 10 页：错题集是首屏数据，不能因为历史错题多就把页面拖死。 */
 const MISTAKE_PAGE_SIZE = 100
 const MISTAKE_MAX_PAGES = 10

@@ -14,8 +14,8 @@ import QuestionFigures from '@/components/QuestionFigures.vue'
 import MathText from '@/components/MathText.vue'
 import { STAGE_LABELS, actionForStage, correctedFor, formatDate, formatTime, nextStageLabel,
   stageShort, stateLabel, stateTagType } from './mistakeReview'
-import { allBoardRows, estimatedMinutes, groupMistakes, migrateLocalProgress, needsMigration, offset,
-  readPlanCache, today, writePlanCache } from './studyPlan'
+import { allBoardRows, estimatedMinutes, groupMistakes, migrateLocalProgress, monthEnd, needsMigration,
+  offset, readPlanCache, today, writePlanCache } from './studyPlan'
 import { variation } from './localVariants'
 
 /** 服务端周计划的槽位展开后的一次复习：某天、某个阶段、某道错题。 */
@@ -43,6 +43,8 @@ const offline = ref(false)
 const truncated = ref(false)
 const migration = ref('')
 const plan = ref<ReviewPlan>()
+/** 月末回归：已修正错题固定在自然月最后一天回顾，单独取一次计划，月末不在本周时也有入口。 */
+const monthly = ref<ReviewPlan>()
 const stats = ref<ReviewStats>()
 const finals = ref<FinalReview>()
 const rows = ref<BoardRow[]>([])
@@ -83,6 +85,30 @@ const entries = computed<ReviewEntry[]>(() => (plan.value?.records ?? []).flatMa
       done: Boolean(slot.done) || doneToday.value.has(id)
     }
   })))
+
+/** 月末回归日期：自然月最后一天，与后端 monthEndInWeek 的口径一致。 */
+const monthEndDate = computed(() => monthEnd(day.value))
+/**
+ * 月末回归单独成块：月末落在本周时这些槽位已由周计划展示，这里按「日期 + 错题 + 阶段」去重，
+ * 月末不在本周时则只有这块入口，学生不必等到月末那一周才看得到回归任务。
+ */
+const monthlyEntries = computed<ReviewEntry[]>(() => {
+  const shown = new Set(entries.value.map(entry => entry.id))
+  const list: ReviewEntry[] = []
+  for (const record of monthly.value?.records ?? []) {
+    for (const slot of record.slots ?? []) {
+      if (slot.stage !== 'monthly') continue
+      const date = slot.date || ''
+      const id = slotKey(record, date, slot.stage)
+      if (shown.has(id)) continue
+      list.push({ id, date, stage: slot.stage, record,
+        minutes: estimatedMinutes(rowByQuestion.value.get(record.questionId)),
+        done: Boolean(slot.done) || doneToday.value.has(id) })
+    }
+  }
+  return list
+})
+const monthlyDone = computed(() => monthlyEntries.value.filter(entry => entry.done).length)
 
 /** 按每日时间预算切分：超出预算的条目顺延，与原信息结构一致。 */
 function byBudget(list: ReviewEntry[]) {
@@ -135,8 +161,9 @@ async function load() {
   busy.value = true
   failed.value = false
   offline.value = false
-  const [planResult, statsResult, finalResult, boardResult] = await Promise.allSettled([
+  const [planResult, monthlyResult, statsResult, finalResult, boardResult] = await Promise.allSettled([
     mistakeReviewPlan({ studentId: id, week: day.value }),
+    mistakeReviewPlan({ studentId: id, week: monthEnd(day.value) }),
     mistakeReviewStats({ studentId: id }),
     mistakeFinalReview({ studentId: id }),
     allBoardRows(id, () => current === request)
@@ -153,6 +180,7 @@ async function load() {
       offline.value = true
     }
   }
+  monthly.value = monthlyResult.status === 'fulfilled' ? monthlyResult.value.data : undefined
   stats.value = statsResult.status === 'fulfilled' ? statsResult.value.data : undefined
   finals.value = finalResult.status === 'fulfilled' ? finalResult.value.data : undefined
   if (boardResult.status === 'fulfilled') {
@@ -305,6 +333,7 @@ onDeactivated(() => { active = false; request++; reviewOpen.value = false })
 watch(account, () => {
   reviewOpen.value = false
   plan.value = undefined
+  monthly.value = undefined
   stats.value = undefined
   finals.value = undefined
   rows.value = []
@@ -378,6 +407,28 @@ watch(account, () => {
             </div>
           </el-card>
         </div>
+        <el-card v-if="monthlyEntries.length" class="monthly-card" shadow="never">
+          <template #header>
+            <div class="study-header">
+              <div>
+                <h2>月末回归</h2>
+                <time :datetime="monthEndDate">{{ monthEndDate }} · 已修正错题每月回顾一次</time>
+              </div>
+              <span class="summary">{{ monthlyDone }} / {{ monthlyEntries.length }} 已完成</span>
+            </div>
+          </template>
+          <div v-for="entry in monthlyEntries" :key="entry.id" class="study-row">
+            <div class="row-main">
+              <strong>{{ entryName(entry) }}</strong>
+              <p>{{ subjectLabel(entry.record.subject) }} · 月末回归 · {{ entry.minutes }} 分钟</p>
+            </div>
+            <div class="row-tags">
+              <el-tag size="small" :type="stateTagType(entry.record.state)">{{ stateLabel(entry.record.state) }}</el-tag>
+              <el-tag v-if="entry.done" type="success">已完成</el-tag>
+              <el-button v-else-if="canPractice" type="primary" plain @click="openReview(entry)">开始回归</el-button>
+            </div>
+          </div>
+        </el-card>
         <el-card v-if="stats" class="stats-card" shadow="never">
           <template #header><h2>月度统计 · {{ stats.month || '本月' }}</h2></template>
           <div class="study-metrics four">
@@ -507,6 +558,7 @@ watch(account, () => {
 .study-metrics small { font-size: 12px; font-weight: 500; }
 .study-metrics span { margin-top: 3px; color: var(--el-text-color-secondary); font-size: 13px; }
 .stats-card { margin-top: 18px; }
+.monthly-card { margin-top: 18px; }
 .standard-solution { color: #185750; background: #edf8f7; padding: 8px 12px 8px 34px; margin: 0; }
 .review-actions { margin-top: 14px; }
 @media (max-width: 960px) {
