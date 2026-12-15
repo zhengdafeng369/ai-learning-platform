@@ -35,6 +35,34 @@ function normalizeScore(review) {
   return review
 }
 
+/**
+ * 档位由服务端按分数重算，不采信模型写法。
+ * 实测同一份 25 分卷出现过 `16-20` 与 `二档` 两种格式，前端无法一致展示。
+ */
+const BANDS = {
+  15: [[13, 15, '一档'], [10, 12, '二档'], [7, 9, '三档'], [4, 6, '四档'], [1, 3, '五档']],
+  25: [[21, 25, '一档'], [16, 20, '二档'], [11, 15, '三档'], [6, 10, '四档'], [1, 5, '五档']],
+}
+
+function normalizeBand(review, fullScore) {
+  const table = BANDS[fullScore]
+  if (!review || !table) return review
+  const score = Number(review.score)
+  // 只按「下限」比较：分数可能是 9.8 这种半档值，落在 7-9 与 10-12 之间也要归入较低档。
+  const hit = table.find(([min]) => score >= min)
+  review.band = hit ? `${hit[2]} ${hit[0]}-${hit[1]}` : '未达档 0-0'
+  review.bandRange = hit ? `${hit[0]}-${hit[1]}` : '0-0'
+  review.bandSource = 'server'
+  return review
+}
+
+function median(values) {
+  if (!values.length) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
 const KEY = process.env.DASHSCOPE_API_KEY || ''
 const BASE = (process.env.DASHSCOPE_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/+$/, '')
 const MODEL = process.env.ESSAY_MODEL || 'qwen-plus'
@@ -113,8 +141,15 @@ function validate(review, sample) {
   if (Array.isArray(review.improvements) && review.improvements.length > 3) problems.push('improvements 超过 3 条')
   const badTypes = (review.errors || []).map(e => e.type).filter(t => !ERR_TYPES.has(t))
   if (badTypes.length) problems.push(`错误类型越界: ${[...new Set(badTypes)].join(',')}`)
-  const longest = (review.errors || []).map(e => String(e.fixed || '').length).sort((a, b) => b - a)[0] || 0
-  if (longest > wordCount(sample.text) * 0.8) problems.push('疑似整篇重写')
+  // 判「整篇重写」必须用同一单位比较：原先拿订正句的字符数比原文的词数×0.8，
+  // 一个正常英文句子就会超过阈值，导致合法订正被误判（三轮实测 6/9 次误判）。
+  const fixedWords = (review.errors || []).map(item => wordCount(String(item.fixed || '')))
+  const longestFixed = fixedWords.length ? Math.max(...fixedWords) : 0
+  const fixedTotal = fixedWords.reduce((acc, n) => acc + n, 0)
+  const articleWords = wordCount(sample.text)
+  if (articleWords && (longestFixed > articleWords * 0.8 || fixedTotal > articleWords * 1.2)) {
+    problems.push('疑似整篇重写')
+  }
   if (!['high', 'medium', 'low'].includes(review.confidence)) problems.push('confidence 取值非法')
   return problems
 }
@@ -157,7 +192,7 @@ async function callOnce(sample) {
   }
   const body = {
     model: MODEL,
-    temperature: 0.2,
+    temperature: 0.1,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: '你是英语阅卷老师，只输出 JSON，不输出任何解释或 Markdown。' },
@@ -185,7 +220,7 @@ async function callOnce(sample) {
     const data = parseJson(out)
     if (!data) { lastErr = `响应非 JSON: ${String(out).slice(0, 100)}`; continue }
     if (data.error) return { review: null, problems: [`接口错误: ${String(data.error.message || JSON.stringify(data.error)).slice(0, 120)}`] }
-    const review = normalizeScore(parseJson(data?.choices?.[0]?.message?.content))
+    const review = normalizeBand(normalizeScore(parseJson(data?.choices?.[0]?.message?.content)), sample.fullScore)
     return { review, problems: validate(review, sample) }
   }
   return { review: null, problems: [`传输失败(3 次重试): ${lastErr}`] }
@@ -206,10 +241,14 @@ for (const sample of samples) {
   }
   const scores = runs.map(r => Number(r.review?.score)).filter(n => Number.isFinite(n))
   const delta = scores.length > 1 ? Math.max(...scores) - Math.min(...scores) : null
+  const finalScore = median(scores)
+  // 产品口径：最终分取三次中位数，稳定性看「任一次与中位数的最大偏移」，而不是 max-min。
+  const maxDev = finalScore == null ? null : Math.max(...scores.map(s => Math.abs(s - finalScore)))
   const valid = runs.every(r => r.problems.length === 0)
   results.push({
     id: sample.id, stage: sample.stage, fullScore: sample.fullScore, expectedBand: sample.expectedBand,
-    scores, delta, valid,
+    scores, delta, finalScore, maxDev, valid,
+    finalBand: finalScore == null ? null : normalizeBand({ score: finalScore }, sample.fullScore).band,
     bands: runs.map(r => r.review?.band ?? null),
     errorCounts: runs.map(r => (r.review?.errors || []).length),
     problems: runs.map(r => r.problems),
@@ -218,10 +257,12 @@ for (const sample of samples) {
 }
 
 writeFileSync(RESULTS, JSON.stringify(results, null, 2))
-const badDelta = results.filter(r => r.delta !== null && r.delta > 1)
+const unstable = results.filter(r => r.maxDev !== null && r.maxDev > 1)
 const invalid = results.filter(r => !r.valid)
 console.log('\n=== 汇总 ===')
-for (const r of results) console.log(`${r.id}: scores=${r.scores.join(',')} delta=${r.delta} valid=${r.valid}`)
-console.log(`样例 ${results.length} 篇，无效 ${invalid.length} 篇，分差 >1 的 ${badDelta.length} 篇`)
+for (const r of results) {
+  console.log(`${r.id}: scores=${r.scores.join(',')} delta=${r.delta} 中位数=${r.finalScore} 最大偏移=${r.maxDev} 档位=${r.finalBand} valid=${r.valid}`)
+}
+console.log(`样例 ${results.length} 篇，无效 ${invalid.length} 篇，相对中位数偏移 >1 的 ${unstable.length} 篇`)
 console.log(`结果已写入 ${RESULTS}`)
-process.exit(invalid.length || badDelta.length ? 1 : 0)
+process.exit(invalid.length || unstable.length ? 1 : 0)
