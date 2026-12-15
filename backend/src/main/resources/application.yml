@@ -92,6 +92,19 @@ practice:
     mastered-rate: ${PRACTICE_MASTERY_MASTERED_RATE:0.85}
     careless-days: ${PRACTICE_MASTERY_CARELESS_DAYS:14}
     forget-days: ${PRACTICE_MASTERY_FORGET_DAYS:45}
+  # 全学科分层画像：简单题正确率低于 weak-rate-below 判基础薄弱，
+  # 中档题正确率达到 advanced-rate-at-least 判进阶，其余为中等。
+  # 学科白名单外不输出分层字段；按学科覆盖判定线写 overrides=学科=弱线/强线，未配置的学科用默认值。
+  level-profile:
+    min-valid: ${LEVEL_PROFILE_MIN_VALID:8}
+    min-level-samples: ${LEVEL_PROFILE_MIN_LEVEL_SAMPLES:3}
+    high-confidence-sample: ${LEVEL_PROFILE_HIGH_CONFIDENCE_SAMPLE:30}
+    weak-rate-below: ${LEVEL_PROFILE_WEAK_RATE_BELOW:70}
+    advanced-rate-at-least: ${LEVEL_PROFILE_ADVANCED_RATE_AT_LEAST:90}
+    stability-window: ${LEVEL_PROFILE_STABILITY_WINDOW:5}
+    stability-min: ${LEVEL_PROFILE_STABILITY_MIN:3}
+    subjects: ${LEVEL_PROFILE_SUBJECTS:JHighSchool_English,SHighSchool_English,SHighSchool_Math,SHighSchool_Chinese}
+    overrides: ${LEVEL_PROFILE_OVERRIDES:}
 
 # 短信默认启用，本地开发配置可覆盖。
 auth:

@@ -20,7 +20,23 @@ import static org.mockito.Mockito.when;
 class StudyPeriodTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
     private final WeeklyStudyReport service =
-            new WeeklyStudyReport(db, new GradingFields(new ObjectMapper()), mastery(), new EnglishProfileService(db));
+            new WeeklyStudyReport(db, new GradingFields(new ObjectMapper()), mastery(),
+                    new EnglishProfileService(db), new SubjectLevelProfileService(db, levelSettings()));
+
+    /** 分层画像的阈值与线上默认值一致，测试只关心报告结构，不校验分层结论。 */
+    private static LevelProfileSettings levelSettings() {
+        var settings = new LevelProfileSettings();
+        settings.minValid = 8;
+        settings.minLevelSamples = 3;
+        settings.highConfidenceSample = 30;
+        settings.weakRateBelow = 70;
+        settings.advancedRateAtLeast = 90;
+        settings.stabilityWindow = 5;
+        settings.stabilityMin = 3;
+        settings.subjects = "JHighSchool_English,SHighSchool_English,SHighSchool_Math,SHighSchool_Chinese";
+        settings.overrides = "";
+        return settings;
+    }
 
     private static MasterySettings mastery() {
         var settings = new MasterySettings();
@@ -83,7 +99,7 @@ class StudyPeriodTest {
             }
         };
         var report = new WeeklyStudyReport(fixture, new GradingFields(new ObjectMapper()), mastery(),
-                new EnglishProfileService(fixture))
+                new EnglishProfileService(fixture), new SubjectLevelProfileService(fixture, levelSettings()))
                 .report(null, 1L, date, null, "month");
         assertEquals(1, report.current().wrong());
         assertEquals(1, report.complexityResults().get(1).graded());

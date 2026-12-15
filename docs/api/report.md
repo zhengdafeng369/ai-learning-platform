@@ -42,6 +42,22 @@
 
 指定非英语 `subject` 时该字段不输出（响应中不出现该键），与其它字段的序列化行为无关。难度为 1 且认知复杂度（`t_question.cognitive_complexity`）为空的题按未标注处理，不参与 `difficultyCurve` 与分档判定：历史入库语句未带 `difficulty` 列时会命中列默认值 1，与真实简单题无法区分，计入会把默认值当成简单题拉低正确率。判定规则：周期内有效作答少于 8 题为 `unknown`；任一难度档（1/2/3）样本不足 3 题也为 `unknown`，不下结论；否则简单题（难度 1）正确率低于 70% 为 `weak`，中档题（难度 2）正确率不低于 90% 为 `advanced`，其余为 `middle`。`confidence` 在周期内有效作答不少于 30 题且三个难度都有样本时为 `high`，不少于 8 题时为 `medium`，否则为 `low`。稳定度按每个知识点最近 5 次有效作答的对错序列统计，少于 3 次记 `insufficient`，全对或全错记 `steady`，其余记 `unstable`。
 
+### 全学科分层画像
+
+全学科通用字段 `levelProfile`，结构与英语画像同名的部分保持一致：`level`、`confidence`、分题型 `typeRates`、分难度 `difficultyCurve`、知识点稳定度 `stability`（`stable` / `unstable` / `insufficient` 三个计数）、稳定度口径 `stabilityScope`（固定 `history`）、样本量 `sample`（`graded` 有效作答、`wrong` 错题）、实际生效阈值 `thresholds`，以及本次参与聚合的学科编码 `subjects`。
+
+与 `englishProfile` 的分工是「通用」与「英语专属」：分档、置信度、知识点稳定度是各学科通用能力，统一放在 `levelProfile`；词汇阻塞度、作文批改等英语独有的信号仍只放在 `englishProfile`，不进入通用字段。两个字段各自独立取数，所以全科报告下 `levelProfile` 是白名单内全部学科的聚合口径，`englishProfile` 仍是英语单科口径，两者的 `level` 不保证相同（单科样本不足时 `englishProfile.level` 可能是 `unknown`，而全科聚合有结论）。
+
+`rate` 沿用英语画像的同一公式 `correct / (graded + blank)`，即空白作答计入分母但不算有效作答，所以 `correct / graded` 会高于 `rate`（实测某题型 `graded` 52、`correct` 45，`rate` 为 80 而非 87）。
+
+学科口径：不传 `subject` 时按配置的学科白名单聚合；传 `subject` 时只取该学科；学科不在白名单内时该字段不输出（响应中不出现该键），避免把演示或未知学科算进全科结论。白名单默认 `JHighSchool_English`、`SHighSchool_English`、`SHighSchool_Math`、`SHighSchool_Chinese`。
+
+阈值与判定线可配置，默认值即上节英语口径（8 题起评、单难度 3 题、30 题高置信、简单题低于 70% 判弱、中档题不低于 90% 判进阶）。配置项位于 `practice.level-profile.*`：`min-valid`、`min-level-samples`、`high-confidence-sample`、`weak-rate-below`、`advanced-rate-at-least`、`stability-window`、`stability-min`、`subjects`（逗号分隔）与 `overrides`。`overrides` 用于按学科改判定线，格式 `学科=简单题下限/中档题下限`，多个用逗号分隔，例如 `SHighSchool_Chinese=78/93`；未配置的学科回退默认值，样本门槛不随学科变化。下发的 `thresholds` 就是本次判定实际生效的值，便于前端解释口径与事后对账。
+
+实测（`GET /api/public/report/code/246810`，全科）：`level` 为 `middle`、`confidence` 为 `high`、`sample.graded` 为 76、`subjects` 为四个学科，同一响应里 `englishProfile.level` 为 `unknown`（英语单科难度样本不足），其余既有字段数值未变。
+
+样本口径提醒：`sample.graded` 与 `typeRates`、`difficultyCurve` 一样，只统计「已交卷（`finish_time` 非空）且能关联到有效题目」的作答，并按三态归一剔除空白与未判定，与 `englishProfile` 同源；`current.graded` 与 `subjectResults[].graded` 走报告主链路，不要求 `finish_time` 非空，因此两者的数字可能不相等（实测同一响应为 76 与 144），比较时以各自口径为准，不要相互校验。
+
 ## 班级试卷报告
 
 `GET /api/practice/assignments/report` 返回最近 100 份已发布班级试卷的真实交卷和作答统计，支持 `className` 模糊搜索。超级管理员查看全平台，机构管理员限本机构。学生试卷列表增加 `practiceStatus`。已交卷的批改失败后可上传补传图，系统保留首次提交时间和旧批改记录，班级试卷指向新任务。

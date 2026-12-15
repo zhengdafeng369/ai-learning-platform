@@ -3,6 +3,7 @@ package com.ai.learning.modules.practice.service;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.english.dto.EnglishProfile;
 import com.ai.learning.modules.english.service.EnglishProfileService;
+import com.ai.learning.modules.practice.dto.LevelProfile;
 import com.ai.learning.modules.question.vo.QuestionVO.KnowledgeAssessment;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -43,6 +44,7 @@ public class WeeklyStudyReport {
     private final GradingFields fields;
     private final MasterySettings mastery;
     private final EnglishProfileService english;
+    private final SubjectLevelProfileService levels;
 
     /** 报告统计周期起止：from 为周期首日，to 为不晚于今天的实际截止日，last 为该周期自然末日。 */
     public record Span(LocalDate from, LocalDate to, LocalDate last) {}
@@ -120,7 +122,10 @@ public class WeeklyStudyReport {
                          List<WeekTrend> weeklyTrend,
                          /* 英语学科画像：仅全科报告或英语科目报告返回，其它科目为 null 且不输出该字段。 */
                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                         EnglishProfile englishProfile) {}
+                         EnglishProfile englishProfile,
+                         /* 全学科分层画像：白名单内的科目都返回，不在白名单的科目为 null 且不输出该字段。 */
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         LevelProfile levelProfile) {}
 
     private record Answer(Evidence evidence, String subject, LocalDateTime time, Boolean correct, String status,
                           Integer errorType, Integer difficulty, Integer complexity, String sourcePractice, String sourceQuestion,
@@ -235,6 +240,9 @@ public class WeeklyStudyReport {
         // 英语画像独立取数，只在全科报告或英语科目报告时计算，其它科目直接为 null；周期与 current 同源。
         var englishProfile = EnglishProfileService.covers(selected)
                 ? english.profile(tenant, student, start, end) : null;
+        // 分层画像同为独立取数，学科白名单内的科目都输出，不在白名单的科目为 null，不影响其它字段。
+        var levelProfile = levels.covers(selected)
+                ? levels.profile(tenant, student, selected, start, end) : null;
         return new Report(start, latestAnswerDate, subjects, subjectResults, complexityResults(currentAnswers),
                 difficultyResults(currentAnswers), currentPeriod, previousPeriod,
                 baseline(tenant, student, start, end, currentPeriod, previousPeriod, selected),
@@ -244,7 +252,7 @@ public class WeeklyStudyReport {
                 selected == null ? List.of() : paperMaps(currentAnswers),
                 reviewActivity(tenant, student, start, end, selected),
                 reviewEvidence(tenant, student, week.minusWeeks(5), end, selected), pointTrends(answers, start),
-                weeklyTrend(answers, week), englishProfile);
+                weeklyTrend(answers, week), englishProfile, levelProfile);
     }
 
     private List<PointTrend> pointTrends(List<Answer> answers, LocalDate start) {
