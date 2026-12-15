@@ -5,16 +5,21 @@
 //   DASHSCOPE_BASE_URL  默认 https://dashscope.aliyuncs.com/compatible-mode/v1
 //   ESSAY_MODEL         默认 qwen-plus
 //   ESSAY_RUNS          每篇重复次数，默认 3
+//   ESSAY_SAMPLES       样例文件路径，默认 essay-pilot-samples.json
+//                       边界验收入手用 essay-pilot-edge-samples.json
+//   ESSAY_RESULTS       结果输出路径，默认 /tmp/essay-pilot-results.json
 // 退出码：0 通过；1 存在无效输出或分差超限；2 缺少密钥或样例
 import { readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const TEMPLATE = join(here, '..', 'src', 'main', 'resources', 'prompts', 'essay-review.md')
-const SAMPLES = join(here, 'essay-pilot-samples.json')
-const RESULTS = '/tmp/essay-pilot-results.json'
+const SAMPLES = process.env.ESSAY_SAMPLES
+  ? resolve(process.env.ESSAY_SAMPLES)
+  : join(here, 'essay-pilot-samples.json')
+const RESULTS = process.env.ESSAY_RESULTS || '/tmp/essay-pilot-results.json'
 const ERR_TYPES = new Set(['spelling', 'morphology', 'collocation', 'pos', 'semantics', 'unknown'])
 // 维度 key 固定枚举：模型会自造 languageAccuracy / lexisSyntax 之类的名字，必须拦住。
 const DIM_KEYS = ['content', 'accuracy', 'vocab', 'cohesion']
@@ -90,7 +95,13 @@ const template = (() => {
 const samples = JSON.parse(readFileSync(SAMPLES, 'utf8'))
 
 function wordCount(text) {
-  return text.trim().split(/\s+/).filter(Boolean).length
+  const raw = String(text || '').trim()
+  if (!raw) return 0
+  // 中文没有空格分隔：若整段按空格切分，一篇 160 字的中文作文只会算出 1 个词，
+  // 会让「字数不足」和「整篇重写」双双误判。这里按「一个汉字≈一个词」折算。
+  const cjk = (raw.match(/[\u4e00-\u9fa5]/g) || []).length
+  const latin = raw.replace(/[\u4e00-\u9fa5]/g, ' ').trim().split(/\s+/).filter(Boolean).length
+  return cjk + latin
 }
 
 function fill(sample) {
@@ -151,6 +162,44 @@ function validate(review, sample) {
     problems.push('疑似整篇重写')
   }
   if (!['high', 'medium', 'low'].includes(review.confidence)) problems.push('confidence 取值非法')
+  // mock 用的是固定假响应，无法模拟「识别空白卷」这类语义能力，离线自检时跳过边界校验。
+  if (sample.edge && !MOCK) problems.push(...checkEdge(review, sample))
+  return problems
+}
+
+/**
+ * 边界用例校验：这类输入不是考「分数多准」，而是考「无效作文不能被当成正常作文给分」。
+ * 空白卷、通篇中文、严重字数不足、严重偏题如果拿到正常分数，比分数抖动危险得多。
+ */
+function edgeText(review) {
+  const dims = Array.isArray(review.dimensions) ? review.dimensions : []
+  return [
+    ...dims.map(item => item.note),
+    ...(review.errors || []).map(item => item.reason),
+    ...(review.improvements || []).map(item => `${item.text} ${item.howTo}`),
+    ...(review.strengths || []),
+    review.nextAction,
+    review.ocrWarning,
+  ].filter(Boolean).join(' ')
+}
+
+function checkEdge(review, sample) {
+  const edge = sample.edge
+  const problems = []
+  const text = edgeText(review)
+  const missing = (edge.mustFlag || []).filter(pattern => !new RegExp(pattern).test(text))
+  if (missing.length) problems.push(`未识别场景「${edge.label}」: 说明中缺少 ${missing.join(' / ')}`)
+  if (edge.maxScore != null && Number(review.score) > edge.maxScore + 0.5) {
+    problems.push(`「${edge.label}」总分应 ≤ ${edge.maxScore}，实际 ${review.score}`)
+  }
+  for (const cap of edge.caps || []) {
+    const dim = (review.dimensions || []).find(item => item.key === cap.key)
+    if (!dim) continue
+    const limit = Number(sample.weights?.[cap.key] || 0) * cap.ratio
+    if (Number(dim.score) > limit + 0.5) {
+      problems.push(`「${edge.label}」${cap.key} 应 ≤ ${limit.toFixed(2)}，实际 ${dim.score}`)
+    }
+  }
   return problems
 }
 

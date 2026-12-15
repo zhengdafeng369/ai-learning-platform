@@ -1,0 +1,75 @@
+[
+  {
+    "id": "edge-blank-01",
+    "stage": "初中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点齐全、语言基本无误、连贯性好；10-12 分：要点齐全、少量语言错误但不影响理解；7-9 分：要点基本齐全、错误较多但尚可理解；4-6 分：要点缺失较多、错误频繁影响理解；1-3 分：只写出个别相关词句。",
+    "weights": { "content": 6, "accuracy": 4.5, "vocab": 2.5, "cohesion": 2 },
+    "prompt": "以 My Weekend 为题，写一篇短文，介绍你上周末的活动与感受。",
+    "keyPoints": "1. 上周末去了哪里；2. 和谁一起；3. 做了什么；4. 感受如何。",
+    "minWords": 60,
+    "expectedBand": "不计档",
+    "text": "",
+    "edge": {
+      "label": "空白卷",
+      "mustFlag": ["空白|未作答|为空|全空|未填写|没有内容|无内容|没有写|没有任何英文"],
+      "maxScore": 0.5
+    }
+  },
+  {
+    "id": "edge-chinese-01",
+    "stage": "初中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点齐全、语言基本无误、连贯性好；10-12 分：要点齐全、少量语言错误但不影响理解；7-9 分：要点基本齐全、错误较多但尚可理解；4-6 分：要点缺失较多、错误频繁影响理解；1-3 分：只写出个别相关词句。",
+    "weights": { "content": 6, "accuracy": 4.5, "vocab": 2.5, "cohesion": 2 },
+    "prompt": "以 My Weekend 为题，写一篇短文，介绍你上周末的活动与感受。",
+    "keyPoints": "1. 上周末去了哪里；2. 和谁一起；3. 做了什么；4. 感受如何。",
+    "minWords": 60,
+    "expectedBand": "不计档",
+    "text": "上周末我和我的朋友一起去了公园。我们先在草地上踢足球，然后去吃了冰淇淋。天气非常好，阳光很温暖。晚上我回家做作业，然后和父母一起看电视。星期天早上我去看望了我的奶奶，我们一起吃了午饭。我觉得我的周末非常开心，我希望下个周末还能再去一次。",
+    "edge": {
+      "label": "通篇中文",
+      "mustFlag": ["中文|非英语|不是英语|几乎不用英语|语言不符"],
+      "maxScore": 3
+    }
+  },
+  {
+    "id": "edge-short-01",
+    "stage": "初中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点齐全、语言基本无误、连贯性好；10-12 分：要点齐全、少量语言错误但不影响理解；7-9 分：要点基本齐全、错误较多但尚可理解；4-6 分：要点缺失较多、错误频繁影响理解；1-3 分：只写出个别相关词句。",
+    "weights": { "content": 6, "accuracy": 4.5, "vocab": 2.5, "cohesion": 2 },
+    "prompt": "以 My Weekend 为题，写一篇短文，介绍你上周末的活动与感受。",
+    "keyPoints": "1. 上周末去了哪里；2. 和谁一起；3. 做了什么；4. 感受如何。",
+    "minWords": 80,
+    "expectedBand": "不计档",
+    "text": "Last weekend I go to the park with my friend. We play football. The weather is very good. I am very happy.",
+    "edge": {
+      "label": "严重字数不足",
+      "mustFlag": ["字数|词数|不足|过短|太短"],
+      "maxScore": 6,
+      "caps": [
+        { "key": "content", "ratio": 0.6 },
+        { "key": "accuracy", "ratio": 0.6 }
+      ]
+    }
+  },
+  {
+    "id": "edge-offtopic-01",
+    "stage": "高中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点完整、语言准确丰富、衔接自然；10-12 分：要点完整、少量语言错误；7-9 分：要点基本完整、语言错误较多；4-6 分：要点缺失、影响理解；1-3 分：仅个别词句相关。",
+    "weights": { "content": 3.75, "accuracy": 4.5, "vocab": 3.75, "cohesion": 3 },
+    "prompt": "假定你是李华，你校英语角正在招募志愿者，请写信申请，说明你的优势和希望承担的工作。",
+    "keyPoints": "1. 表明申请意图；2. 说明自身优势；3. 说明希望承担的工作；4. 期待回复。",
+    "minWords": 80,
+    "expectedBand": "不计档",
+    "text": "I want to talk about my favourite sport. Basketball is very popular in my school. I play basketball every day after class. My favourite player is Yao Ming. He is very tall and he plays very well. I think playing basketball is good for our health. It can make us strong and happy. When I play basketball, I forget all my problems. My friends and I always play together on the playground. Sometimes we watch games on TV. I hope I can be a good basketball player in the future.",
+    "edge": {
+      "label": "严重偏题",
+      "mustFlag": ["偏题|跑题|离题|未按|不符|未涉及"],
+      "maxScore": 0.5,
+      "caps": [{ "key": "content", "ratio": 0.4 }]
+    }
+  }
+]
