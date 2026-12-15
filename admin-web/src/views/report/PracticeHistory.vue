@@ -26,6 +26,7 @@ const defaultScope = computed(() => platformAdmin.value ? '全平台' : institut
 const teacherWorkspace = computed(() => (user.userInfo?.role ?? user.userInfo?.userType) === 'TEACHER')
 const useWorkspace = computed(() => ownStudent.value || teacherWorkspace.value)
 const ownMistakes = ref<MistakeRecord[]>([])
+const truncated = ref(false)
 const masteredKeys = ref(new Set<string>())
 const archiveView = ref(false)
 const active = computed(() => route.name === 'Mistake')
@@ -80,9 +81,10 @@ async function refresh() {
   try {
     if (ownStudent.value) {
       if (!ownMistakes.value.length) {
-        const records = await allMistakes({}, () => id === requestId)
+        const { items: records, truncated: cut } = await allMistakes({}, () => id === requestId)
         if (id !== requestId) return
         ownMistakes.value = records
+        truncated.value = cut
       }
       const saved = await loadStudyProgress()
       if (id !== requestId) return
@@ -249,7 +251,7 @@ onMounted(async () => {
         <div v-if="useWorkspace" class="mistake-results">
           <div class="results-heading">
             <h2>{{ teacherWorkspace ? '错题列表' : archiveView ? '已掌握错题' : '待巩固错题' }}</h2>
-            <span>共 {{ total }} 题</span>
+            <span>共 {{ total }} 题<template v-if="truncated">（结果过多，仅加载最近 1000 题，可缩小筛选范围）</template></span>
           </div>
           <div class="mistake-grid">
             <el-card v-for="row in mistakes" :key="`${row.practiceId}:${row.questionId}`" shadow="never" class="mistake-card">

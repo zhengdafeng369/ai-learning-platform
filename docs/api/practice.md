@@ -98,6 +98,8 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 错题集和批改记录可按学科分类查询，例如 `GET /api/practice/mistakes?discipline=Math&pageNum=1` 和 `GET /api/practice/records?discipline=Math&pageNum=1`。分类包含该科的初高中记录及同科旧编码，筛选后分页。批改记录原有的 `subject` 仍可用于精确匹配学段和学科。
 
+错题集只收录「做错且有作答」的题：`grade_status = 'blank'` 的空卷不计入错题集（作业分析与复习任务仍会把空白题视为待做项，那是另一套口径）。判错条件另外要求 `grade_status <> 'ungraded'`、错因不是「未识别到完整有效作答 / 未作答」、作答内容非空。
+
 试卷上传的 `subject` 可使用小学语文 `PrimarySchool_Chinese`、小学数学 `PrimarySchool_Math` 或小学英语 `PrimarySchool_English`。初高中沿用原学段学科编码。试卷列表可只按学段筛选，例如 `GET /api/practice/records?schoolStage=PrimarySchool&pageNum=1`。若同时提供 `subject`，按具体学科继续筛选。
 
 ## 百度 OCR 与教师复核上线

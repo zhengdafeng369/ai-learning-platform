@@ -481,22 +481,6 @@ CREATE TABLE `t_knowledge_mastery` (
                                      INDEX `idx_student` (`student_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生知识点掌握度，用于动态跟踪学习效果';
 
-CREATE TABLE `t_mistake_notebook` (
-                                    `id` BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '错题记录ID',
-                                    `student_id` BIGINT NOT NULL COMMENT '学生ID',
-                                    `question_id` BIGINT NOT NULL COMMENT '题目ID',
-                                    `exam_activity_id` BIGINT NOT NULL COMMENT '来源考试活动ID',
-                                    `student_answer` VARCHAR(1000) COMMENT '当时错误答案',
-                                    `error_reason` VARCHAR(200) COMMENT '错误原因',
-                                    `error_type` TINYINT COMMENT '错误类型',
-                                    `correction_count` INT DEFAULT 0 COMMENT '已订正次数',
-                                    `mastered` TINYINT(1) DEFAULT 0 COMMENT '是否已掌握（0-未掌握，1-已掌握）',
-                                    `add_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '添加时间',
-                                    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                                    INDEX `idx_student` (`student_id`),
-                                    INDEX `idx_mastered` (`mastered`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='错题本，记录学生错题，用于后续练习';
-
 CREATE TABLE `t_exercise_paper` (
                                   `id` BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '练习卷ID',
                                   `student_id` BIGINT NOT NULL COMMENT '学生ID（个人专属）或班级ID（班级共用）',

@@ -124,6 +124,10 @@ public class LearningHistory {
             params.add(student);
         }
         where.append(" AND ").append(MISTAKE);
+        // 空卷不进错题集：MISTAKE 把空白作答也算错题，那是为了让作业与复习能发现未做项，
+        // 但错题集要展示「做错并订正」，空白题混进来会干扰判断，因此这里单独排除。
+        // 只作用于错题集，不改变作业分析与复习任务的既有口径。
+        where.append(" AND COALESCE(a.grade_status,'') <> 'blank'");
         if (!filters.subjectCodes().isEmpty()) {
             where.append(" AND p.subject IN (")
                     .append(String.join(",", java.util.Collections.nCopies(filters.subjectCodes().size(), "?"))).append(")");

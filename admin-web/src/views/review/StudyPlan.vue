@@ -26,6 +26,7 @@ const limit = ref(15)
 const busy = ref(false)
 const failed = ref(false)
 const storageWarning = ref(false)
+const truncated = ref(false)
 const tab = ref('plan')
 const rangeSubject = ref('')
 const rangePoints = ref<string[]>([])
@@ -59,10 +60,12 @@ async function load() {
   storageWarning.value = false
   progress.value = readProgress(id)
   try {
-    const [records, saved] = await Promise.all([
+    const [loaded, saved] = await Promise.all([
       allMistakes({}, () => current === request), loadStudyProgress()
     ])
     if (current !== request) return
+    const records = loaded.items
+    truncated.value = loaded.truncated
     items.value = records
     progress.value = mergeProgress(progress.value, saved)
     try {
@@ -142,6 +145,7 @@ function buildChecklist() {
     </WorkspacePageHeader>
     <el-alert v-if="failed" title="错题加载失败，请刷新重试" type="error" :closable="false" />
     <el-alert v-if="storageWarning" title="浏览器无法保存本地计划偏好" type="warning" :closable="false" />
+    <el-alert v-if="truncated" title="错题较多，学习计划仅基于最近 1000 题生成" type="info" :closable="false" />
     <el-tabs v-model="tab">
       <el-tab-pane name="plan" label="今日与未来 7 天">
         <div class="plan-grid">

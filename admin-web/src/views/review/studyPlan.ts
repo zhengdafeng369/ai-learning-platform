@@ -24,14 +24,23 @@ export function offset(date: string, days: number) {
   return time.toISOString().slice(0, 10)
 }
 
+/** 单页 100 条、最多翻 10 页：错题集是首屏数据，不能因为历史错题多就把页面拖死。 */
+const MISTAKE_PAGE_SIZE = 100
+const MISTAKE_MAX_PAGES = 10
+
 export async function allMistakes(filters: MistakeFilters = {}, current = () => true) {
   const records = new Map<string, MistakeRecord>()
-  for (let page = 1; current(); page++) {
-    const { data } = await practiceMistakes(page, 100, undefined, filters)
+  let total = 0
+  let truncated = false
+  for (let page = 1; page <= MISTAKE_MAX_PAGES && current(); page++) {
+    const { data } = await practiceMistakes(page, MISTAKE_PAGE_SIZE, undefined, filters)
+    total = Number(data.total)
     for (const item of data.records as MistakeRecord[]) records.set(`${item.practiceId}:${item.questionId}`, item)
-    if (page * 100 >= Number(data.total) || !data.records.length) break
+    if (page * MISTAKE_PAGE_SIZE >= total || !data.records.length) break
+    // 还有下一页却已经到翻页上限，说明结果被截断，调用方需要提示用户缩小筛选范围。
+    if (page === MISTAKE_MAX_PAGES) truncated = true
   }
-  return [...records.values()]
+  return { items: [...records.values()], truncated, total }
 }
 
 export function pointKeys(item: MistakeRecord) {
