@@ -1,0 +1,38 @@
+[
+  {
+    "id": "junior-narrative-01",
+    "stage": "初中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点齐全、语言基本无误、连贯性好；10-12 分：要点齐全、少量语言错误但不影响理解；7-9 分：要点基本齐全、错误较多但尚可理解；4-6 分：要点缺失较多、错误频繁影响理解；1-3 分：只写出个别相关词句。",
+    "weights": { "content": 6, "accuracy": 4.5, "vocab": 2.5, "cohesion": 2 },
+    "prompt": "以 My Weekend 为题，写一篇短文，介绍你上周末的活动与感受。",
+    "keyPoints": "1. 上周末去了哪里；2. 和谁一起；3. 做了什么；4. 感受如何。",
+    "minWords": 60,
+    "expectedBand": "二档",
+    "text": "Last weekend I go to the park with my friend. We play football and eat ice cream. The weather is very good. I am very happy. In the evening, I do my homework and then watch TV with my parents. On Sunday morning I visit my grandmother. We have lunch together. I think my weekend is great. I want to go there again next week."
+  },
+  {
+    "id": "senior-application-01",
+    "stage": "高中",
+    "fullScore": 15,
+    "bands": "13-15 分：要点完整、语言准确丰富、衔接自然；10-12 分：要点完整、少量语言错误；7-9 分：要点基本完整、语言错误较多；4-6 分：要点缺失、影响理解；1-3 分：仅个别词句相关。",
+    "weights": { "content": 3.75, "accuracy": 4.5, "vocab": 3.75, "cohesion": 3 },
+    "prompt": "假定你是李华，你的英国朋友 Chris 想了解中国的传统节日。请写一封邮件，介绍春节，并邀请他明年来中国过节。",
+    "keyPoints": "1. 介绍春节的时间与意义；2. 描述一项习俗；3. 发出邀请；4. 期待回复。",
+    "minWords": 80,
+    "expectedBand": "三档",
+    "text": "Dear Chris, I am very happy to recieve your letter. You want to know about Chinese traditional festival. I want to introduce the Spring Festival to you. The Spring Festival is on January or February. It is the most important festival in China. People will go home and eat dinner with family. We also give red packet to children. I hope you can come to China next year and spend the festival with me. We can eat dumplings together. I am looking forward to your reply. Yours, Li Hua"
+  },
+  {
+    "id": "senior-continuation-01",
+    "stage": "高中",
+    "fullScore": 25,
+    "bands": "21-25 分：与原文衔接紧密、情节合理、语言丰富准确；16-20 分：衔接较好、情节基本合理、有少量语言错误；11-15 分：情节尚可、语言错误较多但可读；6-10 分：情节不连贯、错误频繁；1-5 分：内容很少、难以理解。",
+    "weights": { "content": 6.25, "accuracy": 7.5, "vocab": 6.25, "cohesion": 5 },
+    "prompt": "阅读下面材料，根据其内容和所给段落开头语续写两段，使之构成一个完整的故事。",
+    "keyPoints": "1. 与原文人物、情节一致；2. 第一段承接所给开头；3. 第二段收束并点出情感或主题；4. 语言与原文风格一致。",
+    "minWords": 150,
+    "expectedBand": "三档",
+    "text": "A wave of relief washed over her. She held the letter tightly and tears rolled down her cheeks. She could not believe that her father will come back. For many years she wait for this day. When she was a little girl, her father leave home to work in another city. He promised to come back but he never did. Now the letter say he will arrive next week. She run to her mother and tell her the news. Her mother also cry. They begin to clean the house and prepare a big dinner. On the day her father arrive, she stand at the gate for three hours. When she see him, she did not know what to say. She just hug him and cry. From that day, she understand that family is the most important thing in the world. She decide to write back to her father every month, and she hope they will never be apart again. The letter in her hand is no longer just a piece of paper, but a new beginning for the whole family."
+  }
+]
