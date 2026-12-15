@@ -387,6 +387,37 @@ class OCRService:
         return run_seed_pipeline_page(image, subject=subject, page_kind=page_kind)
 
     @staticmethod
+    def _seed_page_qwen_fallback(image_path, page_index, *, subject, enable_handwriting, token_collector):
+        """火山整页切题失败时，用千问网页版整页识别兜底单页。
+
+        只在整页没有产出任何题目（异常或 0 题）时调用，属于备用链路，
+        受 OCR_QWEN_WEB_ENABLED 控制。单页独立调用，失败只记录日志并返回空列表，
+        不影响其他已成功的页面。
+        """
+        try:
+            recovered = OCRService.recognize(
+                image_paths=[image_path], subject=subject, engine="qwen_web",
+                split_questions=True, enable_handwriting=enable_handwriting,
+                token_collector=token_collector,
+            )
+        except Exception as error:
+            logger.warning("火山整页失败转千问兜底异常 page=%d error=%s",
+                           page_index + 1, type(error).__name__)
+            return []
+        if not recovered.get("success"):
+            return []
+        questions = recovered.get("questions") or []
+        for index, question in enumerate(questions, 1):
+            number = str(question.get("number") or index)
+            question["page_index"] = page_index
+            question.setdefault("global_id", f"qwen_backup_p{page_index}_q{number}")
+            question["anchor_source"] = "qwen_web"
+            question.setdefault("recognition_source", "qwen_web")
+        if questions:
+            logger.info("火山整页失败已由千问兜底 page=%d 题数=%d", page_index + 1, len(questions))
+        return questions
+
+    @staticmethod
     def _recognize_with_seed(image_paths, *, split_questions=True, subject="", enable_handwriting=True,
                              token_collector=None):
         """按现有批改结果结构汇总火山引擎 Seed 页面结果。
@@ -449,6 +480,7 @@ class OCRService:
         # 把原卷误标成答题卡。
         page_kind = "试卷" if split_questions else "答题卡"
         for page_index, path in enumerate(image_paths):
+            page_start = len(questions)
             try:
                 image, _ = OCRService._safe_imread(path)
                 if image is None:
@@ -525,6 +557,19 @@ class OCRService:
                 failed_pages.append(page_index + 1)
                 page_diagnostics.append({"page": page_index + 1, "reason": type(error).__name__})
                 logger.warning("Seed 试卷识别失败 page=%d error=%s", page_index + 1, type(error).__name__)
+            # 备用链路：整页没有任何题目产出（异常或 0 题）时，用千问网页版整页识别兜底。
+            # 只在整页失败时触发，部分成功仍以火山结果为准，避免重复或错位。
+            if len(questions) == page_start and web_recovery_enabled():
+                fallback_questions = OCRService._seed_page_qwen_fallback(
+                    path, page_index, subject=subject,
+                    enable_handwriting=enable_handwriting, token_collector=token_collector,
+                )
+                if fallback_questions:
+                    questions.extend(fallback_questions)
+                    if page_index + 1 in failed_pages:
+                        failed_pages.remove(page_index + 1)
+                    page_diagnostics[:] = [item for item in page_diagnostics
+                                           if item.get("page") != page_index + 1]
         return {"success": bool(questions), "engine": "volcengine",
                 "questions": questions, "page_diagnostics": page_diagnostics,
                 "failed_pages": failed_pages, "total_questions": len(questions)}
