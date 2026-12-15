@@ -82,22 +82,23 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { getTree, knowledgeDirectory, updateKnowledgeDirectory, type DirectoryEntry, type DirectoryNode,
   type DirectorySnapshot } from '@/api/knowledge'
 import { practiceSubjectsForStage } from '@/api/practiceSubjects'
+import { schoolGrades } from '@/utils/registration'
 import { displayTree, normalizeGrade, type DisplayNode } from './curriculumTree'
 
 interface TreeNode extends DirectoryNode { children: TreeNode[] }
 
 const subjects = [['math', '数学'], ['chinese', '语文'], ['english', '英语'], ['politics', '政治'], ['history', '历史'], ['geography', '地理'], ['physics', '物理'], ['chemistry', '化学'], ['biology', '生物']] as const
-const grades = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '七年级', '八年级', '九年级', '高一', '高二', '高三']
+const grades = schoolGrades
 const subject = ref('math')
 const grade = ref('')
 const gradeSubjectExclusions: Record<string, readonly string[]> = {
-  七年级: ['physics', 'chemistry'],
-  八年级: ['chemistry'],
-  九年级: ['biology', 'geography'],
+  初中一年级: ['physics', 'chemistry'],
+  初中二年级: ['chemistry'],
+  初中三年级: ['biology', 'geography'],
 }
 const availableSubjects = computed(() => {
   if (!grade.value) return subjects
-  const stage = grade.value.startsWith('高') ? 'SHighSchool'
+  const stage = grade.value.startsWith('高中') ? 'SHighSchool'
     : gradeSubjectExclusions[grade.value] ? 'JHighSchool' : 'PrimarySchool'
   const supported = new Set(practiceSubjectsForStage(stage).map(([code]) => code.slice(stage.length + 1).toLowerCase()))
   const excluded = gradeSubjectExclusions[grade.value] ?? []

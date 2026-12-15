@@ -1,5 +1,6 @@
 package com.ai.learning.modules.knowledgePoint.service;
 
+import com.ai.learning.framework.common.GradeCatalog;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.knowledgePoint.entity.KnowledgePoint;
 import lombok.RequiredArgsConstructor;
@@ -27,19 +28,21 @@ public class KnowledgeDirectory {
                 SELECT d.id,d.parent_id,COALESCE(k.name,d.name),d.grade,d.sort_order,d.knowledge_id
                 FROM t_knowledge_directory d LEFT JOIN t_knowledge_point k ON k.id=d.knowledge_id
                 WHERE d.subject=? ORDER BY d.sort_order,d.id
-                """, (rs, i) -> new Node(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                rs.getInt(5), rs.getString(6)), subject);
+                """, (rs, i) -> new Node(rs.getString(1), rs.getString(2), rs.getString(3),
+                GradeCatalog.normalize(rs.getString(4)), rs.getInt(5), rs.getString(6)), subject);
         var unassigned = db.query("""
                 SELECT k.id,k.name,k.grade FROM t_knowledge_point k
                 LEFT JOIN t_knowledge_directory d ON d.knowledge_id=k.id
                 WHERE k.subject=? AND k.deleted=0 AND d.id IS NULL ORDER BY k.name,k.id
-                """, (rs, i) -> new Node(rs.getString(1), "0", rs.getString(2), rs.getString(3), 0, rs.getString(1)), subject);
+                """, (rs, i) -> new Node(rs.getString(1), "0", rs.getString(2),
+                GradeCatalog.normalize(rs.getString(3)), 0, rs.getString(1)), subject);
         boolean initialized = db.queryForObject("SELECT COUNT(*) FROM t_knowledge_directory_scope WHERE subject=?", Integer.class, subject) > 0;
         return new Snapshot(nodes, unassigned, initialized);
     }
 
     @Transactional
     public Snapshot save(String subject, String id, String parentId, String name, String grade, int order, String knowledgeId, boolean createKnowledge) {
+        grade = GradeCatalog.normalize(grade);
         lock(subject);
         var snapshot = read(subject);
         var byId = new HashMap<String, Node>();

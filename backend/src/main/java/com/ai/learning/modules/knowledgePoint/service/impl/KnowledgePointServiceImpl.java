@@ -1,5 +1,6 @@
 package com.ai.learning.modules.knowledgePoint.service.impl;
 
+import com.ai.learning.framework.common.GradeCatalog;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.knowledgePoint.convert.KnowledgePointConvert;
 import com.ai.learning.modules.knowledgePoint.entity.KnowledgePoint;
@@ -80,7 +81,7 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
         wrapper.eq(KnowledgePoint::getSubject, subject);
         // 年级：只有非空且非空字符串时才添加条件
         if (StringUtils.hasText(grade)) {
-            wrapper.eq(KnowledgePoint::getGrade, grade);
+            wrapper.eq(KnowledgePoint::getGrade, GradeCatalog.normalize(grade));
         }
         // 关键词：对编码或名称进行模糊查询
         if (StringUtils.hasText(keyword)) {
