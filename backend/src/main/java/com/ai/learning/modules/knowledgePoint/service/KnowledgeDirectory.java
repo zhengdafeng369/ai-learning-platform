@@ -42,7 +42,8 @@ public class KnowledgeDirectory {
 
     @Transactional
     public Snapshot save(String subject, String id, String parentId, String name, String grade, int order, String knowledgeId, boolean createKnowledge) {
-        grade = GradeCatalog.normalize(grade);
+        grade = GradeCatalog.fromKnowledgeLabel(grade);
+        if (grade != null && !GradeCatalog.GRADES.contains(grade)) throw new BusinessException("请选择有效的年级");
         lock(subject);
         var snapshot = read(subject);
         var byId = new HashMap<String, Node>();
@@ -137,7 +138,7 @@ public class KnowledgeDirectory {
             sql.setString(1, subject);
             sql.setString(2, parent);
             sql.setString(3, name);
-            sql.setString(4, grade);
+            sql.setString(4, GradeCatalog.fromKnowledgeLabel(grade));
             sql.setInt(5, order);
             sql.setString(6, point);
             return sql;

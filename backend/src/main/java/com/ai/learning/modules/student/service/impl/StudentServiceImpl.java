@@ -99,6 +99,7 @@ public class StudentServiceImpl implements StudentService {
         access.requireAdmin();
         validateInitialPassword(dto.getPassword());
         dto.setPhone(com.ai.learning.modules.auth.service.LoginPhone.require(dto.getPhone()));
+        dto.setGrade(checkedGrade(dto.getGrade()));
         User user = new User();
         user.setUserName(dto.getUserName());
         user.setPhone(dto.getPhone());
@@ -106,6 +107,7 @@ public class StudentServiceImpl implements StudentService {
         user.setPassword(passwordEncoder.encode(dto.getPassword()));
         user.setGender(dto.getGender());
         user.setIdCard(dto.getIdCard());
+        user.setGrade(dto.getGrade());
         user.setBirthday(dto.getBirthday() != null && !dto.getBirthday().isBlank() ? LocalDate.parse(dto.getBirthday()) : null);
         user.setAddress(dto.getAddress());
         user.setStatus(dto.getStatus() != null ? dto.getStatus() : 1);
@@ -163,6 +165,7 @@ public class StudentServiceImpl implements StudentService {
     public void updateStudent(StudentDTO dto) {
         dto.setIdCard(RegistrationRules.idCard(dto.getIdCard()));
         dto.setEmail(RegistrationRules.email(dto.getEmail()));
+        dto.setGrade(checkedGrade(dto.getGrade()));
         access.requireAdmin();
         User user = access.account(dto.getId(), "STUDENT");
         if (Byte.valueOf((byte) 2).equals(user.getStatus())) {
@@ -174,6 +177,7 @@ public class StudentServiceImpl implements StudentService {
         user.setGender(dto.getGender());
         user.setIdCard(dto.getIdCard());
         user.setAddress(dto.getAddress());
+        user.setGrade(dto.getGrade());
         user.setBirthday(dto.getBirthday() != null && !dto.getBirthday().isBlank() ? LocalDate.parse(dto.getBirthday()) : null);
         user.setStatus(dto.getStatus());
         userMapper.updateById(user);
@@ -217,6 +221,14 @@ public class StudentServiceImpl implements StudentService {
                 .eq(com.ai.learning.modules.classes.entity.ClassUser::getStatus, 1)
                 .eq(com.ai.learning.modules.classes.entity.ClassUser::getRoleType, "STUDENT"))
                 .stream().map(com.ai.learning.modules.classes.entity.ClassUser::getUserId).toList();
+    }
+
+    /** 年级统一存「学段+年级」，旧写法先归一，保证与学生注册、导入口径一致。 */
+    private static String checkedGrade(String grade) {
+        String value = com.ai.learning.framework.common.GradeCatalog.normalize(grade);
+        if (value != null && !com.ai.learning.framework.common.GradeCatalog.GRADES.contains(value))
+            throw new BusinessException("请选择有效的年级");
+        return value;
     }
 
     private void restrictToManagedStudents(LambdaQueryWrapper<User> wrapper) {

@@ -45,6 +45,7 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
             if (!StringUtils.hasText(node.getGrade())) node.setGrade(parent.getGrade());
         }
         if (node.getStatus() == null) node.setStatus(1);
+        node.setGrade(GradeCatalog.fromKnowledgeLabel(node.getGrade()));
         if (!save(node)) throw new BusinessException("知识点保存失败");
         log.info("新增知识点 id={}, parentId={}, level={}", node.getId(), node.getParentId(), node.getLevel());
         return true;
@@ -60,6 +61,7 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
         node.setLevel(null);
         node.setSubject(null);
         node.setName(node.getName().strip());
+        node.setGrade(GradeCatalog.fromKnowledgeLabel(node.getGrade()));
         if (!updateById(node)) throw new BusinessException("知识点不存在或已删除");
         log.info("编辑知识点 id={}", node.getId());
         return true;

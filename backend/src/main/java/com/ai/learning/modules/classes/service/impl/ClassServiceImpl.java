@@ -530,6 +530,11 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
     @Transactional(rollbackFor = Exception.class)
     public void addClass(StudentClass entity) {
         staffAccess.requireAdmin();
+        String grade = GradeCatalog.normalize(entity.getGradeCode());
+        if (entity.getGradeCode() != null && !entity.getGradeCode().isBlank()
+                && (grade == null || !GradeCatalog.GRADES.contains(grade)))
+            throw new BusinessException("请选择有效的年级");
+        entity.setGradeCode(grade);
         entity.setTenantId(staffAccess.targetTenant(entity.getTenantId()));
         entity.setCurrentStudentCount(0);
         this.save(entity);
