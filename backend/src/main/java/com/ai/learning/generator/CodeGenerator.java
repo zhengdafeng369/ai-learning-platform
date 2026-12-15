@@ -18,7 +18,6 @@ public class CodeGenerator {
 //        String moduleName = "question";
 //        String moduleName = "learningFeedback";
 //        String moduleName = "exercisePaper";
-//        String moduleName = "mistakeNotebook";
 //        String moduleName = "knowledgeMastery";
 //        String moduleName = "examResult";
 //        String moduleName = "studentAnswer";
@@ -31,7 +30,6 @@ public class CodeGenerator {
 //        String tableNames = "t_question";
 //        String tableNames = "t_learning_feedback";
 //        String tableNames = "t_exercise_paper";
-//        String tableNames = "t_mistake_notebook";
 //        String tableNames = "t_knowledge_mastery";
 //        String tableNames = "t_exam_result";
 //        String tableNames = "t_student_answer";

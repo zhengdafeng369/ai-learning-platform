@@ -96,7 +96,7 @@ public class SecurityConfig {
                 .antMatchers("/api/student/**").hasAnyAuthority(MANAGERS)
                 .antMatchers("/question/**", "/examResult/**", "/studentUpload/**", "/courseStudent/**",
                         "/teacherClass/**", "/attendanceRecord/**", "/learningFeedback/**", "/studentAnswer/**",
-                        "/mistakeNotebook/**", "/examActivity/**", "/knowledgeMastery/**", "/userRole/**",
+                        "/examActivity/**", "/knowledgeMastery/**", "/userRole/**",
                         "/studentParent/**", "/teacherStudent/**", "/course/**", "/exercisePaper/**")
                         .hasAuthority("SUPER_ADMIN")
                 .anyRequest().authenticated()
