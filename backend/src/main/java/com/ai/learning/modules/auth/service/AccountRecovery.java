@@ -1,6 +1,7 @@
 package com.ai.learning.modules.auth.service;
 
 import com.ai.learning.framework.exception.BusinessException;
+import com.ai.learning.framework.common.GradeCatalog;
 import com.ai.learning.modules.user.entity.User;
 import com.ai.learning.modules.billing.CooperationService;
 import lombok.RequiredArgsConstructor;
@@ -26,8 +27,6 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class AccountRecovery {
     private static final Set<String> SELF_SERVICE_ROLES = Set.of("INDEPENDENT_STUDENT", "INDEPENDENT_TEACHER");
-    private static final Set<String> SCHOOL_GRADES = Set.of("一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
-            "初一", "初二", "初三", "高一", "高二", "高三");
     private static final String BAD_CODE = "验证码无效或已过期，请重新获取";
     private final AuthService auth;
     private final PhoneChallenges phones;
@@ -67,8 +66,9 @@ public class AccountRecovery {
         String idCard = RegistrationRules.idCard(form.idCard());
         boolean student = "INDEPENDENT_STUDENT".equals(form.role());
         String subject = student ? null : RegistrationRules.subject(form.subject());
-        String grade = student ? optionalText(form.grade(), 50, "年级") : null;
-        if (grade != null && !SCHOOL_GRADES.contains(grade)) throw new BusinessException("请选择有效的年级");
+        String grade = student ? GradeCatalog.normalize(optionalText(form.grade(), 50, "年级")) : null;
+        if (student && grade == null) throw new BusinessException("请选择年级");
+        if (grade != null && !GradeCatalog.GRADES.contains(grade)) throw new BusinessException("请选择有效的年级");
         String address = optionalText(form.address(), 255, "地址");
         Byte gender = form.gender();
         if (gender != null && (gender < 0 || gender > 2)) throw new BusinessException("请选择有效的性别");

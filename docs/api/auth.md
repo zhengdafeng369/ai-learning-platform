@@ -178,7 +178,7 @@ curl -X POST http://localhost:8080/api/auth/register \
     "phone":"13812345678",
     "smsCode":"123456",
     "role":"INDEPENDENT_STUDENT",
-    "grade":"初一",
+    "grade":"初中一年级",
     "gender":2,
     "birthday":"2012-09-01",
     "address":"示例地区"
@@ -217,7 +217,9 @@ curl -X POST http://localhost:8099/auth/updateUserInfo/123 \
 
 ### 个人注册字段与资料更新
 
-个人注册可提交选填 `email`、`idCard`、`gender`（0 未知、1 男、2 女）、`birthday`（YYYY-MM-DD）和 `address`。学生可选填 `grade`（一年级至六年级、初一至初三、高一至高三），独立教师必填九科之一的 `subject`。提供身份证号时，校验出生日期和性别是否一致，缺失项可由有效证件信息补齐。新增账号的密码统一至少 12 个字符且最多 72 个 UTF-8 字节。既有账号仍使用原密码登录。机构合作注册以申请的管理员姓名初始化联系人。
+个人注册可提交选填 `email`、`idCard`、`gender`（0 未知、1 男、2 女）、`birthday`（YYYY-MM-DD）和 `address`。学生**必填** `grade`，取值为「学段+年级」组合值共 12 个：小学一年级至小学六年级、初中一年级至初中三年级、高中一年级至高中三年级；服务端同时兼容旧写法（一年级、初一、高一）并统一转换为组合值。注册页先选学段再选年级，学段仅用于筛选，不入库。独立教师必填九科之一的 `subject`。提供身份证号时，校验出生日期和性别是否一致，缺失项可由有效证件信息补齐。新增账号的密码统一至少 12 个字符且最多 72 个 UTF-8 字节。既有账号仍使用原密码登录。机构合作注册以申请的管理员姓名初始化联系人。
+
+存量数据迁移脚本为 [migrate_grade_stage_values.sql](../../backend/sql/migrate_grade_stage_values.sql)，同时更新 `t_student_info` 与 `t_user` 的年级。学生个人资料页的年级为只读，来自注册信息，如需调整由教师在学生管理中修改。
 
 `PUT /api/user/profile` 支持用户修改本人邮箱、地址。机构管理员还可选填 `gender`、`birthday`（YYYY-MM-DD）和 `idCard`。省略身份字段时保留已保存值。提供有效身份证号时校验性别、出生日期，身份证号沿用已有加密写入。
 

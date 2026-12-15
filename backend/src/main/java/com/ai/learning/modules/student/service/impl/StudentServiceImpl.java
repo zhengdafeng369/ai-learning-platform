@@ -41,9 +41,6 @@ public class StudentServiceImpl implements StudentService {
     private final PasswordEncoder passwordEncoder;
     private final ClassUserMapper classUserMapper;
     private final javax.validation.Validator validator;
-    private static final java.util.Set<String> IMPORT_GRADES = java.util.Set.of(
-            "一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
-            "初一", "初二", "初三", "高一", "高二", "高三");
 
     @Override
     public PageResult<StudentVO> pageQuery(StudentQueryDTO query) {
@@ -145,7 +142,8 @@ public class StudentServiceImpl implements StudentService {
                 var violations = validator.validate(student);
                 if (!violations.isEmpty()) throw new BusinessException(violations.iterator().next().getMessage());
                 if (!phones.add(student.getPhone())) throw new BusinessException("文件中手机号重复");
-                if (student.getGrade() != null && !student.getGrade().isBlank() && !IMPORT_GRADES.contains(student.getGrade()))
+                student.setGrade(com.ai.learning.framework.common.GradeCatalog.normalize(student.getGrade()));
+                if (student.getGrade() != null && !com.ai.learning.framework.common.GradeCatalog.GRADES.contains(student.getGrade()))
                     throw new BusinessException("请填写有效年级");
                 Long target = access.targetTenant(student.getTenantId());
                 if (institution != null && !institution.equals(target)) throw new BusinessException("同一批学生必须属于同一个机构");

@@ -1,4 +1,21 @@
-export const schoolGrades = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '初一', '初二', '初三', '高一', '高二', '高三']
+export interface SchoolStage {
+  stage: string
+  grades: string[]
+}
+
+/** 学段与年级：年级统一存「学段+年级」组合值，注册时先选学段再选年级。 */
+export const schoolStages: SchoolStage[] = [
+  { stage: '小学', grades: ['小学一年级', '小学二年级', '小学三年级', '小学四年级', '小学五年级', '小学六年级'] },
+  { stage: '初中', grades: ['初中一年级', '初中二年级', '初中三年级'] },
+  { stage: '高中', grades: ['高中一年级', '高中二年级', '高中三年级'] }
+]
+
+export const schoolGrades = schoolStages.flatMap(item => item.grades)
+
+export function stageOfGrade(grade?: string): string {
+  if (!grade) return ''
+  return schoolStages.find(item => item.grades.includes(grade))?.stage ?? ''
+}
 export const schoolSubjects = ['语文', '数学', '英语', '政治', '历史', '地理', '物理', '化学', '生物']
 export const passwordHint = '密码至少 12 个字符，且 UTF-8 编码不能超过 72 字节'
 export const validNewPassword = (value: string) =>

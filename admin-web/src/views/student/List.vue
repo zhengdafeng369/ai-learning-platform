@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { registrationSourceLabel } from '@/utils/registrationSource'
 import IndependentTeacherInvites from '@/components/IndependentTeacherInvites.vue'
-import { validMobile as validatePhone, validEmail as validateEmail, validIdCard as validateIdCard, validNewPassword, passwordHint, schoolGrades } from '@/utils/registration'
+import { validMobile as validatePhone, validEmail as validateEmail, validIdCard as validateIdCard, validNewPassword, passwordHint, schoolGrades, schoolStages } from '@/utils/registration'
 import InstitutionAccountImport from '@/components/InstitutionAccountImport.vue'
 import AppPagination from '@/components/AppPagination.vue'
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
@@ -469,7 +469,9 @@ onMounted(() => fetchList())
           <el-col :span="12">
             <el-form-item label="年级">
               <el-select v-model="formData.grade" style="width:100%" placeholder="请选择">
-                <el-option v-for="g in gradeOptions" :key="g" :label="g" :value="g" />
+                <el-option-group v-for="item in schoolStages" :key="item.stage" :label="item.stage">
+                  <el-option v-for="g in item.grades" :key="g" :label="g" :value="g" />
+                </el-option-group>
               </el-select>
             </el-form-item>
           </el-col>

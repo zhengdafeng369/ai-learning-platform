@@ -63,16 +63,32 @@ class SmsAccountFlowTest {
         ReflectionTestUtils.setField(phones, "localSwitch", true);
 
         accounts.register(new AccountRecovery.Registration("测试学生", PHONE, PASSWORD,
-                "INDEPENDENT_STUDENT", "012345", null), "127.0.0.1");
+                "INDEPENDENT_STUDENT", "012345", null, null, null, null, null, null, "初中一年级", null), "127.0.0.1");
 
         verify(auth).register(any(User.class));
         verify(db, never()).update(contains("phone_verified_at"), any(), any());
     }
 
     @Test
+    void studentRegistrationRequiresGrade() {
+        var form = new AccountRecovery.Registration("测试学生", PHONE, PASSWORD,
+                "INDEPENDENT_STUDENT", SMS_CODE, null);
+        var error = assertThrows(BusinessException.class, () -> accounts.register(form, "127.0.0.1"));
+        assertEquals("请选择年级", error.getMessage());
+    }
+
+    @Test
+    void studentRegistrationRejectsUnknownGrade() {
+        var form = new AccountRecovery.Registration("测试学生", PHONE, PASSWORD,
+                "INDEPENDENT_STUDENT", SMS_CODE, null, null, null, null, null, null, "九年级", null);
+        var error = assertThrows(BusinessException.class, () -> accounts.register(form, "127.0.0.1"));
+        assertEquals("请选择有效的年级", error.getMessage());
+    }
+
+    @Test
     void registrationRequiresSmsAndPersistsVerifiedPhone() {
         var request = new AccountRecovery.Registration("测试学生", PHONE, PASSWORD,
-                "INDEPENDENT_STUDENT", SMS_CODE, "A1B2C3D4E5F6");
+                "INDEPENDENT_STUDENT", SMS_CODE, "A1B2C3D4E5F6", null, null, null, null, null, "初中一年级", null);
         mockSms("register");
         when(cooperation.studentInvite(eq("A1B2C3D4E5F6"), anyBoolean()))
                 .thenReturn(new com.ai.learning.modules.billing.CooperationService.StudentInvite(7L, "测试机构", "GENERAL"));
@@ -110,7 +126,7 @@ class SmsAccountFlowTest {
                 "INDEPENDENT_STUDENT", SMS_CODE, invite, null, null, null, (byte) 2,
                 java.time.LocalDate.of(2012, 9, 1), "初一", "示例地址"), "127.0.0.1");
 
-        verify(db).update(contains("INSERT INTO t_student_info"), eq(42L), eq(7L), eq("初一"), eq("示例地址"));
+        verify(db).update(contains("INSERT INTO t_student_info"), eq(42L), eq(7L), eq("初中一年级"), eq("示例地址"));
         verify(cooperation, never()).registerStudentReferral(anyLong(), anyLong());
     }
 

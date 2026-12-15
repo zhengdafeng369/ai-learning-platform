@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { schoolGrades, schoolSubjects, validEmail, validIdCard, validNewPassword, passwordHint } from '@/utils/registration'
+import { schoolStages, stageOfGrade, schoolSubjects, validEmail, validIdCard, validNewPassword, passwordHint } from '@/utils/registration'
 import { computed, reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -30,6 +30,12 @@ const accountForm = reactive({
 const draft = registrationDraft('personal', accountForm, [
   'userName', 'phone', 'inviteCode', 'role', 'email', 'subject', 'grade', 'address', 'birthday', 'gender',
 ])
+const gradeStage = ref(stageOfGrade(accountForm.grade))
+const gradeOptions = computed(() => schoolStages.find(item => item.stage === gradeStage.value)?.grades ?? [])
+watch(() => accountForm.grade, grade => {
+  const stage = stageOfGrade(grade)
+  if (stage) gradeStage.value = stage
+})
 const inviteOverride = linkedInvite ? { inviteCode: linkedInvite, role: 'INDEPENDENT_STUDENT' } : {}
 if (draft.restore(inviteOverride)) mode.value = 'register'
 watch(accountForm, () => {
@@ -49,6 +55,7 @@ watch(() => accountForm.role, role => {
   } else {
     accountForm.inviteCode = ''
     accountForm.grade = ''
+    gradeStage.value = ''
   }
 })
 
@@ -86,6 +93,7 @@ function switchMode(next: typeof mode.value) {
   Object.assign(accountForm, { userName: '', phone: next === 'reset' ? loginForm.phone : '',
     smsCode: '', inviteCode: linkedInvite, password: '', confirmPassword: '', role: 'INDEPENDENT_STUDENT', email: '', idCard: '', subject: '', grade: '', address: '', birthday: '', gender: undefined })
   if (next === 'register') draft.restore(inviteOverride)
+  gradeStage.value = stageOfGrade(accountForm.grade)
   loginForm.password = ''
   mode.value = next
 }
@@ -148,6 +156,7 @@ async function submitAccountForm() {
   const teacher = role === 'INDEPENDENT_TEACHER'
   if (!reset && !validIdCard(idCard)) { ElMessage.warning('身份证号格式不正确'); return }
   if (!reset && teacher && !subject) { ElMessage.warning('请选择任教科目'); return }
+  if (!reset && !teacher && !grade) { ElMessage.warning('请选择年级'); return }
   loading.value = true
   let completed = false
   try {
@@ -219,9 +228,14 @@ async function submitAccountForm() {
               </el-select>
             </el-form-item>
             <el-form-item v-else>
-              <el-select v-model="accountForm.grade" aria-label="年级" placeholder="年级（选填）" clearable>
-                <el-option v-for="grade in schoolGrades" :key="grade" :label="grade" :value="grade" />
-              </el-select>
+              <div style="display:flex;gap:8px;width:100%">
+                <el-select v-model="gradeStage" aria-label="学段" placeholder="学段（必选）" style="flex:1" @change="accountForm.grade = ''">
+                  <el-option v-for="item in schoolStages" :key="item.stage" :label="item.stage" :value="item.stage" />
+                </el-select>
+                <el-select v-model="accountForm.grade" aria-label="年级" :placeholder="gradeStage ? '年级（必选）' : '请先选学段'" :disabled="!gradeStage" style="flex:1">
+                  <el-option v-for="grade in gradeOptions" :key="grade" :label="grade" :value="grade" />
+                </el-select>
+              </div>
             </el-form-item>
             <el-form-item>
               <el-select v-model="accountForm.gender" aria-label="性别" placeholder="性别（选填）" clearable>

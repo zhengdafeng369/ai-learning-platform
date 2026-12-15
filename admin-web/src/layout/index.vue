@@ -448,6 +448,7 @@ const handleChangePassword = async () => {
         </el-form-item>
         <el-form-item label="姓名">{{ userName }}</el-form-item>
         <el-form-item label="账号角色">{{ profileRole }}</el-form-item>
+        <el-form-item v-if="user.userInfo?.role === 'STUDENT'" label="年级">{{ user.userInfo?.grade || '未设置' }}</el-form-item>
         <el-form-item v-if="user.userInfo?.tenantName" label="所属机构">{{ user.userInfo.tenantName }}</el-form-item>
         <el-form-item label="手机号">
           {{ profile.phone || '未设置' }}

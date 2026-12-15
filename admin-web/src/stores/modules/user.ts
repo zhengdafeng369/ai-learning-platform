@@ -14,6 +14,7 @@ interface UserInfo {
     tenantName?: string
     userType?: string
     role?: string
+    grade?: string
 }
 
 export const useUserStore = defineStore('user', {
