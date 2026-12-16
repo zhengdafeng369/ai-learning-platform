@@ -27,17 +27,18 @@
   .mastery-trend[data-trend="↓"] { color: #c65a4d; }
   .mastery-trend[data-trend="→"] { color: var(--el-text-color-secondary); }
   .panel .el-tag + .el-tag { margin-left: 4px; }
-  .profile { display: grid; gap: 16px; padding: 18px; }
-  .profile.role-workspace { padding: 0; gap: 18px; }
-  .role-workspace .profile-header { background: #fff; border: 1px solid #e0e8e1; border-radius: 14px; padding: 14px 18px; }
-  .role-workspace .filters .el-button + .el-button { margin-left: 0; }
-  .role-workspace .panel { border-radius: 14px; padding: clamp(14px, 2vw, 24px); }
+  // .profile / .role-workspace 与根元素是同一个节点，必须用 & 紧邻复合，否则会变成后代选择器而失效。
+  &.profile { display: grid; gap: 16px; padding: 18px; }
+  &.role-workspace { padding: 0; gap: 18px; }
+  &.role-workspace .profile-header { background: #fff; border: 1px solid #e0e8e1; border-radius: 14px; padding: 14px 18px; }
+  &.role-workspace .filters .el-button + .el-button { margin-left: 0; }
+  &.role-workspace .panel { border-radius: 14px; padding: clamp(14px, 2vw, 24px); }
   .profile-overview { display: grid; gap: 16px; }
-  .role-workspace .profile-overview { gap: 18px; }
-  .role-workspace .latest { border-left: 1px solid var(--el-border-color-light); }
-  .role-workspace .metrics div { background: #eef5ef; border-radius: 10px; }
-  .role-workspace .metrics dd { color: #245642; }
-  .role-workspace .section-head h3 { font-size: 18px; }
+  &.role-workspace .profile-overview { gap: 18px; }
+  &.role-workspace .latest { border-left: 1px solid var(--el-border-color-light); }
+  &.role-workspace .metrics div { background: #eef5ef; border-radius: 10px; }
+  &.role-workspace .metrics dd { color: #245642; }
+  &.role-workspace .section-head h3 { font-size: 18px; }
   .profile-header, .section-head, .filters, .legend, .evidence-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .profile-header, .section-head { justify-content: space-between; }
   .profile-header h2, .section-head h3, h4 { margin: 0; }
