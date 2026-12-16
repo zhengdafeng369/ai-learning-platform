@@ -1,31 +1,65 @@
+/**
+ * 课程计划操作模块：请假 / 调课 / 取消、签到上课与确认下课，以及上课记录（签到名单）弹窗。
+ *
+ * 依赖接口：@/api/course 的 scheduleUpdate（状态与排课变更）、planStudents（可请假学生）、
+ * planTeachers（可调课教师），@/api/classRecord 的 recordPage（上课记录分页）。
+ * 生命周期：无定时器与全局监听；选项与记录请求都用自增序号丢弃过期响应，列表刷新交给调用方。
+ */
 import { reactive, ref, type Ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { planStudents, planTeachers, scheduleUpdate, type PlanStudent, type PlanTeacher } from '@/api/course'
 import { recordPage } from '@/api/classRecord'
 import { time, type Action, type Plan } from './planShared'
 
-/** 课程计划的操作：请假 / 调课 / 取消、签到确认下课与上课记录。 */
+/**
+ * 课程计划的操作：请假 / 调课 / 取消、签到确认下课与上课记录。
+ * @param busy 页面级的操作中标记（与列表共用），为真时禁止重复提交。
+ * @param refresh 操作成功后的列表刷新回调，由页面注入。
+ * @returns 操作弹窗与上课记录弹窗的状态和提交方法（成员含义见各自声明处）。
+ */
 export function usePlanOperations(busy: Ref<boolean>, refresh: () => Promise<void>) {
+  /** 上课记录弹窗当前对应的课程计划。 */
   const recordPlan = ref<Plan>()
+  /** 上课记录弹窗是否可见。 */
   const recordVisible = ref(false)
+  /** 上课记录是否在加载。 */
   const recordLoading = ref(false)
+  /** 上课记录是否加载失败。 */
   const recordFailed = ref(false)
+  /** 上课记录的页码。 */
   const recordPageNum = ref(1)
+  /** 上课记录总条数。 */
   const recordTotal = ref(0)
+  /** 上课记录中的单条签到：status 为签到状态码，实际起止时间可能为空。 */
   type Attendance = { id: string; studentName?: string; status: number; actualStartTime?: string; actualEndTime?: string }
+  /** 当前页的上课记录（签到名单）。 */
   const attendance = ref<Attendance[]>([])
   let recordSequence = 0
+  /** 当前正在操作的课程计划行。 */
   const selected = ref<Plan>()
+  /** 当前操作类型：请假 / 调课 / 取消。 */
   const action = ref<Action>('LEAVE')
+  /** 操作弹窗是否可见。 */
   const actionVisible = ref(false)
+  /** 操作所需的可选项（学生 / 教师）是否在加载。 */
   const optionsLoading = ref(false)
+  /** 可选项是否加载失败。 */
   const optionsFailed = ref(false)
+  /** 调课时可选的授课教师。 */
   const teachers = ref<PlanTeacher[]>([])
+  /** 请假时可选的班级学生（只含在读）。 */
   const students = ref<PlanStudent[]>([])
+  /** 操作表单：原因、请假学生、新的日期与时间、教师与教室。 */
   const form = reactive({ reason: '', studentIds: [] as string[], planDate: '', startTime: '', endTime: '',
     teacherId: '', classroom: '' })
   let optionSequence = 0
 
+  /**
+   * 打开操作弹窗：按操作类型预取可选项（请假取学生、调课取教师），并回填当前课程信息。
+   * @param row 被操作的课程计划行。
+   * @param operation 操作类型，取消操作不需要额外选项。
+   * 副作用：发请求；过期请求（用户已切换到别的行）不会回写选项。
+   */
   async function openAction(row: Plan, operation: Action) {
     const seq = ++optionSequence
     selected.value = row
@@ -59,6 +93,10 @@ export function usePlanOperations(busy: Ref<boolean>, refresh: () => Promise<voi
     }
   }
 
+  /**
+   * 提交请假 / 调课 / 取消：先做必填与「至少改一项」校验，再调用 scheduleUpdate 并刷新列表。
+   * 副作用：写 busy、发请求、提示结果；失败时保留表单内容便于修正冲突。
+   */
   async function submitAction() {
     const row = selected.value
     if (!row || busy.value || optionsLoading.value) return
@@ -87,6 +125,12 @@ export function usePlanOperations(busy: Ref<boolean>, refresh: () => Promise<voi
     finally { busy.value = false }
   }
 
+  /**
+   * 切换课程状态：START 为签到上课（会生成本节课的上课记录），COMPLETE 为确认下课。
+   * @param row 目标课程计划行。
+   * @param operation 状态操作类型。
+   * 副作用：二次确认、发请求、刷新列表；取消确认时不提示错误。
+   */
   async function changeStatus(row: Plan, operation: 'START' | 'COMPLETE') {
     if (busy.value) return
     busy.value = true
@@ -101,6 +145,7 @@ export function usePlanOperations(busy: Ref<boolean>, refresh: () => Promise<voi
     finally { busy.value = false }
   }
 
+  /** 拉取上课记录（每页固定 10 条），只有已选中课程时才请求。 */
   async function loadRecords() {
     if (!recordPlan.value) return
     const seq = ++recordSequence
@@ -120,6 +165,7 @@ export function usePlanOperations(busy: Ref<boolean>, refresh: () => Promise<voi
     } finally { if (seq === recordSequence) recordLoading.value = false }
   }
 
+  /** 打开上课记录弹窗：重置分页与名单后按该课程拉取记录。 */
   function showRecords(row: Plan) {
     recordPlan.value = row
     recordPageNum.value = 1
