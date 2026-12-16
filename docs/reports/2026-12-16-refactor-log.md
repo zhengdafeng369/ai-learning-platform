@@ -200,3 +200,47 @@
 顺带清理：删除空且零引用的类 `generator/config.java`；修正 `AiCostOperations` 两处错位注释块；去掉 `AiLearningApplication` 注解与类声明之间的多余空行。
 
 验证：`./mvnw -o test` → **129 passed / 2 skipped**，与基线一致。
+
+## 批次 B：全量死代码扫描与删除（2026-12-16 完成）
+
+判定方法（不引入新工具，全部脚本 + 人工复核）：
+
+1. **后端**：统计每个类型的名称在「其它文件」中的出现次数；再排除框架注解（`@Component/@Service/@Configuration/@RestController/@Aspect/@Mapper/@Entity` 等，这些由容器扫描激活，无需按名引用）与测试类（JUnit 反射发现）；剩余且零引用的才算候选。
+2. **前端（无 ESLint）**：按「文件被引用次数 + 导出符号引用次数 + 路由/入口可达性」三重判定；`__tests__/*.spec.ts` 由 vitest glob 收集、`*.d.ts` 由 TypeScript 全局加载，均排除。
+3. **误报复核**：`this::method` 方法引用、`Proposal.class` 反射取值、FastAPI 路由装饰器、仅被测试引用的函数，都会让朴素计数误报，逐个人工确认后才动。
+
+### 后端：删除 27 个文件（提交 `a7c4046`）
+
+| 类别 | 数量 | 说明 |
+|---|---|---|
+| 未使用的 `*Query` 脚手架类 | 19 | 生成器产物，控制器与服务均未使用；仅 `QuestionQuery`/`UserQueryParam` 等 4 个被引用，保留 |
+| 空占位类 | 5 | `ResultCode`、`BaseVO`、`BaseDTO`、`SaTokenConfig`、`Knife4jConfig`：无字段、无注解、无引用 |
+| 无引用 DTO | 2 | `TenantStatusDTO`（已拆成 4 个独立接口）、`MarkPracticeDTO` |
+| 无引用工具类 | 1 | `ImageUtils`（`compressImage`/`toBase64` 均零调用） |
+
+明确保留（扫描初筛会误报）：
+- Spring 组件/配置/切面/拦截器（`JdbcAuditAspect`、`PerformanceMonitorAspect`、`SlowQueryInterceptor`、`RedisConfig`、`MybatisPlusConfig`）—— 由容器扫描激活；
+- `AiLearningApplication` 启动类、`CodeGenerator` 开发期生成器（有 `main()`，注释已说明用途）；
+- 全部测试类；
+- `this::summary`、`this::readSnapshot`、`this::order` 方法引用与 `Proposal.class` 反射调用（实测均在使用）。
+
+### 前端：删除 1 个文件 + 16 个函数 + 2 个类型（提交 `3173e35`）
+
+- 文件：`src/components/HelloWorld.vue`（Vite 脚手架残留，全仓零引用），同时清掉 `components.d.ts` 里指向它的陈旧注册行。
+- 函数：`tenant.ts` 7 个（`tenantEnable/Disable/Renew/UpgradePackage/GetAdmin/ResetAdminPassword/checkTenantCodeApi`）、`classRecord.ts` 2 个（`recordLeave/recordReschedule`）、`billing.ts` 2 个、`exam/questions.ts` 3 个、`course.ts` 1 个（`settleTeachingPayroll`）、`exam/reports.ts` 1 个（`reportFollowupState`）。
+- 类型：`ReviewStatus`、`ReviewTask`（仅被上述被删函数使用）。
+- 说明：这些函数对应的后端接口仍在，需要时可按 git 历史恢复；删除前逐个确认「全仓只剩定义处 1 处」。
+
+### 已扫描但判定为「保留」，留待后续清理
+
+| 项 | 数量 | 判定理由 |
+|---|---|---|
+| 前端导出但无外部引用的 **type/interface** | 83 | 多数在同文件内部使用，属「导出范围过宽」，删 `export` 才有意义；需逐个判断是否为对外契约，风险高于收益 |
+| 前端未使用的具名 import | 117 | 纯整洁性问题，建议引入 ESLint（`unused-imports`）后批量处理，避免手工误删模板中使用的导入 |
+| OCR 侧候选函数 | 30 | 扫描结果不可靠：FastAPI 路由函数由装饰器注册（`read_root`/`health_live`/`ocr_prices`/`test_ocr` 为误报），部分函数仅被 `tests/` 引用。该链路对接收费接口，本轮**不删除**，列为待人工复核 |
+
+### 验证
+
+- backend：`./mvnw -o test` → **129 passed / 2 skipped**（删除 27 个文件后仍全绿）。
+- admin-web：`npx vue-tsc -b` 零错误；`npx vitest run` → **55 passed**。
+- 服务端未改动任何接口、SQL、事务；前端未改动任何 URL 与调用参数。
