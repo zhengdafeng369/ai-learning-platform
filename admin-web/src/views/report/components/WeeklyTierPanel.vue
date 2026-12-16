@@ -44,5 +44,3 @@ function tierPoints(tier: string) {
     </div>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

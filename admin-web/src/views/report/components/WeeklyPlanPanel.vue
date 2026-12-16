@@ -43,5 +43,3 @@ const emit = defineEmits<{
                @click="emit('generate')">生成 AI 计划</el-button>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

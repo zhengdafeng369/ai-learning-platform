@@ -83,5 +83,3 @@ defineExpose({ open: openEvidence, close: closeEvidence })
     </div>
   </el-dialog>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

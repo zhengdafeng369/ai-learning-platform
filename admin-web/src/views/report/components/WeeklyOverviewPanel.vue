@@ -48,5 +48,3 @@ const emit = defineEmits<{ (event: 'open-evidence', title: string, entries: Stud
     </section>
   </div>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

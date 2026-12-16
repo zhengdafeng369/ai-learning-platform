@@ -77,5 +77,3 @@ const pointTimeline = computed(() => {
     <p class="muted">所选范围暂无已关联到本地知识点的逐题证据。</p>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

@@ -69,5 +69,3 @@ const radarAxes = computed(() => props.subject
     </el-table>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

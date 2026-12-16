@@ -117,5 +117,3 @@ const complexityFocus = computed(() => {
     </template>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

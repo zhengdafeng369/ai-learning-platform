@@ -61,5 +61,3 @@ const priority = computed(() => (props.report.points || []).find(point =>
     </section>
   </div>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

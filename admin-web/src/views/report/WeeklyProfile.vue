@@ -42,7 +42,8 @@ function openEvidence(title: string, entries: StudyEvidence[]) {
 </script>
 
 <template>
-  <section class="profile" :class="{ 'role-workspace': studentProfile }" v-loading="loading && !report">
+  <section class="profile weekly-profile-root" :class="{ 'role-workspace': studentProfile }"
+           v-loading="loading && !report">
     <WorkspacePageHeader v-if="studentProfile" title="我的学情报告"
       description="按学科和统计周期查看练习表现、常见错因与需要巩固的知识点。" />
     <header class="profile-header">
@@ -101,6 +102,10 @@ function openEvidence(title: string, entries: StudyEvidence[]) {
     <WeeklyEvidenceDialog ref="evidenceDialog" :managed="managed" :student-id="studentId" />
   </section>
 </template>
+
+<style lang="scss">
+@use './weekly-profile.scss';
+</style>
 
 <style scoped>
 .profile { display: grid; gap: 16px; padding: 18px; }

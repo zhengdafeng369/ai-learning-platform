@@ -60,5 +60,3 @@ const masteryPoints = computed(() => props.report.masteryPoints ?? [])
     </template>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>

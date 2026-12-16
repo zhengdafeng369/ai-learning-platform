@@ -92,5 +92,3 @@ const historyReviews = computed(() => (props.report.reviewEvidence ?? [])
     </details>
   </section>
 </template>
-
-<style scoped src="../weekly-profile.css"></style>
