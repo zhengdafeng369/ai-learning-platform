@@ -1,3 +1,9 @@
+/**
+ * 布局导航的组合式函数模块：侧边菜单、面包屑、折叠状态与前进后退可用性。
+ *
+ * 依赖：菜单数据来自权限 store（permission.menuList），路由状态来自 vue-router。
+ * 生命周期：只做派生计算，无定时器、无全局监听，不需要清理。
+ */
 import { computed, ref } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { usePermissionStore } from '@/stores/permission'
@@ -13,22 +19,36 @@ const menuIcons = {
   Timer, Tools, Upload, User, UserFilled, Wallet
 }
 
+/**
+ * 按名称取菜单图标组件。
+ * @param name 菜单配置里的图标名，必须是 menuIcons 中的键。
+ * @returns 匹配的图标组件；名称缺失或未知时回退为 Menu 图标。
+ */
 export function menuIcon(name?: string) {
   return menuIcons[name as keyof typeof menuIcons] || Menu
 }
 
+/** 面包屑项：label 为展示文案，to 为点击跳转目标。 */
 export type Crumb = { label: string; to: RouteLocationRaw }
 
-/** 侧边导航与顶部栏共用的路由派生状态（菜单、面包屑、折叠与前进后退可用性）。 */
+/**
+ * 侧边导航与顶部栏共用的路由派生状态（菜单、面包屑、折叠与前进后退可用性）。
+ * @returns 折叠 / 移动端菜单状态、菜单树、激活菜单与面包屑（成员含义见各自声明处）。
+ */
 export function useLayoutNavigation() {
   const route = useRoute()
   const router = useRouter()
   const permissionStore = usePermissionStore()
 
+  /** 桌面端侧边栏是否收起。 */
   const isCollapse = ref(false)
+  /** 移动端抽屉菜单是否展开，仅在窄屏（≤720px）下使用。 */
   const mobileMenuOpen = ref(false)
+  /** 当前角色可见的菜单树，来自权限 store。 */
   const menuList = computed(() => permissionStore.menuList)
+  /** 当前是否学生 / 家长报告页，用于把返回目标指向学生列表。 */
   const studentReport = computed(() => route.name === 'ReportParent' || route.name === 'ReportStudent')
+  /** 详情页对应的父级菜单路径，空串表示当前页是顶级页。 */
   const detailParent = computed(() => {
     if (studentReport.value) return '/student/list'
     if (route.name === 'ExamUpload' && route.query.from === 'ExamRecord') return '/exam/record'
@@ -36,9 +56,13 @@ export function useLayoutNavigation() {
     if (route.name === 'CourseRecord' && route.query.from === 'teacher-list') return '/teacher/list'
     return ''
   })
+  /** 侧边栏高亮项：详情页高亮其父级菜单，其余用当前路径。 */
   const activeMenu = computed(() => detailParent.value || route.path)
+  /** 浏览器历史里是否有上一页（无历史时返回按钮置灰）。 */
   const canGoBack = computed(() => Boolean(route.fullPath && router.options.history.state.back))
+  /** 浏览器历史里是否有下一页（无前进记录时前进按钮置灰）。 */
   const canGoForward = computed(() => Boolean(route.fullPath && router.options.history.state.forward))
+  /** 面包屑路径：首页 + 所属菜单分组 + 详情父级 / 当前页标题。 */
   const breadcrumbs = computed<Crumb[]>(() => {
     const result: Crumb[] = [{ label: '首页', to: '/' }]
     const studentRecords = route.query.from === 'student-list' && (route.name === 'ExamRecord' || route.name === 'ExamResult')
@@ -75,6 +99,10 @@ export function useLayoutNavigation() {
     return result
   })
 
+  /**
+   * 切换导航展开状态：窄屏（≤720px）切换抽屉菜单，宽屏切换侧边栏收起。
+   * 展开抽屉时顺带取消桌面端的收起状态，避免两种状态互相干扰。
+   */
   function toggleNavigation() {
     if (window.matchMedia('(max-width: 720px)').matches) {
       mobileMenuOpen.value = !mobileMenuOpen.value

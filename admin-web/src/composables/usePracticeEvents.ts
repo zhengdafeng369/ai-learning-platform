@@ -1,6 +1,23 @@
+/**
+ * 练习事件流的组合式函数模块：通过 WebSocket 订阅批改状态变化，用于列表 / 报告的实时刷新。
+ *
+ * 依赖接口：后端 /api/practice/events/stream（终态由 VITE_API_BASE_URL 或当前域名推导），
+ * 鉴权 token 取自 localStorage 与 user store。
+ * 生命周期：内部自行注册 window 的 storage 监听与 watch，onUnmounted 时断开连接、清重试定时器并注销监听，
+ * 调用方不需要额外清理。
+ */
 import { onUnmounted, ref, watch, type Ref } from 'vue'
 import { useUserStore } from '@/stores/modules/user'
 
+/**
+ * 订阅练习事件流。
+ * @param refresh 收到「状态变化」或首次连通时的刷新回调；由调用方自行做防抖 / 去重。
+ * @param studentId 可选的学生过滤条件，传入时只订阅该学生的变化。
+ * @returns connected 响应式标记，表示当前是否已连上事件流（断开时调用方可退回轮询）。
+ * 副作用：建立 WebSocket、监听 localStorage 的 token 变化、断线按 3s 起指数退避（上限 30s）重连；
+ * 收到关闭码 1008（鉴权失败）时不再重连。
+ * @example const live = usePracticeEvents(() => void fetchList(true))
+ */
 export function usePracticeEvents(refresh: () => void, studentId?: Ref<string>) {
     const connected = ref(false)
     const user = useUserStore()
