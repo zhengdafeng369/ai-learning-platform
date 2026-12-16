@@ -4,6 +4,7 @@ import com.ai.learning.framework.common.TenantContext;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.teacherStudent.service.StaffAccess;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,7 @@ import java.util.UUID;
  * 学生月数扣减依赖 {@code UPDATE ... WHERE student_months >= ?} 的条件更新做原子扣减，
  * 扣减失败即余额不足。切换模式会重置邀请码（旧邀请链接随之失效），因为邀请码的用途随模式改变。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CooperationService {
@@ -109,6 +111,9 @@ public class CooperationService {
                     """, inviteForMode(previous, "GENERAL"),
                     change.terms().discountPercent(), change.terms().rebatePercent(), tenant);
         }
+        log.info("机构合作模式已变更 tenantId={}, from={}, to={}, studentMonthPrice={}, discountPercent={}, rebatePercent={}",
+                tenant, previous == null ? "LEGACY" : previous.mode(), change.mode(), change.terms().studentMonthPrice(),
+                change.terms().discountPercent(), change.terms().rebatePercent());
     }
 
     void requireGeneralPlans() {
@@ -213,6 +218,7 @@ public class CooperationService {
                 UPDATE t_cooperation_order SET rebate_status='SETTLED',rebate_settled_by=?,rebate_settled_at=NOW()
                 WHERE order_id=? AND rebate_status='PENDING'
                 """, actor,id.toString()) != 1) throw new BusinessException("返点不存在或已结算");
+        log.info("返点已标记结算 orderId={}, settledBy={}", id, actor);
     }
 
     private void requirePlatform() {
@@ -242,7 +248,11 @@ public class CooperationService {
                 Long.class, student.getId(), tenant).isEmpty()) throw new BusinessException("请选择本机构的有效学生");
         var previous = db.queryForList("SELECT id FROM t_student_month_grant WHERE id=? AND tenant_id=? AND student_id=?",
                 String.class, command.id().toString(), tenant, student.getId());
-        if (!previous.isEmpty()) return;
+        if (!previous.isEmpty()) {
+            log.warn("学生月数开通请求重复提交，已幂等跳过 tenantId={}, requestId={}, studentId={}",
+                    tenant, command.id(), student.getId());
+            return;
+        }
         if (db.update("""
                 UPDATE t_institution_cooperation SET student_months=student_months-?
                 WHERE tenant_id=? AND mode='DEEP' AND student_months>=?
@@ -255,6 +265,8 @@ public class CooperationService {
                 INSERT INTO t_student_month_grant (id,tenant_id,student_id,months,valid_from,valid_until,recorded_by)
                 VALUES (?,?,?,?,?,?,?)
                 """,command.id().toString(),tenant,student.getId(),command.months(),first,first.plusMonths(command.months()).minusDays(1),actor);
+        log.info("学生月数已开通 tenantId={}, studentId={}, months={}, validFrom={}, validUntil={}, actor={}",
+                tenant, student.getId(), command.months(), first, first.plusMonths(command.months()).minusDays(1), actor);
     }
 
     /**

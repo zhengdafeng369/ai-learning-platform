@@ -2,6 +2,7 @@ package com.ai.learning.modules.billing;
 
 import com.ai.learning.framework.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,6 +25,7 @@ import java.util.List;
  * 本类只做编排与事务边界，具体判定在 {@code BillingEntitlements}、成员视图在 {@code BillingMembers}、
  * 到账与发放记录在 {@code BillingPayments}；权益发放的唯一事实表是 {@code t_access_payment}。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BillingService {
@@ -144,6 +146,8 @@ public class BillingService {
                     payment_required = VALUES(payment_required), trial_days = VALUES(trial_days),
                     price = VALUES(price), discount_percent = VALUES(discount_percent)
                 """, scope, audience, policy.paymentRequired(), policy.trialDays(), policy.price(), policy.discountPercent());
+        log.info("收费方案已发布 audience={}, scope={}, paymentRequired={}, trialDays={}, price={}, discount={}",
+                audience, scope, policy.paymentRequired(), policy.trialDays(), policy.price(), policy.discountPercent());
     }
 
     /**
@@ -204,6 +208,7 @@ public class BillingService {
                 ON DUPLICATE KEY UPDATE target_id = VALUES(target_id)
                 """, audience, id);
         else db.update("DELETE FROM t_access_exemption WHERE audience = ? AND target_id = ?", audience, id);
+        log.info("免收费标记已更新 audience={}, targetId={}, exempt={}, tenantId={}", audience, id, value, tenant);
     }
 
     public record Member(String id, String name, String role, String state, String source, LocalDate validUntil,
@@ -255,6 +260,7 @@ public class BillingService {
     @Transactional
     public void grantTrial(String audience, Long id, LocalDate expiresAt) {
         paymentLedger.grantTrial(audience, id, expiresAt);
+        log.info("临时试用已发放 audience={}, targetId={}, expiresAt={}", audience, id, expiresAt);
     }
 
     /**
@@ -266,6 +272,7 @@ public class BillingService {
     @Transactional
     public void revokeTrial(String audience, Long id) {
         paymentLedger.revokeTrial(audience, id);
+        log.info("临时试用已撤销 audience={}, targetId={}", audience, id);
     }
 
     /**
@@ -278,6 +285,7 @@ public class BillingService {
     @Transactional
     public void recordPayment(String audience, Long id, PaymentCommand command) {
         paymentLedger.recordPayment(audience, id, command);
+        log.info("缴费到账已登记 audience={}, targetId={}, months={}, reference={}", audience, id, command.months(), command.reference());
     }
 
     Policy rechargePolicy(RechargeService.Target target) {

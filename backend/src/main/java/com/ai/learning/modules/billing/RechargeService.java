@@ -260,7 +260,7 @@ public class RechargeService {
                 INSERT INTO t_recharge_order (id,requester_id,audience,target_id,scope_id,amount,days,reference)
                 VALUES (?,?,?,?,0,?,0,?)
                 """, id, actor, WALLET, target.id(), amount, reference);
-        log.info("机构余额充值申请已写入，orderId={}, tenantId={}", id, target.id());
+        log.info("机构余额充值申请已写入，orderId={}, tenantId={}, amount={}", id, target.id(), amount);
     }
 
     private long contactScope(Target target) {
@@ -394,7 +394,8 @@ public class RechargeService {
                 VALUES (?,'PLATFORM_STUDENT',?,?,?,?)
                 """,id,referral==null?null:referral.tenant(),referral==null?0:referral.discount(),
                 referral==null?0:referral.rebate(),referral==null?BigDecimal.ZERO:CooperationService.ratio(amount,referral.rebate()));
-        log.info("充值申请已写入，orderId={}, scope={}, audience={}, months={}", id, orderScope, target.audience(), plan.months());
+        log.info("充值申请已写入，orderId={}, scope={}, audience={}, targetId={}, months={}, amount={}",
+                id, orderScope, target.audience(), target.id(), plan.months(), amount);
     }
 
     /**
@@ -434,7 +435,10 @@ public class RechargeService {
         Locked order = orders.get(0);
         if (actor == order.requester()) throw new BusinessException("请由其他有权限的管理员审核");
         String status = decision.approve() ? "APPROVED" : "REJECTED";
-        if (status.equals(order.status())) return;
+        if (status.equals(order.status())) {
+            log.warn("充值审核重复提交，已幂等跳过 orderId={}, status={}", id, status);
+            return;
+        }
         if (!"PENDING".equals(order.status())) throw new BusinessException("充值单已处理");
         if (decision.approve()) {
             if (decision.receivedAmount() == null || order.amount().compareTo(decision.receivedAmount()) != 0)
@@ -480,6 +484,13 @@ public class RechargeService {
             }
         }
         log.info("充值审核状态已写入，orderId={}, reviewerId={}, status={}", id, actor, status);
+        if (decision.approve()) {
+            log.info("充值审核通过 orderId={}, audience={}, targetId={}, months={}, amount={}",
+                    id, order.target().audience(), order.target().id(), order.months(), order.amount());
+        } else {
+            log.warn("充值审核驳回 orderId={}, audience={}, targetId={}, amount={}",
+                    id, order.target().audience(), order.target().id(), order.amount());
+        }
     }
 
     private String clean(String value) {
