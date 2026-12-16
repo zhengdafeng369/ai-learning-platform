@@ -9,8 +9,7 @@ import {
   recordAdd,
   recordUpdate,
   recordDelete,
-  recordDetail,
-  recordStats    // 假设有统计接口，如无则移除
+  recordDetail
 } from '@/api/classRecord'
 
 // ============ 路由参数 ============
