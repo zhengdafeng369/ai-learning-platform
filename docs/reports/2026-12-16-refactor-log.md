@@ -1,0 +1,169 @@
+# 重构记账：清理无用代码 · 拆分大文件 · 补注释 · 补日志
+
+规则：每个文件一次提交，逐条记录「改前 → 改后行数、抽出内容、测试结果、提交号」，失败也记录。
+
+## 基线（2026-12-16，改动前）
+
+| 范围 | 源码 | 行数 | >500 行文件 | 有日志的类 |
+|---|---|---|---|---|
+| backend | 387 Java(main) | 34,578 | 5 | 45 / 387 |
+| admin-web | 141 ts/vue | 26,145 | 14（13 生产 + 1 测试） | — |
+| ocr-service | 129 py | 未统计 | 约 10（最大 1768） | 待统计 |
+
+质量门禁基线：
+- 后端：`./mvnw -o test` → **129 passed / 2 skipped**
+- 前端：`vue-tsc -b` 零错误、`vitest run` 全绿
+
+## 批次 A：拆分 >500 行文件
+
+### A-1 `WeeklyStudyReport.java`（后端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 803 行，单类同时承担取数、统计、编排 |
+| 改后 | 编排 335 行 + 取数 `WeeklyStudyQueries` 214 行 + 基础统计 `WeeklyStudyMetrics` 309 行 + 掌握度分析 `KnowledgeMasteryReport` 258 行 |
+| 抽出内容 | ① SQL 与行映射（subjects/answers/papers/reviewActivity/reviewEvidence/classTotals）② 分布、汇总、基线、错因、知识点对比、最近试卷对比、周趋势 ③ 薄弱知识点、掌握趋势、知识点历史、结论发现 |
+| 保持不变的对外契约 | 全部 public record 位置不变；5 参构造器签名不变；`span()` / `periodKey()` 静态方法不变；HTTP 路径与响应字段不变 |
+| 顺带清理 | 删除声明后从未使用的局部变量 `trendStart`；`WeeklyStudyReport` 中已无引用的 `db`/`fields`/`mastery` 字段改为构造器内装配 |
+| 验证 | `./mvnw -o compile` 通过；`./mvnw -o test` → **129 passed / 2 skipped**，与基线一致；`StudyPeriodTest` 2/2 通过 |
+| 提交 | 见下方提交记录 |
+
+### A-2 `CourseScheduleServiceImpl.java`（后端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 801 行 |
+| 改后 | 编排 242 行 + 只读查询 `CourseScheduleQueries` 287 行 + 实体装配 `CourseScheduleAssembler` 172 行 + 状态流转 `CourseScheduleOperations` 322 行 |
+| 抽出内容 | ① 分页/详情/名单/教师选项/可见范围 ② buildEntity、updateBasicInfo、buildClassRecord、请假名单解析 ③ 请假/调课/取消/签到/下课五个状态流转 |
+| 事务边界 | 所有 `@Transactional` 方法仍在 `CourseScheduleServiceImpl`，处理器在调用方事务内执行，边界不变 |
+| 顺带清理 | 删除 `buildClassRecord` 中查询后从未使用的 `teacher` 变量（每条上课记录白查一次用户表）；`CourseScheduleViews.emptyPageResult()` 由 private 改为包内可见，消除查询层重复实现 |
+| 验证 | `./mvnw -o test` → 129 passed / 2 skipped |
+| 提交 | `c2ca8d1` |
+
+### A-3 `admin-web/src/api/exam.ts`（前端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 729 行，94 个导出、28 个请求调用 |
+| 改后 | 出口 8 行 + `api/exam/papers.ts` 74 + `grading.ts` 112 + `questions.ts` 254 + `reports.ts` 298 |
+| 拆分方式 | 原文件保留为统一出口，`export *` 重导出 + 继续转发 `studentPage`，26 处既有 import 零改动 |
+| 一致性核验 | 拆分前后 export 行 94 → 93+1（studentPage 重导出），`request(` 调用 28 → 28，无一行函数体改动 |
+| 验证 | `vue-tsc -b` 零错误；`vitest run` 55 passed |
+| 提交 | `c2de573` |
+
+### A-4 `DocumentScanner.vue` + `layout/index.vue`（前端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 714 / 625 行 |
+| 改后 | `DocumentScanner.vue` 154 + `useDocumentScanner.ts` 587 + 3 个子组件（44/26/36）；`layout/index.vue` 415 + `LayoutAside.vue` 84 + `LayoutHeader.vue` 106 + `useLayoutNavigation.ts` 90 |
+| 关键保持 | `<keep-alive :key="user.token">` 与 `<router-view>` 原地未动；相机取景/裁边面板因依赖 DOM ref 与 pointer capture 未外移；`el-container` 补 `direction="vertical"` 以维持 Element Plus 的 is-vertical 推导结果 |
+| 验证 | vitest 55 passed；vue-tsc -b 0 错误（我独立复跑） |
+| 剩余边界 | `useDocumentScanner.ts` 587 行仍超阈值，属相机采集与检测状态机强耦合，进一步拆分需浏览器真机回归，暂列为后续项 |
+| 提交 | `cbd734e` |
+
+### A-5 `WeeklyProfile.vue`（前端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 943 行 |
+| 改后 | 父组件 115 + `useWeeklyStudy.ts` 171 + 11 个展示组件（47~121）+ `weeklyReportFormat.ts` 33 + `weekly-profile.css` 75 |
+| 关键保持 | 错题证据弹窗改用 `defineExpose(open/close)` 维持原重置时机；`viewQuestion` 仍在父级组装 router.push 参数；并发保护变量不外暴露 |
+| 已知副作用 | 11 个子组件用 `<style scoped src="../weekly-profile.css">` 共享样式，构建后 CSS 会出现 12 份带不同 scopeId 的规则（体积增加，行为不变），后续可改为全局样式类收敛 |
+| 验证 | vue-tsc -b 0 错误；vitest 55 passed（我独立复跑） |
+| 提交 | `c844ced` |
+
+## 批次 A 收尾：后端剩余 3 个文件
+
+| 文件 | 改前 | 改后 | 抽出的协作类 | 保持点 | 提交 |
+|---|---|---|---|---|---|
+| `ClassServiceImpl` | 607 | 415 | `ClassConfiguration` 180（配置保存/成员同步/费用校验，合并两处重复的 id 解析工具）、`ClassScheduling` 77（排课生成） | 5 个 `@Transactional` 方法仍在 Impl；`syncPlan → generatePlan` 自调用顺序不变 | `6424397` |
+| `PracticeController` | 587 | 315 | `PracticeUploadHandler` 162、`PracticeResultAssembler` 83、`PracticeCropFiles` 77、`PracticeFailureText` 54 | 24 条 `@*Mapping` 逐条比对一致；`upload` 的事务注解仍在 Controller；未拆多 Controller，避免重复映射风险 | `ec6136d` |
+| `BillingService` | 544 | 202 | `BillingEntitlements` 177、`BillingMembers` 156、`BillingPayments` 156 | 16 个依赖类的 public/包内签名不变；`recordPayment`/`grantTrial`/`revokeTrial` 的 `@Transactional` 留在原方法 | `bd495e0` |
+
+测试文件改动说明：`billing` 下 4 个单测仅调整 `new BillingService(...)` 的构造参数以注入新增协作者，断言与用例数未改动（129 passed / 2 skipped 与基线一致）。
+
+### A-6 `Parent.vue` + `SharedReport.vue` + `Parent.spec.ts`（前端）
+
+| 项 | 内容 |
+|---|---|
+| 改前 | 605 / 622 / 618 行 |
+| 改后 | 291 / 300 / 364 + `ParentSections.spec.ts` 178 + `parentReportFixture.ts` 124 + 4 个共享展示组件 + 4 个 composable + `parentReportFormat.ts` 152 |
+| 共享复用 | `ReportHero`/`ReportPerformanceSection`/`ReportTrendSection`/`ReportFocusCards`、`parentReportFormat.ts`、`useReportImageExport.ts` 被两个页面同时引用 |
+| 断言保护 | 拆分前 95 条 `expect` / 18 个 it → 拆分后 54+41 / 12+6，逐条照搬，无删减 |
+| 已知约束保持 | 1080 导出宽、`.exporting`/`.no-export` 临时隐藏还原、radial-gradient 换纯色、720px 下 hero 2×2 与行动卡题号换行，均原样保留 |
+| 验证 | vue-tsc -b 0 错误；vitest 55 passed（我独立复跑） |
+| 提交 | `de12e53` |
+
+### A-7 `Upload.vue` / `Correct.vue` / `StudyPlan.vue`（前端）
+
+| 文件 | 改前 | 改后 | 新增 |
+|---|---|---|---|
+| `Upload.vue` | 585 | 124 | `usePracticeUpload.ts` 347、`UploadFormDialog.vue` 193 |
+| `Correct.vue` | 559 | 160 | `useGrading.ts` 273、`QuestionCard.vue` 133、`GradingStats.vue` 80 |
+| `StudyPlan.vue` | 569 | 143 | `useStudyPlan.ts` 350、`StudyPlanList.vue` 140 |
+
+关键保持：月末回归仍单独按本月最后一周拉 `stage=monthly` 并按「日期:错题:阶段」去重；变式练习先快照 `answeredExercise` 再去重提交；难度与图形数量均 `Number()` 归一；判分弹窗仍用既有 `ManualGradeDialog`。轮询 3 秒间隔、`FormData` 字段顺序未变。
+验证：vitest 55 passed（我独立复跑）。
+提交：`9ed6594`。
+
+## 批次 D：OCR 服务注释与生产日志（不拆结构）
+
+不拆文件，避免影响已跑通的火山/千问批改链路；只补注释与日志，外部参数、提示词、返回结构、异常类型一律不动。
+
+| 文件 | 改前 | 改后 | 补充内容 | 提交 |
+|---|---|---|---|---|
+| `ocr_service.py` | 1768 | 1986 | 每页识别开始/完成（页号、题数、耗时）、Seed 无产出告警、千问兜底触发、选项转写与图形描述耗时、子进程识别超时/失败 | `19d5284` |
+| `deepseek_correction_service.py` | 987 | 1259 | `_call_deepseek` 成功/超时/HTTP/请求异常四类终态日志、各 stage 耗时、批量分类完成数 | `e02b712` |
+| `task/reference_completion.py` | 942 | 1086 | 外部抓取开始/完成（host、字节数、耗时）、http 状态/超时/页面过大告警、本地缓存命中 | `0bf233b` |
+| `independent_routes.py` | 922 | 1262 | 阿里云/百炼/百度整页与切片调用耗时、链路分发开始与完成、链路失败告警 | `0d2cf73` |
+
+验证：`py_compile` 四文件全通过；`pytest tests -q` → **220 passed / 1 skipped**（改动前后一致，我独立复跑确认）。
+脱敏：日志只记 stage/尺寸/数量/耗时，不打印 API Key、token、base64、完整证件号。
+
+## 提交记录
+
+| 序号 | 提交号 | 范围 | 门禁结果 |
+|---|---|---|---|
+| 1 | `1524934` | 拆分 WeeklyStudyReport | 后端 129 passed / 2 skipped |
+| 2 | `c2ca8d1` | 拆分 CourseScheduleServiceImpl | 后端 129 passed / 2 skipped |
+| 3 | `c2de573` | 拆分 admin-web api/exam.ts | vue-tsc 0 错误、vitest 55 passed |
+| 4 | `19d5284` | ocr_service 注释 + 日志 | pytest 220 passed / 1 skipped |
+| 5 | `e02b712` | deepseek_correction_service 注释 + 日志 | 同上 |
+| 6 | `0bf233b` | reference_completion 注释 + 日志 | 同上 |
+| 7 | `0d2cf73` | independent_routes 注释 + 日志 | 同上 |
+| 8 | `cbd734e` | 拆分 DocumentScanner + layout | vue-tsc 0 错误、vitest 55 passed |
+| 9 | `c844ced` | 拆分 WeeklyProfile | 同上 |
+| 10 | `6424397` | 拆分 ClassServiceImpl | 后端 129 passed / 2 skipped |
+| 11 | `ec6136d` | 拆分 PracticeController | 同上 |
+| 12 | `bd495e0` | 拆分 BillingService | 同上 |
+| 13 | `de12e53` | 拆分 Parent/SharedReport | vue-tsc 0 错误、vitest 55 passed |
+| 14 | `9ed6594` | 拆分 Upload/Correct/StudyPlan | 同上 |
+| 15 | `ecbb375` | 拆分 Class/Plan/学生列表/用户管理 | vue-tsc 0 错误、vitest 55 passed |
+
+### A-8 `Class.vue` / `Plan.vue` / `student/List.vue` / `system/user/index.vue`（前端）
+
+| 文件 | 改前 | 改后 | 新增 |
+|---|---|---|---|
+| `edu/Class.vue` | 545 | 223 | `useClassCourseForm` 279、`useClassList` 45、`useClassOptions` 21、`ClassDetailDialog` 39 |
+| `edu/Plan.vue` | 527 | 232 | `usePlanQuery` 151、`usePlanOperations` 137、`usePlanDetail` 40、`planShared.ts` 28 |
+| `student/List.vue` | 542 | 265 | `useStudentForm` 127、`useStudentList` 93、`useStudentAssignments` 74、`studentDisplay.ts` 22、`StudentDetailDialog` 30 |
+| `system/user/index.vue` | 508 | 203 | `useUserForm` 178、`useUserList` 146 |
+
+关键保持：学生表单仍按 12 个「学段+年级」分组单选；写入仍走原 `studentAdd/studentUpdate/classAddWithDetails`；列表数字字段 `Number()` 归一原样保留；`Plan.vue` 15s 轮询与 `onActivated/onDeactivated` 未变。
+验证：vue-tsc -b 0 错误；vitest 55 passed（我独立复跑）。
+提交：`ecbb375`。
+
+## 批次 A 完成后的体积状态（实测）
+
+- backend `src/main/java`：**已无 >500 行文件**（拆分前 5 个）。
+- admin-web `src`：生产代码仅剩 1 个 >500 行文件 —— `components/documentScanner/useDocumentScanner.ts` 587 行（相机采集与检测状态机强耦合，需浏览器真机回归后再拆）。
+- ocr-service：4 个 >1000 行文件按约定**只补注释与日志、不拆结构**，行数因注释增加而上升（见批次 D）。
+
+## 尚未完成（下一轮批次，需单独确认）
+
+1. **批次 B 死代码清理（全量）**：本轮只在拆分过程中清理了确认零引用的成员（`trendStart` 局部变量、`buildClassRecord` 里白查的教师变量、查询层重复的空分页构造、两处重复的 id 解析工具）。全仓逐模块核对未使用类/方法/导出尚未做，前端无 ESLint，需逐模块人工判定。
+2. **批次 C 注释补全（全量）**：本轮新拆出的类与 OCR 四个文件已补注释；backend 其余约 300 个类、admin-web 其余 composable 未逐一补公共 API 注释。
+3. **批次 D 日志（全量）**：后端有日志的类仍为 45 / 387，控制器入口与状态变更日志未覆盖全量；OCR 已按约定补齐关键链路。
+4. `useDocumentScanner.ts`（587 行）进一步拆分。
+5. `WeeklyProfile` 子组件共享样式导致构建后 CSS 重复 12 份，可改为全局样式收敛。
