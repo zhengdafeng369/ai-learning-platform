@@ -21,6 +21,16 @@ python main.py
 curl -fsS http://127.0.0.1:8000/health
 ```
 
+跑测试：
+
+```bash
+source .venv/bin/activate
+python -m pip install pytest      # 测试运行器不在 requirements.txt 里
+pytest                            # 由 pytest.ini 指定 testpaths=tests 与 pythonpath=.
+```
+
+注意别用系统或 conda base 的 `pytest`（Python 3.12）：那里的解释器没有 `fitz`、`paddleocr` 等锁定依赖，会报 `No module named 'fitz'`。
+
 默认监听 `127.0.0.1:8000`，开发环境可通过 `/docs` 查看请求字段。仅验证 HTTP 路由时，可用 `ENV=development OVERRIDE_ENV_SPECIFIC=false DATABASE_URL=sqlite:// python main.py` 启动。SQLite 模式会跳过后台任务扫描。
 
 依赖中的 PyMuPDF 用于在整卷批改前读取公开原版 PDF。DOCX 使用 Python 标准库解析。启用方式见 [部署文档](doc/DEPLOYMENT.md#试卷参考资料自动补全)。
