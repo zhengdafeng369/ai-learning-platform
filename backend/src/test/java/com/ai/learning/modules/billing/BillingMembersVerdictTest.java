@@ -15,8 +15,12 @@ import static org.mockito.Mockito.mock;
 
 /** 总判定必须与 access() 同序，否则机构端看到的「可用」会与实际访问权限不一致。 */
 class BillingMembersVerdictTest {
-    private final BillingService billing = new BillingService(mock(JdbcTemplate.class),
-            mock(InstitutionWallet.class), mock(CooperationService.class));
+    private final JdbcTemplate db = mock(JdbcTemplate.class);
+    private final CooperationService cooperation = mock(CooperationService.class);
+    private final BillingEntitlements entitlements = new BillingEntitlements(db, cooperation);
+    private final BillingService billing = new BillingService(db, cooperation, entitlements,
+            new BillingMembers(db, cooperation, entitlements),
+            new BillingPayments(db, mock(InstitutionWallet.class), cooperation, entitlements));
 
     private static final LocalDate TODAY = LocalDate.of(2026, 12, 16);
     private static final BillingService.Policy PAID = new BillingService.Policy(true, 30,

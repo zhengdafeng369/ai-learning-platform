@@ -21,8 +21,11 @@ import static org.mockito.Mockito.when;
 
 class BillingTrialGrantTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
-    private final BillingService billing = new BillingService(db, mock(InstitutionWallet.class),
-            mock(CooperationService.class));
+    private final CooperationService cooperation = mock(CooperationService.class);
+    private final BillingEntitlements entitlements = new BillingEntitlements(db, cooperation);
+    private final BillingService billing = new BillingService(db, cooperation, entitlements,
+            new BillingMembers(db, cooperation, entitlements),
+            new BillingPayments(db, mock(InstitutionWallet.class), cooperation, entitlements));
 
     @AfterEach
     void clearContext() {

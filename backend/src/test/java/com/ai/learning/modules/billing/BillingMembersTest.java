@@ -13,8 +13,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 /** 成员会员概览是只读接口，但仍要求管理员身份；机构管理员不能借参数查看其他机构。 */
 class BillingMembersTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
-    private final BillingService billing = new BillingService(db, mock(InstitutionWallet.class),
-            mock(CooperationService.class));
+    private final CooperationService cooperation = mock(CooperationService.class);
+    private final BillingEntitlements entitlements = new BillingEntitlements(db, cooperation);
+    private final BillingService billing = new BillingService(db, cooperation, entitlements,
+            new BillingMembers(db, cooperation, entitlements),
+            new BillingPayments(db, mock(InstitutionWallet.class), cooperation, entitlements));
 
     @AfterEach
     void clearContext() {

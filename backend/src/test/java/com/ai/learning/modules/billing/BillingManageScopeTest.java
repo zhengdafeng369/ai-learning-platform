@@ -15,8 +15,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 /** 会员收费的管理动作只归平台：机构管理员即使持有 ADMIN 角色也必须被挡在写库之前。 */
 class BillingManageScopeTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
-    private final BillingService billing = new BillingService(db, mock(InstitutionWallet.class),
-            mock(CooperationService.class));
+    private final CooperationService cooperation = mock(CooperationService.class);
+    private final BillingEntitlements entitlements = new BillingEntitlements(db, cooperation);
+    private final BillingService billing = new BillingService(db, cooperation, entitlements,
+            new BillingMembers(db, cooperation, entitlements),
+            new BillingPayments(db, mock(InstitutionWallet.class), cooperation, entitlements));
 
     @AfterEach
     void clearContext() {
