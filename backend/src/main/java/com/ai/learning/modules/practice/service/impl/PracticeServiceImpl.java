@@ -126,6 +126,9 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
         }
 
         log.info("[练习创建] 创建成功，练习ID: {}", practiceId);
+        log.info("[练习受理] practiceId={}, userId={}, status={}, 试卷图={}, 答题卡图={}", practiceId, userId,
+                practice.getStatus(), paperImages == null ? 0 : paperImages.size(),
+                answerImages == null ? 0 : answerImages.size());
         return practiceId;
     }
 
