@@ -32,6 +32,19 @@ class ClassConfiguration {
     private final UserMapper userMapper;
     private final CourseScheduleMapper courseScheduleMapper;
 
+    /**
+     * 保存班级的教师费用、成员与排课模板，是班级配置落库的唯一入口。
+     *
+     * <p>副作用按顺序发生：校验费用格式 → 同步班主任/任课教师成员关系 →
+     * 校验并同步学生（不超过名额上限）→ 回写班主任与任课教师字段 →
+     * 重建未指定具体日期的排课模板。</p>
+     *
+     * <p>成员同步为「差量」语义：未出现在提交名单中的成员置为失效并记录离班时间，
+     * 不会物理删除，以保证历史上课记录仍可追溯；请求中为 null 的名单表示不改动该角色。</p>
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 费用非法、学生超出名额、
+     *         成员不属于当前机构或账号已禁用、排课日期区间非法或缺少任课教师
+     */
     void saveClassConfiguration(StudentClass entity, ClassCreateDTO dto) {
         Long classId = entity.getId();
         Long tenantId = entity.getTenantId();

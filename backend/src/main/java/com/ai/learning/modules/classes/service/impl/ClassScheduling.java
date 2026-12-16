@@ -24,6 +24,17 @@ class ClassScheduling {
     private final CourseScheduleMapper courseScheduleMapper;
     private final ScheduleConflicts conflicts;
 
+    /**
+     * 按排课模板展开成具体日期的课次。
+     *
+     * <p>模板指 {@code plan_date} 为空的排课行，按星期匹配后从「班级开始日与今天较晚者」
+     * 逐天推进到结束日；同一「日期 + 起止时间」已存在课次时跳过，因此可重复调用做补齐。</p>
+     *
+     * <p>副作用：会向 t_course_schedule 插入新记录，状态为 0（待上课）。
+     * 本方法不开启事务，也不加锁，调用方需先持有班级行锁，否则并发生成可能重复插入。</p>
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 班级缺起止日期、无排课模板或存在排课冲突
+     */
     void generate(StudentClass cls) {
         Long classId = cls.getId();
         Set<String> existing = courseScheduleMapper.selectList(new LambdaQueryWrapper<CourseSchedule>()

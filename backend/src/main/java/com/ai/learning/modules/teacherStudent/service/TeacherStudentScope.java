@@ -6,11 +6,19 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
+/**
+ * 教师可见学生范围的计算规则，供学生名单、学情与统计类查询复用。
+ *
+ * <p>「可见」包含两条路径：有效的师生直接绑定关系，或该教师是其所在班级的
+ * 班主任/任课教师。两条路径都要求教师本人启用、学生未删除且同属一个机构，
+ * 绑定关系还需在生效时间区间内。</p>
+ */
 @Component
 @RequiredArgsConstructor
 public class TeacherStudentScope {
     private final JdbcTemplate db;
 
+    /** 可见学生条目，仅含主键与姓名。 */
     public record Student(Long id, String name) {}
 
     /** 学生名单与学情读取共用班级和直接绑定范围，每一级关联均限定在教师所属机构。 */

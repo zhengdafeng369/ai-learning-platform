@@ -34,6 +34,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
+/**
+ * 上课记录服务实现：生成记录、推进出勤状态、登记异常与课堂总结。
+ *
+ * <p>状态取值：0 待上课、1 已签到、2 已完成、3 已取消、4 请假/缺勤、6 缺勤（签到后确认未到）。
+ * 状态推进使用带状态条件的更新（{@code WHERE status <> 6}），因此并发或重复提交时
+ * 只会成功一次，其余请求收到业务异常，不会覆盖终态。</p>
+ *
+ * <p>可见性：平台管理员可跨机构；机构管理员限本租户；教师限本人授课记录；
+ * 学生限本人记录。校验统一在 {@code allowsLesson} 内完成。</p>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -48,6 +58,7 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     private final com.ai.learning.modules.teacherStudent.service.StaffAccess staffAccess;
 
     // ==================== 分页查询 ====================
+    /** 教师自动收窄到本人记录，非教师身份强制管理员校验；班级与教师名按批量查询回填。 */
     @Override
     public PageResult<ClassRecordVO> pageQuery(Integer pageNum, Integer pageSize, Long classId, Integer status, Long scheduleId) {
         boolean teacher = "TEACHER".equals(TenantContext.getTenantName());
@@ -131,6 +142,11 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 生成上课记录 ====================
+    /**
+     * 按排课为该班全部在读学生逐个建记录，状态初始化为 0（待上课）。
+     *
+     * <p>仅管理员可调用，班级学生为空时抛业务异常。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void createRecordsFromSchedule(Long scheduleId, LocalDate courseDate) {
@@ -169,11 +185,13 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 签到 ====================
+    /** 签到：置为 1 并记录实际开始时间，缺勤记录会被拒绝更新。 */
     @Override
     public void sign(Long id) {
         updateStatus(id, 1, "SIGN", "签到", null);
     }
 
+    /** 登记缺勤：仅允许从已签到（1）改为缺勤（6），重复登记幂等返回。 */
     @Override
     public void recordAbsence(Long id) {
         ClassRecord record = requireRecord(id, false);
@@ -188,6 +206,7 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 完成课程 ====================
+    /** 下课：置为 2 并写入实际结束时间与课堂表现，缺勤记录不能完成。 */
     @Override
     public void complete(Long id, String performance, Integer homeworkDone) {
         ClassRecord r = requireRecord(id, false);
@@ -203,18 +222,25 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 取消课程 ====================
+    /** 取消课次（状态 3），仅管理员可执行，必须提供原因。 */
     @Override
     public void cancel(Long id, String reason) {
         updateStatus(id, 3, "CANCEL", reason, "课程取消");
     }
 
     // ==================== 学生请假 ====================
+    /** 学生本人请假（状态 4），无需管理员权限，记录会参与课时与薪资口径。 */
     @Override
     public void leave(Long id, String reason) {
         updateStatus(id, 4, "LEAVE", reason, "学生请假");
     }
 
     // ==================== 调课 ====================
+    /**
+     * 调课：保存原值快照后覆盖日期、时间、教师与教室，并记录调课原因。
+     *
+     * <p>仅管理员可执行；更换的教师必须属于该记录所在机构。</p>
+     */
     @Override
     public void reschedule(Long id, LocalDate newDate, String newStartTime, String newEndTime,
                            Long newTeacherId, String newClassroom, String reason) {
@@ -242,6 +268,11 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 保存课程总结 ====================
+    /**
+     * 保存课次课堂总结：按 {@code scheduleId + tenantId + courseDate} 唯一，存在则覆盖。
+     *
+     * <p>会校验传入的班级与排课计划一致，避免把总结写到错误班级。</p>
+     */
     @Override
     public void saveSummary(Long scheduleId, Long classId, LocalDate courseDate,
                             String teachingSummary, String homeworkAssigned, String teacherRemark) {
@@ -273,6 +304,7 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 批量插入 ====================
+    /** 批量插入，缺失租户的记录按当前上下文补齐后在单事务内保存。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void batchInsert(List<ClassRecord> records) {
@@ -283,6 +315,11 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
     }
 
     // ==================== 更新缺勤状态 ====================
+    /**
+     * 把指定课次下这些学生的已签到记录批量改为请假/缺勤（状态 4）。
+     *
+     * <p>只更新状态为 1 的记录，已完成或已取消的不受影响，因此可用于签到后补登记请假。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateAbsentStatus(Long scheduleId, Set<Long> studentIds) {
@@ -297,6 +334,7 @@ public class ClassRecordServiceImpl extends ServiceImpl<ClassRecordMapper, Class
         log.info("[缺勤更新] 课程计划 {} 更新 {} 条记录为缺勤状态", scheduleId, studentIds.size());
     }
 
+    /** 上课记录详情，会先做可见性校验再回填班级、教师名与课时长度。 */
     @Override
     public ClassRecordVO getDetail(Long id) {
         return convertToVO(requireRecord(id, false));

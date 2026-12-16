@@ -7,6 +7,12 @@ import lombok.Data;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * 班级列表的查询条件，继承 {@link BaseQuery} 的分页参数。
+ *
+ * <p>字段基本与班级实体对齐，空值表示不参与筛选；{@code tenantId} 实际由
+ * 框架上下文注入，前端传入不会越权查询其他机构。</p>
+ */
 @Data
 @Schema(description = "班级信息表查询对象")
 public class ClassQuery extends BaseQuery {

@@ -6,6 +6,11 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 课程学生关联（t_course_student）的传输对象，描述学生报名某门课程的关系。
+ *
+ * <p>课次级的出勤与请假由排课/上课记录维护，本对象只承载报名关系与费用信息。</p>
+ */
 @Data
 @Schema(description = "课程学生关联表DTO")
 public class CourseStudentDTO {

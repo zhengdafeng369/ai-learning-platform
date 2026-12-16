@@ -20,6 +20,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+/**
+ * 教师课时薪资的月度核算与结算。
+ *
+ * <p>薪酬口径 = 底薪 + 按课次费率汇总的课时费。数据来源分两类：未结算月份实时
+ * 汇总已完成课次（{@link PayrollLessons#COMPLETED_UNPAID}），已结算月份读取结算快照
+ * （t_teacher_monthly_settlement / t_teacher_settlement_lesson），因此历史金额不会
+ * 因后续改课而漂移。</p>
+ *
+ * <p>结算约束：仅管理员可操作；必须在结算月最后一天之后执行；结算前会校验该教师
+ * 当月不存在待处理课次（状态 0/1/3）；带 {@code expectedTotal} 时做乐观金额校验，
+ * 防止前端数据过期重复结算。写库前统一用 {@link ScheduleConflicts#lockTenant(Long)}
+ * 串行化同租户结算。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class MonthlyTeachingPayroll {
@@ -29,8 +42,19 @@ public class MonthlyTeachingPayroll {
     private final StaffAccess access;
     private final ScheduleConflicts conflicts;
 
+    /** 结算明细中的单节课次，{@code rate} 为该课次计费费率。 */
     public record Lesson(String scheduleId, LocalDate date, String courseName, BigDecimal rate) {}
+
+    /** 按费率聚合的小计，用于前端展示「同价课次 × 数量 = 小计」。 */
     public record RateGroup(BigDecimal rate, long quantity, BigDecimal subtotal) {}
+
+    /**
+     * 结算列表行，一行对应一名教师在该月的工资单。
+     *
+     * @param settledAt       非空表示该月已结算，此时金额取自快照
+     * @param canSettle       当前是否允许结算（未结算、月份已结束、无待处理课次）
+     * @param hasLessonDetails 明细是否完整；为 false 时前端不应展示课次明细
+     */
     public record Salary(String teacherId, String teacherName, String tenantName, int courseCount, BigDecimal baseSalary,
                          BigDecimal courseSalary, BigDecimal totalSalary, LocalDateTime settledAt, boolean canSettle,
                          boolean hasLessonDetails, List<RateGroup> rateGroups, List<Lesson> lessons) {}
@@ -40,6 +64,15 @@ public class MonthlyTeachingPayroll {
 
     private record RangeTotal(long teacherId, int count, BigDecimal base, BigDecimal course, LocalDateTime settledAt) {}
 
+    /**
+     * 月度工资单，按教师逐行返回本月待结算或已结算的金额。
+     *
+     * <p>只读不写库。区间结算（t_teacher_range_settlement）产生的记录会并入同一张
+     * 工资单一起展示，避免同一教师同一月出现两条互不相识的金额。</p>
+     *
+     * @param month 结算月份，格式 yyyy-MM
+     * @throws com.ai.learning.framework.exception.BusinessException 非管理员或月份格式非法
+     */
     @Transactional(readOnly = true)
     public List<Salary> statement(String month) {
         access.requireAdmin();
@@ -166,11 +199,23 @@ public class MonthlyTeachingPayroll {
         }, params);
     }
 
+    /** 不校验预期金额的月度结算，等价于 {@code settle(month, teacherId, null)}。 */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void settle(String month, Long teacherId) {
         settle(month, teacherId, null);
     }
 
+    /**
+     * 结算指定教师某个月的课时薪资，并写入月度结算与课次快照。
+     *
+     * <p>流程：校验管理员与目标教师归属 → 校验月份已结束 → 租户锁串行化 →
+     * 重算工资单并做幂等（已结算直接返回）与区间结算互斥检查 → 乐观金额校验 →
+     * 写入两张结算表。</p>
+     *
+     * @param expectedTotal 前端确认的合计金额，可空；非空时必须与重算结果一致
+     * @throws com.ai.learning.framework.exception.BusinessException 月份未结束、该月已有区间结算、
+     *         仍有待处理课次无工资可结、或金额已变化
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void settle(String month, Long teacherId, BigDecimal expectedTotal) {
         access.requireAdmin();
@@ -210,6 +255,14 @@ public class MonthlyTeachingPayroll {
                 Long.valueOf(lesson.scheduleId()), lesson.date(), lesson.courseName(), lesson.rate()}).toList());
     }
 
+    /**
+     * 校验指定课次所在月份尚未结算，供签到/下课等状态变更前调用。
+     *
+     * <p>已结算月份的课次不能再被确认完成，否则会造成已发工资与课时记录不一致。</p>
+     *
+     * @param date 课次日期，内部按当月 1 日匹配结算记录
+     * @throws com.ai.learning.framework.exception.BusinessException 该月已结算
+     */
     public void requireOpen(Long tenant, Long teacher, LocalDate date) {
         if (db.queryForObject("""
                 SELECT COUNT(*) FROM t_teacher_monthly_settlement

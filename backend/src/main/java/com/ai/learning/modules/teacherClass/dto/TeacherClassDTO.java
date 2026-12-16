@@ -6,6 +6,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 教师与班级关系（t_teacher_class）的传输对象。
+ *
+ * <p>描述一名教师在某个班级中的角色（主讲/班主任/助教/代课）与任职状态；
+ * 「退出班级」通过 {@code status} 置 0 并记录 {@code leaveTime} 表达，不物理删除。</p>
+ */
 @Data
 @Schema(description = "老师与班级关系表DTO")
 public class TeacherClassDTO {

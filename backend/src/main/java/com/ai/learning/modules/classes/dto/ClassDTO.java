@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDate;
 
+/**
+ * 班级信息（t_class）的传输对象，主要用于列表与详情展示。
+ *
+ * <p>写操作请使用 {@link ClassCreateDTO}，它额外承载成员与排课规则；
+ * 本对象中的 {@code tenantId} 由服务端按当前上下文赋值，前端传入不生效。</p>
+ */
 @Data
 @Schema(description = "班级信息表DTO")
 public class ClassDTO {

@@ -12,6 +12,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 课程考勤记录接口，路由前缀 {@code /attendanceRecord}。
+ *
+ * <p>提供基础 CRUD 并直接透传 MyBatis-Plus 的 save/update/remove，不做租户与角色校验。
+ * 签到、请假等实际考勤流程以上课记录模块为准，本接口只用于维护考勤明细表本身。</p>
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/attendanceRecord")

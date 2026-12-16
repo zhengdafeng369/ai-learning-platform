@@ -8,6 +8,12 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * 课程主数据的分页查询条件，继承 {@link BaseQuery} 的分页参数。
+ *
+ * <p>字段与 {@link com.ai.learning.modules.course.dto.CourseDTO} 基本对齐，
+ * 供列表检索使用；空字段表示不参与筛选，机构维度由框架上下文注入。</p>
+ */
 @Data
 @Schema(description = "课程信息表查询对象")
 public class CourseQuery extends BaseQuery {

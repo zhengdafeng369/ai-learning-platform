@@ -12,6 +12,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 教师与学生关系接口，路由前缀 {@code /teacherStudent}。
+ *
+ * <p>提供基础 CRUD，直接透传 MyBatis-Plus 的 save/update/remove；
+ * 业务上的师生绑定请使用学生模块的分配接口（会校验同机构与启用状态），
+ * 本控制器不做租户与角色校验。</p>
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/teacherStudent")

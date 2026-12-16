@@ -7,6 +7,11 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 课程学生关联的查询条件，继承 {@link BaseQuery} 的分页参数。
+ *
+ * <p>空字段表示不参与筛选，机构维度由服务端上下文限定。</p>
+ */
 @Data
 @Schema(description = "课程学生关联表查询对象")
 public class CourseStudentQuery extends BaseQuery {

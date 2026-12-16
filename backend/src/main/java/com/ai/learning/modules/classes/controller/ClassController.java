@@ -18,6 +18,15 @@ import org.springframework.web.bind.annotation.*;
 import javax.validation.Valid;
 import java.util.List;
 
+/**
+ * 班级管理接口，路由前缀 {@code /api/student/class}。
+ *
+ * <p>提供班级列表、详情、增删改、学生名单、排课预查与计划生成。控制器只负责
+ * 参数绑定与日志，租户隔离、成员同步与排课冲突校验全部在 {@link ClassService}。</p>
+ *
+ * <p>路径中同时存在 {@code /{id}} 与固定路径（如 {@code /list}、{@code /page}），
+ * 新增子路径时注意避免被 {@code /{id}} 抢先匹配。</p>
+ */
 @Slf4j
 @RestController
 @RequiredArgsConstructor
@@ -28,6 +37,7 @@ public class ClassController extends BaseController {
     private final ClassService classService;
 
 
+    /** 班级学生名单，供点名与上课记录页使用。 */
     @GetMapping("/{classId}/students")
     public Result<List<ClassStudentVO>> getClassStudents(@PathVariable Long classId) {
         List<ClassStudentVO> students = classService.getClassStudents(classId);
@@ -64,6 +74,7 @@ public class ClassController extends BaseController {
         return success();
     }
 
+    /** 排课预查：保存前返回教室占用与学生时间冲突提示，只读不写库。 */
     @PostMapping("/schedule-preview")
     @Operation(summary = "预查教室占用和学生课时冲突")
     public Result<ScheduleConflicts.Preview> previewSchedule(
@@ -111,6 +122,7 @@ public class ClassController extends BaseController {
         return success(vo);
     }
 
+    /** 按班级已配置的每周时段补齐上课计划，可重复调用且不会重复生成课次。 */
     @PostMapping("/{id}/generate-plan")
     @Operation(summary = "生成上课计划")
     public Result<Void> generatePlan(@PathVariable Long id) {

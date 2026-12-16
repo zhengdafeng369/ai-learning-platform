@@ -7,6 +7,20 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * 上课记录实体，对应 t_class_record，按「课次 × 学生」一条记录。
+ *
+ * <p>{@code status} 用于区分出勤结果（正常上课、请假、缺席等），只有正常完成的记录
+ * 才计入课时与教师薪资；{@code deleted} 为逻辑删除标记，统计类查询必须过滤。</p>
+ *
+ * <p>调课快照字段（{@code originalDate}/{@code originalStartTime}/{@code originalEndTime}/
+ * {@code originalTeacherId}/{@code originalClassroom}）与操作字段
+ * （{@code operateType}/{@code operateReason}/{@code rescheduleReason} 等）
+ * 记录变更前状态与变更原因，用于追溯，不要在普通编辑中覆盖。</p>
+ *
+ * <p>{@code planDate}/{@code courseName}/{@code hourlyRate} 是冗余快照，
+ * 保证课次被调整后历史记录仍可独立核算。</p>
+ */
 @Data
 @TableName("t_class_record")
 public class ClassRecord {

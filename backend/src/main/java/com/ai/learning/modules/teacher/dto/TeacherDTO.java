@@ -12,6 +12,14 @@ import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.Pattern;
 import javax.validation.constraints.Size;
 
+/**
+ * 教师新增/编辑请求体，账号信息与教师档案（{@code teacherInfo}）合并提交。
+ *
+ * <p>{@code id} 为空表示新增，此时 {@code password} 必填；非空表示编辑，密码不在此处修改。
+ * 手机号、邮箱、身份证与学科除注解校验外，服务端还会做一次规范化与唯一性校验。</p>
+ *
+ * <p>{@code tenantId} 仅在平台管理员跨机构创建时有意义，机构账号会被强制改回自身机构。</p>
+ */
 @Data
 @Schema(description = "教师新增/编辑请求")
 public class TeacherDTO {

@@ -11,16 +11,42 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.util.List;
 
+/**
+ * 课时历史只读查询：我的课表、机构课时流水与教师授课记录。
+ *
+ * <p>数据范围按角色收窄：教师只看自己的课，学生只看自己参与（报班或在请假名单中）
+ * 的课，机构管理员按 tenant_id 看本机构全部已完成课次。查询一律过滤
+ * {@code deleted = 0}，日期区间校验最长一年，超出抛业务异常。</p>
+ *
+ * <p>本类不写库、不开事务，也不生成上课记录；签到、下课等状态推进在
+ * {@code CourseScheduleOperations} / {@code ClassRecordService}。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class LessonHistory {
     private final JdbcTemplate db;
     private final StaffAccess access;
 
+    /**
+     * 单节课时条目。
+     *
+     * @param status          排课状态，0 待上课 / 1 已签到 / 2 已取消 / 3 旧待定 / 4 已完成
+     * @param onLeave         当前学生视角是否已登记请假
+     * @param leaveCount      该课次的请假人数，教师视角才有意义
+     * @param canRequestLeave 当前学生是否还能对该课次发起请假
+     */
     public record Lesson(String id, String courseName, String teacherName, LocalDate date,
                          String startTime, String endTime, String classroom, int status,
                          boolean onLeave, int leaveCount, boolean canRequestLeave) {}
 
+    /**
+     * 当前登录账号的个人课表。
+     *
+     * @param from    起始日期，不可为空
+     * @param to      结束日期，不可为空且不早于起始日，跨度不超过一年
+     * @param history true 只看已完成课次，false 看进行中与待上课（教师视角）
+     * @throws com.ai.learning.framework.exception.BusinessException 角色非教师/学生，或日期区间非法
+     */
     public List<Lesson> mine(LocalDate from, LocalDate to, boolean history) {
         validateRange(from, to);
         Long tenant = access.tenant();
@@ -45,14 +71,31 @@ public class LessonHistory {
                 """, tenant, tenant, from, to, user, user, user, user);
     }
 
+    /**
+     * 机构维度课时流水，仅统计状态 4（已完成）的课次。
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 非管理员调用或日期区间非法
+     */
     public List<Lesson> institution(LocalDate from, LocalDate to) {
         access.requireAdmin();
         validateRange(from, to);
         return lessons(null, " AND s.status = 4 ", access.readTenant(), access.readTenant(), from, to);
     }
 
+    /** 授课记录查询结果，回显实际生效的日期区间，便于前端同步筛选条件。 */
     public record TeachingRecords(LocalDate from, LocalDate to, List<Lesson> lessons) {}
 
+    /**
+     * 教师授课记录明细。
+     *
+     * <p>身份决定数据范围：机构管理员必须传 {@code teacherId} 并核对目标教师归属；
+     * 教师身份忽略该参数，强制查本人。未传日期时默认取最近一个授课月份。</p>
+     *
+     * @param teacherId 目标教师，仅管理员需要传
+     * @param from      起始日期，可空；与 to 同为 null 时自动推断
+     * @param to        结束日期，可空
+     * @throws com.ai.learning.framework.exception.BusinessException 角色不允许、目标教师不存在或日期区间非法
+     */
     public TeachingRecords teachingRecords(Long teacherId, LocalDate from, LocalDate to) {
         Long teacher;
         Long tenant;

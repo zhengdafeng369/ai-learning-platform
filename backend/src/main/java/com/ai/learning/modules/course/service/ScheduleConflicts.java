@@ -18,6 +18,16 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
+/**
+ * 排课冲突检测与租户级并发锁，被排课、班级排期与薪资结算共同复用。
+ *
+ * <p>冲突判定按「同一天 + 时间段重叠 + 共享参与者」三要素：参与者取班级在读学生
+ * 加单学生快照，并剔除已请假学生；同一教师冲突或存在共享学生即视为冲突。
+ * 只把状态 0/1 且未过期的课次视为有效占用，已取消与已完成不参与比较。</p>
+ *
+ * <p>{@link #lockTenant(Long)} 是写排课前的统一入口，通过 {@code SELECT ... FOR UPDATE}
+ * 锁租户行来串行化同机构的排课与结算操作，必须在事务内调用，否则锁立即释放。</p>
+ */
 @Component
 @RequiredArgsConstructor
 public class ScheduleConflicts {
@@ -26,12 +36,24 @@ public class ScheduleConflicts {
     private final JdbcTemplate db;
     private final TeacherAvailability availability;
 
+    /**
+     * 对租户行加排他锁，作为同机构排课/结算的串行化点。
+     *
+     * <p>必须在已有事务中调用，锁在事务结束时释放；非事务调用只做存在性检查。</p>
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 租户为空或不存在
+     */
     public void lockTenant(Long tenant) {
         if (tenant == null || db.queryForList("SELECT id FROM t_tenant WHERE id = ? FOR UPDATE", Long.class, tenant).isEmpty()) {
             throw new BusinessException("未找到课程所属机构");
         }
     }
 
+    /**
+     * 班级维度的整体冲突检查：把该班现有全部有效课次互相比对一遍。
+     *
+     * <p>用于批量排期后的一致性校验，比逐条 {@link #check(CourseSchedule)} 更全面但更重。</p>
+     */
     public void checkClass(Long classId, Long tenant) {
         List<CourseSchedule> active = active(tenant);
         var rosters = new java.util.HashMap<Long, List<Long>>();
@@ -41,10 +63,21 @@ public class ScheduleConflicts {
         }
     }
 
+    /**
+     * 单个课次的冲突检查：时间合法性、教师可用时段与教师/学生时间冲突。
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 起止时间非法、超出教师可用时段或与他人冲突
+     */
     public void check(CourseSchedule candidate) {
         check(candidate, active(candidate.getTenantId()), new java.util.HashMap<>(), new java.util.HashMap<>());
     }
 
+    /**
+     * 保存前的冲突预查结果。
+     *
+     * @param room     首个冲突的教室提示文案，无冲突为 null
+     * @param students 冲突学生提示文案列表，可直接展示给前端
+     */
     public record Preview(String room, List<String> students) {}
 
     /** 预查只读课表，使用和保存校验一致的日期、时段及请假规则。 */

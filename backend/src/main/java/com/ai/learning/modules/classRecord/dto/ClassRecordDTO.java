@@ -5,6 +5,16 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 上课记录（t_class_record）的提交对象，用于签到、下课与课堂反馈维护。
+ *
+ * <p>一次上课对应「一个课次 × 一名学生」的记录，因此 {@code scheduleId} 是核心关联键；
+ * 实际上下课时间用于计算课时与教师薪资，{@code actualDuration} 为分钟数，
+ * 若非空会覆盖由时间差推算的结果。</p>
+ *
+ * <p>AI 与录播相关字段（{@code aiAnalysisStatus}/{@code recordingUrl}/{@code attachmentUrl}）
+ * 仅作存储与展示，状态流转不依赖它们。</p>
+ */
 @Data
 @Schema(description = "上课记录表DTO")
 public class ClassRecordDTO {

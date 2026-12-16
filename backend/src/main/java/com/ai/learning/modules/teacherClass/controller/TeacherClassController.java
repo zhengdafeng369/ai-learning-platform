@@ -11,6 +11,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 教师与班级关系接口，路由前缀 {@code /teacherClass}。
+ *
+ * <p>当前仅开放详情与删除，新增/修改为占位实现（未调用 Service）；
+ * 教师在班级中的实际关系通过班级模块的成员同步维护，不要依赖这里的 add/update。</p>
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/teacherClass")

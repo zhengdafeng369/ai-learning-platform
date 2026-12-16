@@ -36,6 +36,19 @@ import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
+/**
+ * 班级服务实现：编排权限校验、租户隔离、成员/排课同步与事务边界。
+ *
+ * <p>拆分说明：成员与费用落库在 {@link ClassConfiguration}，按模板展开课次在
+ * {@link ClassScheduling}。本类保留全部 {@code @Transactional} 方法，事务边界与
+ * 拆分前一致。</p>
+ *
+ * <p>并发约定：写班级前统一调用 {@code lockClass}（先租户分布式锁再
+ * {@code SELECT ... FOR UPDATE}），保证同一班级的成员同步与排课生成不会互相穿插。</p>
+ *
+ * <p>可见范围：管理员按租户看全部；教师只能看自己担任班主任或任课教师的班级，
+ * 其余请求按「班级不存在」处理，不泄露存在性。</p>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -51,6 +64,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
     private final ClassScheduling scheduling;
 
 
+    /** 班级学生名单：先做可见范围校验，再取在读学生并按 userId 去重。 */
     @Override
     public List<ClassStudentVO> getClassStudents(Long classId) {
         requireScopedClass(classId, false);
@@ -85,6 +99,11 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
     }
     // ==================== 新建班级课程 ====================
 
+    /**
+     * 新建班级（或带 id 时复用为更新）：唯一入口同时写入班级、成员与排课模板。
+     *
+     * <p>任课教师与单节课费必填；新建时先校验年级与同名班级，再锁定租户串行化写入。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addClassWithDetails(ClassCreateDTO dto) {
@@ -118,6 +137,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         syncPlan(entity, dto);
     }
 
+    /** 更新班级：先取班级行锁，只覆盖请求中非空的字段，再同步成员与排课。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateClassWithDetails(ClassCreateDTO dto) {
@@ -140,6 +160,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         syncPlan(entity, dto);
     }
 
+    /** 排课预查：只读，班级已存在时按其所属机构校验，否则从任课教师推导租户。 */
     @Override
     public ScheduleConflicts.Preview previewSchedule(ClassCreateDTO dto) {
         staffAccess.requireAdmin();
@@ -226,6 +247,11 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
 
     // ==================== 删除班级 ====================
 
+    /**
+     * 删除班级：有上课记录时直接拒绝，否则连同排课与成员关系一并清理。
+     *
+     * <p>删除顺序为排课 → 成员关系 → 班级主体（逻辑删除），整个过程在同一事务内。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteClass(Long id) {
@@ -252,6 +278,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
 
     // ==================== 详情 ====================
 
+    /** 班级详情：成员按角色分组回填姓名，排课模板转换成每周时段返回。 */
     @Override
     public ClassVO getDetail(Long id) {
         StudentClass entity = requireScopedClass(id, false);
@@ -329,6 +356,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
 
     // ==================== 基础查询 ====================
 
+    /** 班级名称下拉：只取正常状态班级，平台管理员看全量，机构账号按租户与教师可见范围过滤。 */
     @Override
     public List<String> getClassNameList() {
         Long tenantId = TenantContext.getTenantId();
@@ -341,6 +369,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
                 .stream().map(StudentClass::getClassName).distinct().collect(Collectors.toList());
     }
 
+    /** 班级分页：年级编码会先归一化，教师身份自动收窄到本人所带班级。 */
     @Override
     public PageResult<StudentClass> pageQuery(Integer pageNum, Integer pageSize, String className, String gradeCode, Integer status) {
         String grade = GradeCatalog.normalize(gradeCode);
@@ -359,6 +388,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         return r;
     }
 
+    /** 生成上课计划：先取班级行锁再展开模板，避免并发生成重复课次。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void generatePlan(Long classId) {
@@ -369,6 +399,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
 
 
 
+    /** 新增班级主体（简单版）：只写班级表，不创建成员与排课。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addClass(StudentClass entity) {
@@ -383,6 +414,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         this.save(entity);
     }
 
+    /** 不带筛选条件的班级分页，等价于全部条件为 null 的重载。 */
     public PageResult<StudentClass> pageQuery(Integer pageNum, Integer pageSize) {
         return pageQuery(pageNum, pageSize, null, null, null);
     }

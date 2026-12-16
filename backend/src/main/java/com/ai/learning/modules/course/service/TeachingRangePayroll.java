@@ -19,6 +19,19 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
+/**
+ * 教师按「任意日期区间」结算课时薪资，用于补发、离职结算等非整月场景。
+ *
+ * <p>与 {@link MonthlyTeachingPayroll} 的区别：月度结算是自然月快照，本类按
+ * 上次结算截止日到指定截止日的连续区间计算，并允许一个月份只发一次底薪
+ * （同月已发过底薪则本次只结算课时费）。所有计算都基于
+ * {@link PayrollLessons#COMPLETED_UNPAID}，已结算课次不会重复计费。</p>
+ *
+ * <p>结算前必须先调用 {@link #preview(Long, LocalDate)} 取得 {@code key}
+ * （区间 + 金额 + 课次明细的 SHA-256 指纹），提交时校验该指纹以发现页面数据过期；
+ * 写库前用 {@link ScheduleConflicts#lockTenant(Long)} 串行化，且对相同
+ * {@code previewKey} 做幂等返回。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class TeachingRangePayroll {
@@ -27,13 +40,36 @@ public class TeachingRangePayroll {
     private final StaffAccess access;
     private final ScheduleConflicts conflicts;
 
+    /** 一条已保存的区间结算记录，用于结算页历史列表。 */
     public record SavedRange(LocalDate startDate, LocalDate endDate, int courseCount, BigDecimal baseSalary,
                              BigDecimal courseSalary, LocalDateTime settledAt) {}
+
+    /**
+     * 区间结算上下文。
+     *
+     * @param previousEndDate        上次结算截止日，为空表示首次结算
+     * @param startDate              本次结算起始日（上次截止日次日，或首节课日期）
+     * @param maxEndDate             可选的最大截止日，即今天
+     * @param configuredBaseSalary   教师档案中配置的底薪
+     * @param history                历史区间结算记录，按截止日倒序
+     */
     public record Context(LocalDate previousEndDate, LocalDate startDate, LocalDate maxEndDate, BigDecimal configuredBaseSalary, List<SavedRange> history) {}
+
+    /**
+     * 区间结算试算结果，只读不写库。
+     *
+     * @param baseAlreadyPaid 该截止日所在月份是否已发过底薪，true 时 {@code baseSalary} 为 0
+     * @param key             结算指纹，提交时原样回传用于乐观校验
+     */
     public record Preview(LocalDate startDate, LocalDate endDate, BigDecimal baseSalary, BigDecimal courseSalary,
                           BigDecimal totalSalary, BigDecimal configuredBaseSalary, boolean baseAlreadyPaid,
                           List<MonthlyTeachingPayroll.Lesson> lessons, String key) {}
 
+    /**
+     * 读取结算上下文，用于初始化区间结算页面。
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 非管理员或教师不存在/跨机构
+     */
     @Transactional(readOnly = true)
     public Context context(Long teacher) {
         long tenant = tenantFor(teacher);
@@ -48,11 +84,26 @@ public class TeachingRangePayroll {
         return new Context(last, startDate(tenant, teacher, last), LocalDate.now(ZONE), configuredBaseSalary(tenant, teacher), history);
     }
 
+    /**
+     * 区间结算试算，不写库。
+     *
+     * @param end 结算截止日，必须落在结算起始日与今天之间
+     * @throws com.ai.learning.framework.exception.BusinessException 截止日越界或非管理员
+     */
     @Transactional(readOnly = true)
     public Preview preview(Long teacher, LocalDate end) {
         return calculate(tenantFor(teacher), teacher, end);
     }
 
+    /**
+     * 确认区间结算并写入结算主表与课次明细。
+     *
+     * <p>幂等规则：若该截止日已存在结算且指纹一致，直接返回成功；
+     * 指纹不一致说明期间数据变化，拒绝执行并提示重新预览。</p>
+     *
+     * @param expectedKey 预览接口返回的 {@code key}
+     * @throws com.ai.learning.framework.exception.BusinessException 指纹不匹配或区间内无已完成未结算课次
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void settle(Long teacher, LocalDate end, String expectedKey) {
         long tenant = tenantFor(teacher);

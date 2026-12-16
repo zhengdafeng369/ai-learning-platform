@@ -6,6 +6,13 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
+/**
+ * 课程主数据（t_course）的传输对象，课程列表与编辑表单共用。
+ *
+ * <p>字段既作入参也作出参，因此不在此处做必填校验，校验发生在 Service 层；
+ * 与排课 {@link CourseScheduleDTO} 的区别是：本对象描述「课程品类」，
+ * 不带具体上课时间，机构隔离由 Service 按当前租户写入 tenant_id。</p>
+ */
 @Data
 @Schema(description = "课程信息表DTO")
 public class CourseDTO {

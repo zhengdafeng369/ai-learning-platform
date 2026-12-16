@@ -6,6 +6,15 @@ import lombok.Data;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * 上课记录视图，列表与详情接口共用。
+ *
+ * <p>字段名与实体不完全一致：{@code content} 对应教学总结、{@code homework} 对应布置作业、
+ * {@code remark} 对应教师备注，新增字段时请保持这层映射关系，避免前端改造成本。</p>
+ *
+ * <p>{@code duration} 是按起止时间推算的课时（小时），不是数据库字段，
+ * 与 {@code actualDuration}（分钟）口径不同。</p>
+ */
 @Data
 public class ClassRecordVO {
     private Long id;

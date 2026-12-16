@@ -5,6 +5,14 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 教师与学生关系（t_teacher_student）的传输对象。
+ *
+ * <p>同一对师生在不同科目或班级下可以是多条记录；{@code subjectCode} 为 GENERAL
+ * 且 {@code classCode} 为空时表示机构内的通用直接绑定，这也是当前分配功能使用的形态。</p>
+ *
+ * <p>关系结束用 {@code bindStatus = 0} 加 {@code endTime} 表达，保留历史以便统计课时。</p>
+ */
 @Data
 @Schema(description = "老师与学生关系表DTO")
 public class TeacherStudentDTO {

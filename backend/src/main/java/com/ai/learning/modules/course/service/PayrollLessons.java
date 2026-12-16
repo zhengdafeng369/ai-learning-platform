@@ -1,5 +1,14 @@
 package com.ai.learning.modules.course.service;
 
+/**
+ * 待结算课次 SQL 的唯一来源，仅包内可见，避免各处自行拼装口径不一致。
+ *
+ * <p>{@link #COMPLETED_UNPAID} 抽取「已完成但仍未进入任何结算」的课次：
+ * 同时排除区间结算（t_teacher_range_settlement_lesson）、旧版逐课结算
+ * （t_teacher_settlement_lesson）以及已整月结算且带明细的历史月份，
+ * 防止同一课次被重复计薪。计费日期优先取实际上课时间，兼容老数据缺失的
+ * 情况，费率取上课记录费率、排课费率、0 依次兜底。</p>
+ */
 final class PayrollLessons {
     private PayrollLessons() {}
 

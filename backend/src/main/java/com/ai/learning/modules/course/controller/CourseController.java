@@ -11,6 +11,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 课程主数据接口，路由前缀 {@code /course}。
+ *
+ * <p>当前仅开放详情与删除，新增/修改为占位实现（未调用 Service），
+ * 真正的课程维护入口在班级与排课模块，请不要依赖这里的 add/update。</p>
+ *
+ * <p>租户隔离由 Service 与框架上下文完成，控制器不做额外权限判断。</p>
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/course")

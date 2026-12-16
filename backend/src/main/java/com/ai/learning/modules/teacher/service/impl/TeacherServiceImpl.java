@@ -28,6 +28,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * 教师管理实现：账号表（t_user）与教师档案表（t_teacher_info）的双写与统计聚合。
+ *
+ * <p>「删除」是状态置为 2（离职/停用）而非物理删除，删除后不允许再编辑或重置密码；
+ * 列表查询有意保留已离职教师并排在末尾，以便追溯历史课时。</p>
+ *
+ * <p>统计口径：学生数合并了师生绑定、班级成员与排课三种来源并去重；课时数取
+ * 已完成排课（状态 4）与无排课关联的已完成上课记录，避免同一次课重复计数。
+ * 所有查询都带租户条件，管理员也只能看到本机构或平台全量。</p>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -43,6 +53,7 @@ public class TeacherServiceImpl implements TeacherService {
     private final PasswordEncoder passwordEncoder;
     private final javax.validation.Validator validator;
 
+    /** 教师分页：仅管理员可调用，已离职教师排在末尾；按学科筛选时先查档案表命中用户。 */
     @Override
     public PageResult<TeacherVO> pageQuery(TeacherQueryDTO query) {
         access.requireAdmin();
@@ -89,6 +100,7 @@ public class TeacherServiceImpl implements TeacherService {
         return pageResult;
     }
 
+    /** 教师下拉：只返回未删除账号，学科为空时返回 null 而非空串，便于前端过滤。 */
     @Override
     public List<FilterTeacher> filterOptions() {
         access.requireAdmin();
@@ -104,6 +116,7 @@ public class TeacherServiceImpl implements TeacherService {
                 rs.getString("id"), rs.getString("user_name"), rs.getString("subject"), rs.getString("tenant_name")));
     }
 
+    /** 教师详情：档案需与账号同租户才算有效，否则按无档案处理。 */
     @Override
     public TeacherVO getDetail(Long id) {
         access.requireAdmin();
@@ -116,6 +129,11 @@ public class TeacherServiceImpl implements TeacherService {
         return toVO(user, info, studentCounts(List.of(id)).getOrDefault(id, 0), lessonCounts(List.of(id)).get(id));
     }
 
+    /**
+     * 新增教师：先做身份证/邮箱/学科与初始密码校验，再检查机构席位，最后写入账号与档案。
+     *
+     * <p>两步写入在同一事务内，档案写入失败不会留下半成品账号。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addTeacher(TeacherDTO dto) {
@@ -165,6 +183,7 @@ public class TeacherServiceImpl implements TeacherService {
         log.info("教师批量导入完成，tenantId={}，count={}", institution, teachers.size());
     }
 
+    /** 编辑教师：账号与档案同时更新，已离职教师不允许修改；档案缺失时补建。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateTeacher(TeacherDTO dto) {
@@ -190,6 +209,7 @@ public class TeacherServiceImpl implements TeacherService {
         log.info("[教师] 更新成功：userId={}", user.getId());
     }
 
+    /** 删除教师：仅把账号状态置为 2（离职），重复调用幂等，不触碰历史课时数据。 */
     @Override
     public void deleteTeacher(Long id) {
         access.requireAdmin();
@@ -201,6 +221,7 @@ public class TeacherServiceImpl implements TeacherService {
         userMapper.updateById(update);
     }
 
+    /** 重置密码：校验密码强度后加密写库，已离职教师拒绝操作。 */
     @Override
     public void resetPassword(Long id, String newPassword) {
         access.requireAdmin();
@@ -212,6 +233,7 @@ public class TeacherServiceImpl implements TeacherService {
         log.info("[教师] 密码已重置：userId={}", id);
     }
 
+    /** 在职教师精简列表：只返回状态正常的账号，total 为实际条数而非数据库总数。 */
     @Override
     public PageResult<TeacherVO> list() {
         List<User> teachers = userMapper.selectList(new LambdaQueryWrapper<User>()

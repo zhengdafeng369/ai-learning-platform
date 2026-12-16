@@ -11,6 +11,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 班级详情视图，列表与详情接口共用。
+ *
+ * <p>除班级主体字段外还聚合了班主任/任课老师姓名与费用、学生名单及每周上课时段，
+ * 并附带若干只读计算属性（年级名、班级类型名、状态名、满员百分比）供前端直接展示。</p>
+ *
+ * <p>注意：{@code studentPercent} 以 {@code maxStudentCount} 为分母，上限为空或 0 时
+ * 返回 0，前端不应据此判断「未满」。</p>
+ */
 @Data
 @Schema(description = "班级信息")
 public class ClassVO {
@@ -64,6 +73,7 @@ public class ClassVO {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime updateTime;
 
+    /** 班级学生精简项，ID 以字符串返回以规避前端精度丢失。 */
     public record StudentOption(String id, String name) {}
 
     // ========== 内部类 ==========

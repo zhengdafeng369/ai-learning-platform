@@ -6,6 +6,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 上课记录的分页查询条件，继承 {@link BaseQuery} 的分页参数。
+ *
+ * <p>字段与 {@link com.ai.learning.modules.classRecord.dto.ClassRecordDTO} 对齐，
+ * 空值表示不参与筛选；机构与数据范围仍由服务端上下文限定。</p>
+ */
 @Data
 @Schema(description = "上课记录表查询对象")
 public class ClassRecordQuery extends BaseQuery {

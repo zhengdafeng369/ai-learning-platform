@@ -57,6 +57,7 @@ public class CourseScheduleServiceImpl implements CourseScheduleService {
 
     // ==================== 查询（委托只读层） ====================
 
+    /** 委托只读层：日期解析、教师范围收窄与名单批量装配都在 {@link CourseScheduleQueries} 内完成。 */
     @Override
     public PageResult<CourseScheduleVO> planPageQuery(Integer pageNum, Integer pageSize,
                                                       Long classId, String startDate, String endDate, Integer status,
@@ -64,6 +65,7 @@ public class CourseScheduleServiceImpl implements CourseScheduleService {
         return queries.planPageQuery(pageNum, pageSize, classId, startDate, endDate, status, teacherName, teacherId);
     }
 
+    /** 委托只读层，管理员校验由 {@link CourseScheduleQueries} 抛业务异常。 */
     @Override
     public PageResult<CourseScheduleVO> pageQuery(Integer pageNum, Integer pageSize,
                                                   String studentName, String teacherName,
@@ -71,21 +73,25 @@ public class CourseScheduleServiceImpl implements CourseScheduleService {
         return queries.pageQuery(pageNum, pageSize, studentName, teacherName, weekDay, status);
     }
 
+    /** 委托只读层，租户与教师可见范围在查询层统一校验。 */
     @Override
     public CourseScheduleVO getDetail(Long id) {
         return queries.getDetail(id);
     }
 
+    /** 委托只读层，名单以实际上课记录为准并附带请假标记。 */
     @Override
     public List<PlanStudent> planStudents(Long id) {
         return queries.planStudents(id);
     }
 
+    /** 委托只读层，仅管理员可取到全量教师。 */
     @Override
     public List<PlanTeacherOption> planTeacherOptions() {
         return queries.planTeacherOptions();
     }
 
+    /** 委托只读层，返回该课次所属机构内的可选任课教师。 */
     @Override
     public List<TeacherOption> planTeachers(Long id) {
         return queries.planTeachers(id);
@@ -93,6 +99,11 @@ public class CourseScheduleServiceImpl implements CourseScheduleService {
 
     // ==================== 排课写入 ====================
 
+    /**
+     * 新增排课：管理员校验 → 加锁 → 参与方归属校验 → 冲突校验 → 落库。
+     *
+     * <p>状态强制为 0（待上课），请求体中的 status 会被忽略。</p>
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void add(CourseScheduleDTO dto) {
@@ -193,11 +204,17 @@ public class CourseScheduleServiceImpl implements CourseScheduleService {
         log.info("[排课删除] 已执行，scheduleId={}, previousStatus={}", id, schedule.getStatus());
     }
 
+    /** 删除别名，直接复用 {@link #delete(Long)} 的权限与状态守卫，不做额外处理。 */
     @Override
     public void removeById(Long id) {
         delete(id);
     }
 
+    /**
+     * 直接读取排课原始记录，不加租户锁也不校验可见范围。
+     *
+     * <p>仅供本类内部与受信任的服务调用，对外请使用 {@link #getDetail(Long)}。</p>
+     */
     @Override
     public CourseSchedule getById(Long id) {
         return scheduleMapper.selectById(id);

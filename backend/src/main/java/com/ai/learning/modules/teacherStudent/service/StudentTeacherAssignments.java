@@ -8,14 +8,29 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 
+/**
+ * 学生与教师的直接绑定关系维护（t_teacher_student），仅管理员可操作。
+ *
+ * <p>只处理机构内的「通用」绑定（{@code subject_code = 'GENERAL'}、{@code class_code} 为空），
+ * 班级维度的师生关系由班级成员表维护，不经本类。解除绑定是置 {@code bind_status = 0}
+ * 并记录结束时间，保留历史以便追溯。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class StudentTeacherAssignments {
     private final JdbcTemplate db;
     private final StaffAccess access;
 
+    /** 学生的任课教师条目，{@code directlyAssigned} 表示存在直接绑定（而非仅同班）。 */
     public record Teacher(String id, String name, boolean directlyAssigned) {}
 
+    /**
+     * 查询某学生当前的任课教师列表。
+     *
+     * <p>包含直接绑定与同班任教两种来源，{@code directlyAssigned} 用于前端区分。</p>
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 非管理员或学生不存在
+     */
     public List<Teacher> list(Long studentId) {
         access.requireAdmin();
         Long tenant = access.account(studentId, "STUDENT").getTenantId();
@@ -35,6 +50,13 @@ public class StudentTeacherAssignments {
                 rs.getBoolean("directly_assigned")), studentId, tenant);
     }
 
+    /**
+     * 建立学生与教师的直接绑定，已存在则复用原开始时间并解除结束时间。
+     *
+     * <p>依据唯一键做 upsert，因此重复调用幂等；教师与学生必须同机构且均处于启用状态。</p>
+     *
+     * @throws com.ai.learning.framework.exception.BusinessException 跨机构、账号禁用或非管理员
+     */
     public void assign(Long studentId, Long teacherId) {
         access.requireAdmin();
         User student = access.account(studentId, "STUDENT");
@@ -54,6 +76,11 @@ public class StudentTeacherAssignments {
                 """, teacherId, studentId, tenant);
     }
 
+    /**
+     * 解除直接绑定：置为失效并记录结束时间，不影响班级维度的师生关系。
+     *
+     * <p>只更新有效绑定，重复调用不会报错。</p>
+     */
     public void unassign(Long studentId, Long teacherId) {
         access.requireAdmin();
         Long tenant = access.targetTenant(access.account(studentId, "STUDENT").getTenantId());
