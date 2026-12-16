@@ -244,3 +244,21 @@
 - backend：`./mvnw -o test` → **129 passed / 2 skipped**（删除 27 个文件后仍全绿）。
 - admin-web：`npx vue-tsc -b` 零错误；`npx vitest run` → **55 passed**。
 - 服务端未改动任何接口、SQL、事务；前端未改动任何 URL 与调用参数。
+
+## 批次 B 补充：引入 ESLint 清理未使用 import（2026-12-16 完成）
+
+配置原则：**只启用 `unused-imports/no-unused-imports` 一条规则**，不开启任何代码风格规则。
+若开 recommended，一次 `--fix` 会顺手改动大量无关格式，让 diff 无法 review。
+
+| 项 | 内容 |
+|---|---|
+| 新增 | `admin-web/eslint.config.js`（flat config）：`.vue` 由 `vue-eslint-parser` 接管、`<script>` 交 `typescript-eslint` 解析；`.ts` 直接用 TS 解析器；显式忽略 `dist`、`coverage`、`components.d.ts`、`auto-imports.d.ts` |
+| 依赖 | `eslint@9.39.4`、`typescript-eslint@8.76`、`vue-eslint-parser@9.4`、`eslint-plugin-unused-imports@4.4`（`@eslint/js`、`eslint-plugin-vue` 安装后确认配置未用到，已卸载，避免新增无用依赖） |
+| 脚本 | `npm run lint` / `npm run lint:fix` |
+| 结果 | 全仓仅 **1 处**真实未使用 import（`views/course/Record.vue` 的 `recordStats`），已删除并清掉它带出的无关注释；当前 `eslint src` 为 0 问题 |
+| 验证 | `npx vue-tsc -b` 零错误；`npx vitest run` → **55 passed** |
+| 提交 | `2a193e4` |
+
+**重要更正**：前一轮扫描报告的「117 个未使用 import」是脚本缺陷导致的误报（把 `import { type X }` 里的 `type X` 当成完整符号名去匹配，导致所有类型导入都被判为未使用）。以 ESLint + `vue-tsc` 的实际结果为准：真正无用的只有 1 处。同理，「83 个导出但无外部引用的 type/interface」也需重新评估，暂不作为删除依据。
+
+**遗留风险**：仓库同时存在 `package-lock.json` 与 `pnpm-lock.yaml`，本次只更新了 npm 锁文件，`pnpm-lock.yaml` 已过期。建议统一到 npm 并删除 pnpm 锁文件（属破坏性操作，需你确认后执行）。
