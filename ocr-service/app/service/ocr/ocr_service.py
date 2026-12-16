@@ -202,6 +202,17 @@ def _transcribe_missing_options(question, token_collector=None):
 
     切题API的 page_text 对纯公式选项行（如 A. 1/K）经常整行丢失，
     选项不在 content 里，DeepSeek 无法把学生的字母作答映射到选项内容。
+
+    Args:
+        question: 单题字典，需含 type / content / crop_path；命中转写时会直接
+            写回 content 与 options（原地修改，无返回值副本）。
+        token_collector: Token 用量收集器（可选），透传给视觉模型调用。
+
+    Returns:
+        True 表示已用视觉模型补回通过校验的选项并写回 question；
+        False 表示题型不符、切片缺失、模型不可用或校验未通过（此时不改动 question）。
+
+    副作用：调用 DeepSeek 视觉模型（计费），并原地修改 question 的 content/options。
     """
     content = question.get("content") or ""
     if question.get("type") not in ("选择", "选择题") or len(_option_labels(content)) >= 2:
@@ -209,6 +220,7 @@ def _transcribe_missing_options(question, token_collector=None):
     crop = question.get("crop_path")
     if not crop or not Path(crop).exists():
         return False
+    started = time.monotonic()
     try:
         service = _deepseek_vision_service(token_collector)
         if service is None:
@@ -220,7 +232,8 @@ def _transcribe_missing_options(question, token_collector=None):
             "data:image/png;base64," + base64.b64encode(payload).decode(),
             _OPTION_PROMPT, stage="vision_options", json_output=True) or ""
     except Exception as error:
-        logger.warning("选项转写失败 question=%s error=%s", question.get("number"), type(error).__name__)
+        logger.warning("选项转写失败 question=%s error=%s 耗时=%dms", question.get("number"),
+                       type(error).__name__, (time.monotonic() - started) * 1000)
         return False
 
     from app.service.ocr.llm_json import parse_loose_json
@@ -245,6 +258,8 @@ def _transcribe_missing_options(question, token_collector=None):
             if not re.match(r"^\s*(?:【选项】)?[A-H]\s*[.．、]", line)]
     question["content"] = "\n".join(kept).strip() or content
     question["options"] = options
+    logger.info("选项转写完成 question=%s 补回选项=%d 耗时=%dms", question.get("number"),
+                len(options), (time.monotonic() - started) * 1000)
     return True
 
 
@@ -261,7 +276,20 @@ def _attach_figure_context(image, question, crop_dir, page_index, subject_type, 
     切题API只给图形类别和坐标，没有图内语义。不补描述时 DeepSeek 只能看到
     题干里的"如图"两个字，图表题只能判成无法作答。
 
-    返回 True 表示已写入图形描述。
+    Args:
+        image: 整页原图（numpy 数组），用于按检测框裁出图形区域。
+        question: 单题字典；命中时原地写入 figure_paths / has_figure /
+            figure_description / use_figure_description。
+        crop_dir: 本次批次的切片归档目录。
+        page_index: 页序号（0 起，日志里 +1 显示）。
+        subject_type: 切题API 返回的学科编码，用于生成提示词。
+        token_collector: Token 用量收集器（可选）。
+
+    Returns:
+        True 表示已写入图形描述；False 表示无可用图形、视觉模型不可用或调用失败
+        （失败只记录 warning，不向上抛异常，调用方按"无描述"继续）。
+
+    副作用：写图形切片文件、调用 DeepSeek 视觉模型（计费）、原地修改 question。
     """
     regions = [r for r in (question.get("figures") or [])
                if isinstance(r.get("bbox"), list) and len(r["bbox"]) == 4
@@ -294,6 +322,7 @@ def _attach_figure_context(image, question, crop_dir, page_index, subject_type, 
             return False
         source = {"path": Path(crop_path), "class_name": "其他", "area": 0}
 
+    started = time.monotonic()
     try:
         service = _deepseek_vision_service(token_collector)
         if service is None:
@@ -325,13 +354,17 @@ def _attach_figure_context(image, question, crop_dir, page_index, subject_type, 
                 "不要解题，不要补图中没有的内容，看不清就说看不清。",
                 stage="vision_figure") or "").strip()
     except Exception as error:
-        logger.warning("图形描述失败 page=%d question=%s error=%s",
-                       page_index + 1, question.get("number"), type(error).__name__)
+        logger.warning("图形描述失败 page=%d question=%s error=%s 耗时=%dms",
+                       page_index + 1, question.get("number"), type(error).__name__,
+                       (time.monotonic() - started) * 1000)
         return False
     if not description:
         return False
     question["figure_description"] = description
     question["use_figure_description"] = True
+    logger.info("图形描述完成 page=%d question=%s 图形数=%d 描述=%d字 耗时=%dms",
+                page_index + 1, question.get("number"), len(saved), len(description),
+                (time.monotonic() - started) * 1000)
     return True
 
 
@@ -371,20 +404,50 @@ class OCRService:
 
         该入口供灰度发布和后台重跑使用，调用方负责提供本地候选切题器及
         local/lightweight/vision 识别器。业务层仍可复用原有批改、答题卡和事务逻辑。
+
+        Args:
+            image: 单页原图（numpy 数组）。
+            semantic_cutter: 语义切题器实例。
+            recognizers: 识别器集合（local/lightweight/vision）。
+
+        Returns:
+            逐题结果列表，每题补齐 student_answer / options / review_reason 默认值。
+
+        副作用：按链路配置调用外部识别接口；失败由被调链路抛出，本方法不吞异常。
         """
         from app.service.ocr.intelligent_pipeline import run_page
+        logger.info("Seed V2.0 独立链路开始 图片=%dx%d", image.shape[1], image.shape[0])
+        started = time.monotonic()
         results = run_page(image, semantic_cutter, recognizers)
         for question in results:
             question.setdefault("student_answer", question.get("handwriting_text", ""))
             question.setdefault("options", [])
             question.setdefault("review_reason", "")
+        logger.info("Seed V2.0 独立链路结束 题目数=%d 耗时=%dms",
+                    len(results), (time.monotonic() - started) * 1000)
         return results
 
     @staticmethod
     def recognize_seed_page(image, *, subject="", page_kind="试卷"):
-        """运行单页 Seed V2.0 默认链路，供灰度发布入口调用。"""
+        """运行单页 Seed V2.0 默认链路，供灰度发布入口调用。
+
+        Args:
+            image: 单页原图（numpy 数组）。
+            subject: 学科标识，透传给链路用于提示词与规则。
+            page_kind: 页面类型（"试卷" / "答题卡"）。
+
+        Returns:
+            run_seed_pipeline_page 的原始返回（含 questions 列表）。
+
+        副作用：调用火山 Seed 外部接口；异常由被调方法抛出。
+        """
         from app.service.ocr.intelligent_pipeline import run_seed_pipeline_page
-        return run_seed_pipeline_page(image, subject=subject, page_kind=page_kind)
+        started = time.monotonic()
+        logger.info("Seed 单页链路开始 subject=%s page_kind=%s", subject, page_kind)
+        result = run_seed_pipeline_page(image, subject=subject, page_kind=page_kind)
+        logger.info("Seed 单页链路结束 page_kind=%s 题目数=%d 耗时=%dms", page_kind,
+                    len((result or {}).get("questions") or []), (time.monotonic() - started) * 1000)
+        return result
 
     @staticmethod
     def _seed_page_qwen_fallback(image_path, page_index, *, subject, enable_handwriting, token_collector):
@@ -393,7 +456,22 @@ class OCRService:
         只在整页没有产出任何题目（异常或 0 题）时调用，属于备用链路，
         受 OCR_QWEN_WEB_ENABLED 控制。单页独立调用，失败只记录日志并返回空列表，
         不影响其他已成功的页面。
+
+        Args:
+            image_path: 单页图片路径。
+            page_index: 页序号（0 起，日志里 +1 显示）。
+            subject: 学科标识。
+            enable_handwriting: 是否识别手写作答。
+            token_collector: Token 用量收集器（可选）。
+
+        Returns:
+            兜底得到的题目列表；失败或未开启时返回空列表（不抛异常）。
+
+        副作用：调用千问网页版外部接口（计费），并给兜底题目打 page_index /
+            anchor_source / recognition_source 标记。
         """
+        started = time.monotonic()
+        logger.warning("火山整页无产出，启动千问整页兜底 page=%d", page_index + 1)
         try:
             recovered = OCRService.recognize(
                 image_paths=[image_path], subject=subject, engine="qwen_web",
@@ -426,6 +504,22 @@ class OCRService:
         因此这里必须把定位框对应的原图切片落盘，否则批改结果只能显示
         “未取得题目切片”。答题卡则走同一个 Seed 账号的结构化整页识别，
         不再静默落到其他视觉供应商。
+
+        Args:
+            image_paths: 按页顺序排列的图片路径列表。
+            split_questions: True=原卷切题；False=独立答题卡整页答案识别。
+            subject: 学科标识，用于批次目录命名与图形描述提示词。
+            enable_handwriting: 是否识别手写作答（透传给千问兜底链路）。
+            token_collector: Token 用量收集器（可选）。
+
+        Returns:
+            试卷模式返回 {"success", "engine", "questions", "page_diagnostics",
+            "failed_pages", "total_questions"}；答题卡模式返回
+            {"success", "engine", "method", "answer_text", "answer_pages",
+             "answer_page_failures", "total_lines"}。
+
+        副作用：调用火山 Seed 切题/识别接口（计费）、写题目切片文件；单页失败
+            只记录 warning 并进入 failed_pages，不向上抛异常。
         """
         if not split_questions:
             from app.service.ocr.volcengine_seed import recognize as seed_recognize
@@ -439,6 +533,8 @@ class OCRService:
                 '{"answers":[{"number":"1","answer":"A"}]}。'
             )
             for page_index, path in enumerate(image_paths):
+                page_started = time.monotonic()
+                logger.info("Seed 答题卡页面识别开始 page=%d/%d", page_index + 1, len(image_paths))
                 try:
                     image, _ = OCRService._safe_imread(path)
                     if image is None:
@@ -459,8 +555,11 @@ class OCRService:
                         if number and answer and re.fullmatch(r"[1-9]\d{0,3}", number):
                             page_answers.append(f"{number}: {answer}")
                     answers.append("\n".join(page_answers))
+                    logger.info("Seed 答题卡页面识别完成 page=%d 答案行数=%d 耗时=%dms",
+                                page_index + 1, len(page_answers), (time.monotonic() - page_started) * 1000)
                 except Exception as error:
-                    logger.warning("Seed 答题卡识别失败 page=%d error=%s", page_index + 1, type(error).__name__)
+                    logger.warning("Seed 答题卡识别失败 page=%d error=%s 耗时=%dms", page_index + 1,
+                                   type(error).__name__, (time.monotonic() - page_started) * 1000)
                     answers.append("")
                     failures.append({"page": page_index + 1, "reason": type(error).__name__})
             answer_text = "\n".join(item for item in answers if item)
@@ -481,6 +580,9 @@ class OCRService:
         page_kind = "试卷" if split_questions else "答题卡"
         for page_index, path in enumerate(image_paths):
             page_start = len(questions)
+            page_started = time.monotonic()
+            logger.info("Seed 试卷页面识别开始 page=%d/%d page_kind=%s",
+                        page_index + 1, len(image_paths), page_kind)
             try:
                 image, _ = OCRService._safe_imread(path)
                 if image is None:
@@ -490,7 +592,11 @@ class OCRService:
                 encoded = OCRService._encode_crop_to_png_bytes(image)
                 if not encoded:
                     raise ValueError("image_encode_failed")
+                cut_started = time.monotonic()
                 cut_result = volc_cut_page(encoded)
+                logger.info("Seed 整页切题完成 page=%d 题数=%d 耗时=%dms", page_index + 1,
+                            len(cut_result.get("questions") or []),
+                            (time.monotonic() - cut_started) * 1000)
                 page_questions = cut_result.get("questions", [])
                 for question_index, question in enumerate(page_questions, 1):
                     question.setdefault("page_index", page_index)
@@ -556,7 +662,8 @@ class OCRService:
             except Exception as error:
                 failed_pages.append(page_index + 1)
                 page_diagnostics.append({"page": page_index + 1, "reason": type(error).__name__})
-                logger.warning("Seed 试卷识别失败 page=%d error=%s", page_index + 1, type(error).__name__)
+                logger.warning("Seed 试卷识别失败 page=%d error=%s 耗时=%dms", page_index + 1,
+                               type(error).__name__, (time.monotonic() - page_started) * 1000)
             # 备用链路：整页没有任何题目产出（异常或 0 题）时，用千问网页版整页识别兜底。
             # 只在整页失败时触发，部分成功仍以火山结果为准，避免重复或错位。
             if len(questions) == page_start and web_recovery_enabled():
@@ -570,6 +677,9 @@ class OCRService:
                         failed_pages.remove(page_index + 1)
                     page_diagnostics[:] = [item for item in page_diagnostics
                                            if item.get("page") != page_index + 1]
+            logger.info("Seed 试卷页面识别结束 page=%d 本页题数=%d 累计题数=%d 耗时=%dms",
+                        page_index + 1, len(questions) - page_start, len(questions),
+                        (time.monotonic() - page_started) * 1000)
         return {"success": bool(questions), "engine": "volcengine",
                 "questions": questions, "page_diagnostics": page_diagnostics,
                 "failed_pages": failed_pages, "total_questions": len(questions)}
@@ -605,8 +715,13 @@ class OCRService:
         """
         获取阿里云视觉客户端单例（懒加载）
 
+        首次调用时按 config.alibaba_cloud 的凭证创建客户端并缓存到类属性，
+        后续调用直接复用（避免本地模式启动即加载阿里云 SDK）。
+
         Returns:
             AliyunVisionClient 实例
+
+        副作用：首次调用会实例化 SDK 客户端；凭证缺失时的行为由客户端决定。
         """
         if cls._aliyun_vision_client is None:
             # 延迟导入：避免本地模式加载阿里云 SDK 造成的启动延迟
@@ -616,6 +731,7 @@ class OCRService:
                 access_key_id=config.alibaba_cloud.ACCESS_KEY_ID,
                 access_key_secret=config.alibaba_cloud.ACCESS_KEY_SECRET
             )
+            logger.info("阿里云视觉客户端已初始化（单例，后续请求复用）")
         return cls._aliyun_vision_client
 
     # ============================================================
@@ -638,7 +754,33 @@ class OCRService:
             progress_callback=None,
             **kwargs                           # 其余参数透传给本地流程
     ) -> Dict[str, Any]:
-        """OCR识别主函数（支持试卷和答题卡双模式）"""
+        """OCR识别主函数（支持试卷和答题卡双模式）
+
+        按 engine 分发到三条互不相同的实现：volcengine 走火山 Seed 整页切题链路，
+        baidu/aliyun/dashscope/qwen_web 走独立识别链路，其余走本地 PaddleOCR 子进程链路。
+
+        Args:
+            image_paths: 按页顺序排列的图片路径列表（新版入口）。
+            image_path: 单张图片路径（旧版入口，仅在 image_paths 为空时生效）。
+            subject: 学科编码（阿里云编码体系）。
+            has_figure: 是否要求检测图形并生成描述。
+            engine: 引擎名；None 时取配置值 OCR_ENGINE。
+            split_questions: True=原卷切题；False=独立答题卡整页识别。
+            original_filename: 原始文件名，仅用于返回结果展示。
+            enable_handwriting: 是否识别手写作答。
+            token_collector: Token 用量收集器（可选，用于落库 t_token_usage）。
+            runtime_settings: 已加载的运行时链路设置；None 时按配置加载。
+            native_grading: 是否透传给识别链路做原生判分。
+            defer_crop_recovery: 是否把切片兜底推迟到 pipeline 统一处理。
+            progress_callback: 页级进度回调（已处理页数, 总页数）。
+            **kwargs: 其余参数，当前不透传（仅为兼容旧调用保留）。
+
+        Returns:
+            各链路统一结构的识别结果字典（questions / answer_text 等按模式不同）。
+
+        Raises:
+            ValueError: image_paths 与 image_path 都为空。
+        """
         # 兼容旧版：如果只传了 image_path，就转成列表形式
         if image_path and not image_paths:
             image_paths = [image_path]
@@ -649,6 +791,8 @@ class OCRService:
             engine = OCR_ENGINE
 
         logger.info("🔧 OCR引擎选择: %s", engine)
+        logger.info("OCR 识别开始 engine=%s 页数=%d 切题=%s 手写=%s",
+                    engine, len(image_paths), split_questions, enable_handwriting)
 
         if engine == "volcengine":
             return OCRService._recognize_with_seed(
@@ -808,8 +952,15 @@ class OCRService:
         这种崩溃无法被 try/except 捕获，会直接杀掉整个服务进程。
         放到子进程后，崩溃只表现为"本页识别失败"，其余页面和接口仍然正常。
 
+        Args:
+            image_path: 单页图片路径。
+            split_questions: 是否切题（作为命令行参数传给子进程）。
+
         Returns:
             与 _recognize_with_local 相同结构；失败时返回 success=False 的空结果
+            （不抛异常，调用方按"本页失败"继续处理其余页）。
+
+        副作用：启动独立 Python 子进程，并写/删一个临时 JSON 文件。
         """
         # 延迟导入：只有走本地引擎时才需要
         import json
@@ -820,6 +971,8 @@ class OCRService:
         timeout = int(getattr(config.ocr, "LOCAL_PAGE_TIMEOUT", 300))
         fd, out_path = tempfile.mkstemp(prefix="local_ocr_", suffix=".json")
         os.close(fd)
+        started = time.monotonic()
+        logger.info("本地引擎单页子进程识别开始 split=%s timeout=%ss", split_questions, timeout)
 
         cmd = [
             sys.executable, "-m", "app.service.ocr.local_worker",
@@ -838,12 +991,18 @@ class OCRService:
                 raise RuntimeError("子进程退出码 %s: %s" % (proc.returncode, tail))
 
             with open(out_path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                result = json.load(f)
+            logger.info("本地引擎单页子进程识别完成 success=%s 题数=%d 耗时=%dms",
+                        bool(result.get("success")), len(result.get("questions") or []),
+                        (time.monotonic() - started) * 1000)
+            return result
         except subprocess.TimeoutExpired:
-            logger.error("❌ 本地引擎单页识别超时（%ss），跳过该页: %s", timeout, image_path)
+            logger.error("❌ 本地引擎单页识别超时（%ss），跳过该页: %s 耗时=%dms", timeout, image_path,
+                         (time.monotonic() - started) * 1000)
             reason = "单页识别超时"
         except Exception as e:
-            logger.error("❌ 本地引擎单页识别失败（子进程崩溃或异常），跳过该页: %s | %s", image_path, e)
+            logger.error("❌ 本地引擎单页识别失败（子进程崩溃或异常），跳过该页: %s | %s 耗时=%dms",
+                         image_path, e, (time.monotonic() - started) * 1000)
             reason = "单页识别失败: %s" % e
         finally:
             try:
@@ -1073,19 +1232,42 @@ class OCRService:
         defer_crop_recovery=False,
         progress_callback=None,
     ) -> Dict[str, Any]:
-        """Capture one route for the whole task, including independent answer sheets."""
+        """按选定链路执行整卷识别（含独立答题卡），全卷只锁定一条链路。
+
+        Args:
+            image_paths: 按页顺序排列的图片路径列表。
+            subject: 学科标识（用于批次目录命名与化学等学科的特殊规则）。
+            has_figure: 是否要求图形描述（透传给下游链路）。
+            split_questions: True=原卷切题；False=独立答题卡整页识别。
+            enable_handwriting: 是否识别手写作答。
+            token_collector: Token 用量收集器（可选）。
+            runtime_settings: 运行时链路设置；None 时使用默认 RuntimeSettings。
+            native_grading: 是否让链路做原生判分。
+            recovery_only: True 时强制走千问网页版（仅兜底场景）。
+            defer_crop_recovery: 是否把切片兜底推迟到 pipeline 统一处理。
+            progress_callback: 页级进度回调（已处理页数, 总页数）。
+
+        Returns:
+            统一结构的识别结果；页面全部失败时返回 success=False 并带
+            failure_hint/failed_pages，不抛异常（单页异常只记录并进入 failed_pages）。
+
+        副作用：调用外部 OCR/视觉接口（计费）、落盘切片、可选生成图形描述。
+        """
         from app.service.ocr.independent_routes import recognize_page
         from app.service.ocr.recognition_fallback import (
             merge_vision_question, question_needs_vision, qwen_crop_batches, qwen_regions, read_card_with_fallback,
         )
         from app.service.ocr.runtime_settings import RuntimeSettings
 
+        started = time.monotonic()
         settings = runtime_settings or RuntimeSettings()
         route = "qwen_web" if recovery_only else settings.ocr_route
         if not split_questions:
             answers = []
             failures = []
             for page, path in enumerate(image_paths, 1):
+                page_started = time.monotonic()
+                logger.info("答题卡页面识别开始 route=%s page=%d/%d", route, page, len(image_paths))
                 try:
                     image, _ = OCRService._safe_imread(path)
                     if image is None:
@@ -1096,8 +1278,11 @@ class OCRService:
                 except Exception as error:
                     answer = ""
                     failures.append({"page": page, "reason": str(error) if isinstance(error, QwenWebUnavailable) else type(error).__name__})
-                    logger.warning("答题卡第%d页识别失败：%s", page, type(error).__name__)
+                    logger.warning("答题卡第%d页识别失败：%s 耗时=%dms", page, type(error).__name__,
+                                   (time.monotonic() - page_started) * 1000)
                 answers.append(answer)
+                logger.info("答题卡页面识别结束 page=%d 行数=%d 耗时=%dms", page,
+                            len(answer.splitlines()), (time.monotonic() - page_started) * 1000)
             answer_text = "\n".join(answers)
             return {"success": True, "engine": route, "method": "handwriting",
                     "answer_text": answer_text, "answer_pages": answers, "answer_page_failures": failures,
@@ -1291,6 +1476,8 @@ class OCRService:
 
         if not questions:
             web_error = getattr(token_collector, "qwen_web_error", None) or web_error
+            logger.warning("OCR 整卷识别失败 route=%s failed_pages=%s 耗时=%dms", route,
+                           failed_pages, (time.monotonic() - started) * 1000)
             return {"success": False, "engine": route, "questions": [], "failed_pages": failed_pages,
                     "failure_hint": web_error or page_error or "所选 OCR 链路未能定位试卷，请检查服务或切换链路后重跑整卷"}
 
@@ -1310,6 +1497,9 @@ class OCRService:
             raw = str(item.get("number") or "").strip()
             return int(raw) if raw.isdecimal() else 10 ** 9
         questions = sorted(by_number.values(), key=_sort_key)
+        logger.info("OCR 整卷识别完成 route=%s 页数=%d 题目数=%d 失败页=%s 耗时=%dms",
+                    route, len(image_paths), len(questions), failed_pages,
+                    (time.monotonic() - started) * 1000)
         return {"success": True, "engine": route, "method": "ocr+handwriting",
                 "total_questions": len(questions), "questions": questions, "failed_pages": failed_pages,
                 "scoring_rules": [(start, size, kind, str(points) if points is not None else None)
@@ -1428,10 +1618,25 @@ class OCRService:
         min_confidence: float,
         preprocess: bool
     ) -> Dict[str, Any]:
-        """处理单张图片（整图 OCR，不切题）"""
+        """处理单张图片（整图 OCR，不切题）
+
+        Args:
+            processor: 图片保存工具实例。
+            processed_path: 预处理后的图片路径。
+            original_filename: 原始文件名，用于返回结果展示。
+            min_confidence: 供返回体记录的置信度阈值（<=0 时返回 None）。
+            preprocess: 是否已应用预处理（透传到返回体）。
+
+        Returns:
+            整图识别结果字典（text / confidence / quality 等）。
+
+        副作用：调用本地 PaddleOCR 引擎（无网络计费）；引擎异常向上抛出。
+        """
         logger.info("🔍 调用 PaddleOCR 进行整图识别...")
 
+        ocr_started = time.monotonic()
         result = process_paddle_ocr_with_confidence(str(processed_path))
+        logger.info("✅ 整图识别调用返回，耗时 %dms", (time.monotonic() - ocr_started) * 1000)
         formatted_text = format_ocr_text(result["text"])
         file_name = original_filename or Path(processed_path).name
         quality_assessment = OCRService._assess_quality(result["avg_confidence"])
@@ -1472,12 +1677,25 @@ class OCRService:
         """
         切题处理流程：
         全图 OCR → 基于题号定位 → 计算 Y 范围 → 裁剪 → 二次 OCR → 合并结果
+
+        Args:
+            processor: 图片保存工具实例。
+            processed_image: 预处理后的整页图像（numpy 数组）。
+            processed_path: 预处理后图片的落盘路径（全图 OCR 从这里读）。
+            original_filename: 原始文件名，用于返回结果展示。
+
+        Returns:
+            与 _process_single_image 同族的切题结果；检测不到题号时回退整图识别。
+
+        副作用：写临时裁剪图、多次调用本地 PaddleOCR 引擎（无网络计费）。
         """
         logger.info("✂️ 开始切题处理（基于 OCR 题号定位）...")
 
         # ---------- 步骤 A：全图 OCR，主要拿每行的 Y 坐标 ----------
         logger.info("📷 步骤 A: 全图 OCR 定位...")
+        full_started = time.monotonic()
         full_result = process_paddle_ocr_with_confidence(str(processed_path))
+        logger.info("📷 步骤 A 完成，耗时 %dms", (time.monotonic() - full_started) * 1000)
 
         if not full_result or not full_result.get("lines"):
             logger.warning("⚠️ 全图 OCR 无结果，回退到整图识别")
