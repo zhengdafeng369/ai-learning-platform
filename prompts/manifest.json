@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "prompts": [
+    {
+      "name": "vision.figure.describe.math",
+      "version": "1.0.0",
+      "file": "vision/figure-describe-math.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "eb3b58c1afad663461550fe79ae4b0f86ac18853eda50edc6e050cc70375fc26",
+      "chars": 38
+    },
+    {
+      "name": "vision.figure.describe.physics",
+      "version": "1.0.0",
+      "file": "vision/figure-describe-physics.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "332fd6ab8834cf7292349a0d082b7f46641f0034c405ace28019dc8c84a614fc",
+      "chars": 32
+    },
+    {
+      "name": "vision.figure.describe.chemistry",
+      "version": "1.0.0",
+      "file": "vision/figure-describe-chemistry.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "6e8d7d99017e93ffc12585e0c19e05e3d9bd54192a6de9198841165e051c21af",
+      "chars": 31
+    },
+    {
+      "name": "vision.figure.describe.generic",
+      "version": "1.0.0",
+      "file": "vision/figure-describe-generic.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "76ecec150d5fafd46f52049ae81ef8c4fae9c6b46b6eecb8c7edc3ab69947cb8",
+      "chars": 27
+    },
+    {
+      "name": "vision.handwriting.objective",
+      "version": "1.0.0",
+      "file": "vision/handwriting-objective.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "e17ec00d81fbcd6a4bbc3e37b3bf6ca9901a6fddfd6fae783c922b64d951cdb5",
+      "chars": 356
+    },
+    {
+      "name": "vision.handwriting.choice",
+      "version": "1.0.0",
+      "file": "vision/handwriting-choice.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "752bb8ed3fba355d3aa7e75e4a02eacca70186dae1d8ce202ea60badb0c5f46b",
+      "chars": 97
+    },
+    {
+      "name": "vision.handwriting.long",
+      "version": "1.0.0",
+      "file": "vision/handwriting-long.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "e612c938e57ff9543e95f103a28b159524b549e011a80d9e7b97ebfb9d702b85",
+      "chars": 268
+    },
+    {
+      "name": "vision.handwriting.blank_check",
+      "version": "1.0.0",
+      "file": "vision/handwriting-blank-check.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "fbe0fb1ca692a5c35acea06b7c3eec0d0f7eccd1c6c55a4482a4867a9433897e",
+      "chars": 82
+    },
+    {
+      "name": "vision.end_to_end.recognize",
+      "version": "1.0.0",
+      "file": "vision/end-to-end-recognize.zh.md",
+      "language": "zh",
+      "owner": "ocr-service",
+      "entry": "ocr-service/app/service/ocr/aliyun_vision/settings.py",
+      "variables": [],
+      "sha256": "1c536f49ce09b4ceadde898c2be512a085ff07cdfd846c670712f600ccacb676",
+      "chars": 574
+    }
+  ]
+}
