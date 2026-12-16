@@ -24,6 +24,13 @@ public class BillingDefaults {
     public record Defaults(GeneralTerms general, List<BigDecimal> deepPrices) {}
     public record Publication(BillingService.Policy policy, RechargeService.Publication plans, GeneralTerms general) {}
 
+    /**
+     * 读取平台收费默认设置：一般合作的首单条件与深度合作三档预购月价。
+     * <p>
+     * 尚未发布过一般合作条件时返回 null；深度合作价格未维护时回落为内置的 65/60/55 默认值。
+     *
+     * @return 平台默认设置
+     */
     public Defaults read() {
         requirePlatform();
         return new Defaults(
@@ -34,6 +41,15 @@ public class BillingDefaults {
                         .stream().findFirst().orElse(List.of(BigDecimal.valueOf(65), BigDecimal.valueOf(60), BigDecimal.valueOf(55))));
     }
 
+    /**
+     * 一次性发布收费规则与对应套餐，已有订单和已发放权益保持不变。
+     * <p>
+     * 首单合作条件只允许一般合作机构（范围 0 且对象为 INSTITUTION）提交，其余对象传入会被拒绝；
+     * 对象类型从未发布过套餐时允许只保存规则，避免首次配置被拦。
+     *
+     * @param audience 收费对象类型
+     * @param value    收费规则、套餐与一般合作条件
+     */
     @Transactional
     public void publish(String audience, Publication value) {
         requirePlatform();

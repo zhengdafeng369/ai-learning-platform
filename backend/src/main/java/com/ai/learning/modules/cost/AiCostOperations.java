@@ -26,6 +26,24 @@ public class AiCostOperations {
     private final ObjectMapper json;
 
     /** 费用独立入账，业务回滚或模型输出未通过校验时仍保留已发生的调用。 */
+    /**
+     * 包住一次 AI 任务：先登记任务记录，再执行，最后按执行结果回写状态。
+     * <p>
+     * 状态含义：COMPLETED 正常完成、PARTIAL 部分成功（由 incomplete 判定）、FAILED 抛异常。
+     * 记账使用独立事务（REQUIRES_NEW）且吞掉记账异常，所以主业务回滚不会连带删除已发生的调用成本，
+     * 也不会因为记账失败而让业务报错——日志里会留下「AI 成本记账失败」用于兜底排查。
+     * 执行期间把任务 ID 写入 MDC，任务内所有模型调用自动归到同一任务下。
+     *
+     * @param kind       任务类型
+     * @param actor      发起人用户 ID
+     * @param tenant     所属机构 ID
+     * @param reference  业务单据 ID
+     * @param title      任务标题，超长会被截断到 255 字符
+     * @param work       实际业务动作
+     * @param incomplete 判定业务结果是否只算部分完成
+     * @param <T>        业务返回类型
+     * @return 业务动作的返回值
+     */
     public <T> T record(String kind, long actor, Long tenant, String reference, String title,
                         Supplier<T> work, Predicate<T> incomplete) {
         String id = UUID.randomUUID().toString();
@@ -47,6 +65,11 @@ public class AiCostOperations {
         }
     }
 
+    /**
+     * 记录本次任务的生成来源（如 AI 生成、题库复用），只在任务上下文中生效。
+     *
+     * @param source 来源标识
+     */
     public void generationSource(String source) {
         String operation = MDC.get(OPERATION);
         if (operation != null)
@@ -65,6 +88,16 @@ public class AiCostOperations {
     }
 
     /** 组卷工作线程继承请求 MDC，从而让并行批次和重试归入同一次组卷。 */
+    /**
+     * 记录一次模型（或 OCR 接口）调用的 token 用量。
+     * <p>
+     * 用量取自响应的 usage 字段，兼容 prompt_tokens/input_tokens 两种命名；
+     * 拿不到用量或数值非法时按 null 入库，后续统计会归入未定价/未知用量而不是记成 0。
+     * 不在任务上下文中时直接忽略。
+     *
+     * @param model    模型名，需与单价表一致
+     * @param response 模型响应
+     */
     public void call(String model, JSONObject response) {
         String operation = MDC.get(OPERATION);
         if (operation == null) return;

@@ -14,6 +14,20 @@ import java.util.Set;
 public final class UploadImage {
     private UploadImage() {}
 
+    /**
+     * 校验并解码上传图片。
+     * <p>
+     * 校验顺序：非空与 5MB 上限 → 后缀白名单（jpg 归一为 jpeg）→ 用 ImageIO 探测真实格式并要求与后缀一致
+     * → 短边与总像素上限（3200 万）→ 按 sampleSide 采样解码。采样解码是为了不把整张大图读进堆内存，
+     * 因此返回的图像尺寸会小于原图，只适合做识别或缩略，不要用于需要原分辨率的输出。
+     * 任何格式异常统一抛 {@code BusinessException}，给出可直接展示给用户的提示。
+     *
+     * @param file        上传文件
+     * @param formats     允许的真实格式集合（小写，如 jpeg/png）
+     * @param minimumSide 短边最小像素
+     * @param sampleSide  采样后目标边长
+     * @return 解码后的图像
+     */
     public static BufferedImage read(MultipartFile file, Set<String> formats, int minimumSide, int sampleSide) {
         if (file == null || file.isEmpty() || file.getSize() > 5L * 1024 * 1024) {
             throw new BusinessException("图片不能为空，单张最多 5 MB");
@@ -52,6 +66,13 @@ public final class UploadImage {
         }
     }
 
+    /**
+     * 校验试卷/答题卡照片：只接受 jpeg/png/bmp，短边至少 160 像素，按 950 边长采样。
+     * <p>
+     * 只做校验，不返回图像；解码结果立即 flush 释放本地图片资源。
+     *
+     * @param file 上传文件
+     */
     public static void validatePaper(MultipartFile file) {
         read(file, Set.of("jpeg", "png", "bmp"), 160, 950).flush();
     }

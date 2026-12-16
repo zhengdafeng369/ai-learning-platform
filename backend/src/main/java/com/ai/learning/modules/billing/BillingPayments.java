@@ -55,6 +55,17 @@ class BillingPayments {
         db.update("DELETE FROM t_access_trial_grant WHERE audience = ? AND target_id = ?", audience, id);
     }
 
+    /**
+     * 人工审核并登记一笔线下到账（平台管理员专用）。
+     * <p>
+     * 前置规则：合作机构的学生必须走学生月数或平台审核，不能直接登记；DEEP 合作机构免收机构服务费；
+     * 凭证号与缴费月数必填且凭证号不得重复（重复视为重复提交，直接返回不做任何变更）。
+     * 通过校验后按套餐金额追加一条权益记录，机构钱包同时扣减。
+     *
+     * @param audience 收费对象类型
+     * @param id       对象 ID
+     * @param command  转账凭证号与缴费月数
+     */
     void recordPayment(String audience, Long id, BillingService.PaymentCommand command) {
         entitlements.requirePlatform();
         long tenant = entitlements.verifyTarget(audience, id, true);
@@ -83,6 +94,14 @@ class BillingPayments {
                 RechargeCatalog.encode(plan.benefits()));
     }
 
+    /**
+     * 对充值目标加 {@code FOR UPDATE} 行锁，串行化同一对象的并发充值。
+     * <p>
+     * 锁的同时校验目标仍启用、所属机构正常，避免在读取套餐与实际入账之间对象被停用或换机构。
+     *
+     * @param target 充值目标
+     * @throws BusinessException 目标已停用或所属机构已变更
+     */
     void lockRechargeTarget(RechargeService.Target target) {
         String sql = "INSTITUTION".equals(target.audience())
                 ? "SELECT id FROM t_tenant WHERE id=? AND status=1 AND deleted=0 FOR UPDATE"
@@ -100,6 +119,13 @@ class BillingPayments {
         }
     }
 
+    /**
+     * 占用转账凭证号，保证一笔凭证只能入账一次。
+     * <p>
+     * 先查重再插入，并捕获唯一键冲突兜底并发场景，两种情况都转成「该凭证已入账」的业务提示。
+     *
+     * @param reference 转账凭证号
+     */
     void claimReceipt(String reference) {
         if (db.queryForObject("SELECT COUNT(*) FROM t_access_payment WHERE reference=?", Long.class, reference) > 0) {
             throw new BusinessException("该凭证已入账");
@@ -111,15 +137,40 @@ class BillingPayments {
         }
     }
 
+    /**
+     * 追加权益记录（默认扣减机构钱包、不带套餐明细）。
+     */
     void appendPayment(String audience, Long id, long tenant, BigDecimal amount, int days, Integer months, String reference) {
         appendPayment(audience, id, tenant, amount, days, months, reference, true);
     }
 
+    /**
+     * 追加权益记录，可指定是否扣减机构钱包。
+     *
+     * @param debitWallet false 表示已由调用方另行扣款（如平台审核入账），本方法只写权益
+     */
     void appendPayment(String audience, Long id, long tenant, BigDecimal amount, int days, Integer months,
                        String reference, boolean debitWallet) {
         appendPayment(audience, id, tenant, amount, days, months, reference, debitWallet, null);
     }
 
+    /**
+     * 权益发放的唯一落库点：只追加新记录，不修改历史行。
+     * <p>
+     * 起算日取该对象历史最大到期日的次日；若历史已过期或从未缴费则从今天起算，
+     * 因此过期后再续费不会补回中断的天数。结束日按「月数」或「天数」推算后减一天，
+     * 保证相邻两段权益首尾相接不重叠。
+     *
+     * @param audience    收费对象类型
+     * @param id          对象 ID
+     * @param tenant      归属机构 ID
+     * @param amount      本次金额
+     * @param days        按天购买的时长，仅在 months 为 null 时使用
+     * @param months      按月购买的时长，优先于 days
+     * @param reference   转账凭证号，需全局唯一
+     * @param debitWallet 是否同时扣减机构钱包
+     * @param packageJson 套餐权益快照，可为 null
+     */
     void appendPayment(String audience, Long id, long tenant, BigDecimal amount, int days, Integer months,
                        String reference, boolean debitWallet, String packageJson) {
         claimReceipt(reference);
@@ -139,6 +190,11 @@ class BillingPayments {
                 reference, entitlements.currentUser(), packageJson);
     }
 
+    /**
+     * 查询缴费流水（平台管理员专用），机构管理员只看本机构、超管看全部，按登记时间倒序取 200 条。
+     *
+     * @return 缴费记录列表
+     */
     List<BillingService.Payment> payments() {
         entitlements.requirePlatform();
         long scope = entitlements.managementScope();

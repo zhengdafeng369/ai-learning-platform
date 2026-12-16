@@ -12,6 +12,19 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
+/**
+ * JWT 签发与解析工具。
+ * <p>
+ * 登录令牌在 claims 中携带 userId、tenantId、role，有效期由 {@code jwt.expire} 决定（默认 7 天，毫秒）；
+ * 身份与机构信息随令牌下发，因此改角色或换机构后旧令牌仍带旧值，需要靠服务端会话校验（登录态白名单）兜底。
+ * <p>
+ * 约束：签名密钥必须通过 {@code jwt.secret} 注入且不少于 64 字节，沿用示例默认值时启动直接失败；
+ * 有效期必须为正数。{@link #validateToken(String)} 会吞掉所有异常只返回布尔值，需要区分过期/被篡改时改用
+ * {@link #parseToken(String)}。
+ * <p>
+ * 另外提供家长报告只读分享令牌：以 {@code type=report-share} 与登录令牌区分，只能读取指定学生与周期的报告，
+ * 有效期 7–90 天，校验时必须先判断该 type，不能当作登录凭证使用。
+ */
 @Component
 public class JwtUtil {
 

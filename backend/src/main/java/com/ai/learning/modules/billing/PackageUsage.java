@@ -25,6 +25,13 @@ public class PackageUsage {
     public record Balance(PackageBenefits.Feature feature, int limit, long remaining, LocalDate periodStart) {}
     private record Period(long paymentId, LocalDate starts, String benefits) {}
 
+    /**
+     * 预占一次批改额度，必须在调用方已开启的事务中执行（MANDATORY）。
+     *
+     * @param user 用户 ID
+     * @param role 角色，只有 STUDENT/TEACHER 会被计数
+     * @return 占用记录 ID；无套餐或该功能不限额时返回 null
+     */
     @org.springframework.transaction.annotation.Transactional(propagation =
             org.springframework.transaction.annotation.Propagation.MANDATORY)
     public String reserveGrading(long user, String role) {
@@ -32,10 +39,24 @@ public class PackageUsage {
         return reserve(user, role, PackageBenefits.Feature.GRADING);
     }
 
+    /**
+     * 把预占记录绑定到具体练习，绑定后该占用不再受 30 分钟超时回收影响。
+     *
+     * @param reservation 预占记录 ID，null 时忽略
+     * @param practice    练习 ID
+     */
     public void attachGrading(String reservation, long practice) {
         if (reservation != null) db.update("UPDATE t_package_usage SET practice_id=? WHERE id=?", practice, reservation);
     }
 
+    /**
+     * 为重试的批改补一次占用，用于首次占用已释放或历史练习没有占用记录的场景。
+     * <p>
+     * 幂等：同一练习已有 RESERVED/DONE 记录时直接返回，不会重复扣额度。
+     * 必须在已持有练习行锁的事务中调用（MANDATORY），锁顺序是先套餐后占用记录。
+     *
+     * @param practice 练习 ID
+     */
     @org.springframework.transaction.annotation.Transactional(propagation =
             org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void reserveGradingRetry(long practice) {
@@ -68,6 +89,13 @@ public class PackageUsage {
         }
     }
 
+    /**
+     * 人工批改完成后的结算：确认占用为 DONE，并回收未使用的残留占用。
+     * <p>
+     * 只有视图判定为需计费的练习才结算，否则直接返回，避免给免费批改扣额度。
+     *
+     * @param practice 练习 ID
+     */
     public void settleManualGrading(long practice) {
         boolean chargeable;
         try {
@@ -92,6 +120,11 @@ public class PackageUsage {
 
     private record GradingReservation(String id, String state) {}
 
+    /**
+     * 释放该练习尚未结算的占用（RESERVED → RELEASED），用于批改失败回滚额度。
+     *
+     * @param practice 练习 ID
+     */
     public void releaseGrading(long practice) {
         db.update("""
                 UPDATE t_package_usage SET state='RELEASED'
@@ -99,6 +132,21 @@ public class PackageUsage {
                 """, practice);
     }
 
+    /**
+     * 「先占后结算」的通用执行器：独立事务里先预占额度，再执行业务动作，
+     * 业务结果经 successful 判定后决定把占用置为 DONE 还是删除。
+     * <p>
+     * 预占与业务动作分属两个事务，所以业务失败不会把额度吞掉；
+     * 若进程在中间崩溃，未绑定的 RESERVED 记录会在 30 分钟后自然失效（见 countUsed）。
+     *
+     * @param user       用户 ID
+     * @param role       角色
+     * @param feature    功能
+     * @param action     实际的业务动作
+     * @param successful 判定业务结果是否消耗额度
+     * @param <T>        业务返回类型
+     * @return 业务动作的返回值
+     */
     public <T> T use(long user, String role, PackageBenefits.Feature feature, Supplier<T> action, Predicate<T> successful) {
         var tx = new TransactionTemplate(transactions);
         tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -141,6 +189,14 @@ public class PackageUsage {
         return id;
     }
 
+    /**
+     * 判断当前套餐是否开通了某功能。
+     *
+     * @param user    用户 ID
+     * @param role    角色
+     * @param feature 功能
+     * @return true 已开通、false 额度为 0；null 表示没有套餐或该功能不受套餐限制（按原规则放行）
+     */
     public Boolean featureEnabled(long user, String role, PackageBenefits.Feature feature) {
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         var payment = active(user, role, today, false);
@@ -149,6 +205,13 @@ public class PackageUsage {
         return maximum == null ? null : maximum > 0;
     }
 
+    /**
+     * 查询当前计费周期内各功能的额度与剩余量，用于前端展示配额。
+     *
+     * @param user 用户 ID
+     * @param role 角色
+     * @return 各功能余额；无套餐时返回空列表
+     */
     public java.util.List<Balance> balances(long user, String role) {
         if (!"STUDENT".equals(role) && !"TEACHER".equals(role)) return java.util.List.of();
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
@@ -183,6 +246,13 @@ public class PackageUsage {
                 """ + (lock ? " FOR UPDATE" : ""), Long.class, paymentId, feature.name(), start);
     }
 
+    /**
+     * 计算所属计费周期的开始日：按套餐生效日对齐的自然月起点，跨月不会错位。
+     *
+     * @param first 套餐生效日
+     * @param today 判定基准日
+     * @return 本周期开始日
+     */
     static LocalDate monthlyStart(LocalDate first, LocalDate today) {
         long months = ChronoUnit.MONTHS.between(first.withDayOfMonth(1), today.withDayOfMonth(1));
         LocalDate candidate = first.plusMonths(months);

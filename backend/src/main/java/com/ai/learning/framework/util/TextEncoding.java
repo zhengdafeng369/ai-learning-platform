@@ -8,6 +8,16 @@ public final class TextEncoding {
 
     private TextEncoding() {}
 
+    /**
+     * 尝试修复 OCR 网关返回的错乱文本（UTF-8 字节被误按 Latin-1 解码）。
+     * <p>
+     * 只处理 ASCII 与 Latin-1 区间的片段，含替换符（U+FFFD）时认为已损坏不可逆，直接原样返回；
+     * 修复结果只有在中文字符数确实增加时才采用，避免把正常的英文或符号改坏。
+     * 该方法幂等，无法判断时可安全重复调用。
+     *
+     * @param value 原始文本
+     * @return 修复后的文本；无需修复时返回原对象
+     */
     public static String repairMojibake(String value) {
         if (value == null || value.isEmpty() || value.indexOf('\ufffd') >= 0) return value;
         StringBuilder output = new StringBuilder(value.length());

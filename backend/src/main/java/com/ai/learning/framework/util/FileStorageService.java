@@ -18,6 +18,18 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * 本地文件存储服务：负责上传落盘、原图读取与文件删除，所有路径都以 {@code file.upload-path} 为根。
+ * <p>
+ * 安全约束（改动时务必保留）：
+ * <ul>
+ *   <li>落盘前对子目录做 {@code normalize} 并用 {@code startsWith} 校验，防止 {@code ../} 目录穿越；</li>
+ *   <li>只接受 jpg/jpeg/png/bmp/webp，后缀取自原始文件名并统一小写；</li>
+ *   <li>写入先落到同目录临时文件再原子重命名，读取方不会看到半个文件；</li>
+ *   <li>读取与删除同样限定在根目录内，越界、非普通文件、无法识别的类型一律按 not found 处理。</li>
+ * </ul>
+ * 落库保存的是服务器上的绝对路径，因此更换上传目录后需要同步处理存量记录。
+ */
 @Component
 public class FileStorageService {
     private static final Set<String> IMAGE_EXTENSIONS = Set.of(".jpg", ".jpeg", ".png", ".bmp", ".webp");
@@ -59,6 +71,15 @@ public class FileStorageService {
         }
     }
 
+    /**
+     * 按存储路径回读原图，供鉴权后的接口以流的方式返回。
+     * <p>
+     * 越界路径、非普通文件、非图片类型统一返回 404 而不是报错，避免暴露目录结构；
+     * 响应带 {@code no-store}，防止浏览器缓存他人图片。
+     *
+     * @param storedPath 数据库中保存的文件路径
+     * @return 图片响应；不可读时返回 404
+     */
     public ResponseEntity<Resource> originalImage(String storedPath) {
         if (storedPath == null || storedPath.isBlank()) return ResponseEntity.notFound().build();
         try {

@@ -10,6 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 试卷来源网站（学科网、二一教育、菁优网）的注册状态台账。
+ * <p>
+ * 网站清单与接入方式写死在 {@link #SITES}，数据库只保存人工维护的注册状态；
+ * 未维护过的站点返回 unknown，新增站点必须先在此登记，否则保存会被拒绝。
+ */
 @Service
 @RequiredArgsConstructor
 public class PaperSourceAccounts {
@@ -27,6 +33,11 @@ public class PaperSourceAccounts {
     );
     private static final Set<String> STATUSES = Set.of("unknown", "not_registered", "registered");
 
+    /**
+     * 列出所有受支持站点及其当前注册状态。
+     *
+     * @return 站点列表，未维护过的站点状态为 unknown、更新时间为 null
+     */
     public List<Item> list() {
         Map<String, Registration> registrations = new java.util.HashMap<>();
         db.query("SELECT site_key, registration_status, updated_at FROM t_paper_source_account", rs -> {
@@ -39,6 +50,13 @@ public class PaperSourceAccounts {
         }).toList();
     }
 
+    /**
+     * 保存站点注册状态（有则更新无则插入），并记录更新人。
+     *
+     * @param site    站点标识，必须是已登记的站点
+     * @param status  注册状态：unknown / not_registered / registered
+     * @param updater 操作人用户 ID
+     */
     public void save(String site, String status, long updater) {
         if (status == null || !STATUSES.contains(status) || SITES.stream().noneMatch(item -> item.id().equals(site))) {
             throw new BusinessException("网站或注册状态无效");

@@ -8,6 +8,16 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+/**
+ * 身份证密文一次性迁移任务：把 {@code t_user.id_card} 中历史 ECB 密文重加密为 v2 格式。
+ * <p>
+ * 仅在配置 {@code aes.migrate-legacy=true} 时注册，启动后立即执行一次，迁移完成后应把开关关掉，
+ * 否则每次启动都会全表扫描一遍。
+ * <p>
+ * 实现要点：按 id 游标分批读 250 行避免大事务；更新时用 {@code BINARY id_card = BINARY ?} 比对读到时的旧值，
+ * 只有旧值未被并发改动才覆盖，从而在不加锁的情况下保证一致；无法解密的历史记录不中断任务，
+ * 只累计计数并输出可人工核对的标识（不打印身份证明文）。
+ */
 @Component
 @ConditionalOnProperty(name = "aes.migrate-legacy", havingValue = "true")
 public class IdCardMigration implements ApplicationRunner {

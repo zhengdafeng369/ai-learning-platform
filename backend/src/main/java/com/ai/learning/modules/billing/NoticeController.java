@@ -11,6 +11,14 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 站内通知接口（{@code /api/notices}）。
+ * <p>
+ * 可见性规则：通知按 scope_id（0 为平台级、其余为机构级）与 audience（ALL / TEACHER / STUDENT / ADMIN）
+ * 过滤，机构管理员在数据层被当作 ADMIN；若通知被指定发给某张班级试卷的特定学生，
+ * 其它学生会被排除。{@code read} 为幂等操作，重复标记不会报错。
+ * 发布只允许管理员调用，scope 由当前管理员的收费管理范围决定。
+ */
 @RestController
 @RequestMapping("/api/notices")
 @RequiredArgsConstructor
@@ -21,6 +29,7 @@ public class NoticeController extends BaseController {
     public record Notice(String id, String title, String body, LocalDateTime createdAt, boolean read) {}
     public record Publish(String title, String body, String audience) {}
 
+    /** 列出当前用户可见的通知（最近 100 条），并带出本人是否已读。 */
     @GetMapping
     public Result<List<Notice>> list() {
         return success(db.query("""
@@ -34,6 +43,7 @@ public class NoticeController extends BaseController {
                 access.currentUser(), tenant(), audience(), access.currentUser()));
     }
 
+    /** 标记通知已读；通知不可见或不存在时不产生记录，重复调用无副作用。 */
     @PutMapping("/{id}/read")
     public Result<Void> read(@PathVariable Long id) {
         db.update("""
@@ -45,6 +55,7 @@ public class NoticeController extends BaseController {
         return success();
     }
 
+    /** 管理员发布通知，标题最多 100 字、正文最多 10000 字，接收群体限定为四种取值。 */
     @PostMapping
     public Result<Void> publish(@RequestBody Publish message) {
         long scope = access.managementScope();

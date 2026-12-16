@@ -30,6 +30,11 @@ import java.util.stream.Collectors;
  * 全局异常处理器
  * 统一处理系统中的各种异常，并记录详细的异常日志
  *
+ * 返回约定：响应体统一为 {@link Result}，其中 code 与 HTTP 状态码保持同一语义
+ * （400 参数或业务校验失败、401 未登录、402 权益到期、403 无权限、404 路由不存在、
+ * 405 方法不支持、413 上传超限、429 频率限制、500 服务端错误），msg 可直接展示给用户。
+ * 5xx 场景只回通用文案，真实堆栈只进日志，并带上 traceId 便于排查。
+ *
  * @author system
  * @since 2024-07-02
  */
@@ -52,6 +57,11 @@ public class GlobalExceptionHandler {
         return Result.error(400, errorMsg);
     }
 
+    /**
+     * 处理上传体积超限，区分「单张图片超限」与「本次上传总量超限」两种情况再给出可操作提示。
+     * <p>
+     * 上限值来自 Multipart 配置，取 Tomcat 解析出的实际允许字节数换算成 MB 展示，避免文案与实际配置不一致。
+     */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
     public Result<?> handleUploadTooLarge(MaxUploadSizeExceededException error, HttpServletRequest request) {
@@ -72,6 +82,9 @@ public class GlobalExceptionHandler {
         return bytes % megabyte == 0 ? bytes / megabyte + " MB" : bytes + " 字节";
     }
 
+    /**
+     * 处理接口访问频率超限（如短信验证码、登录重试），返回 429 并透出业务给定的等待提示。
+     */
     @ExceptionHandler(com.ai.learning.modules.auth.service.AuthLimits.LimitExceeded.class)
     @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
     public Result<?> handleRateLimit(com.ai.learning.modules.auth.service.AuthLimits.LimitExceeded e) {

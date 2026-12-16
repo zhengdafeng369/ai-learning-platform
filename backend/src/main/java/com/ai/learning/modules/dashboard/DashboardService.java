@@ -18,6 +18,15 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
+/**
+ * 数据看板服务：登录活跃趋势、总量指标、最近动态以及 OCR 与学科网调用统计。
+ * <p>
+ * 数据范围按访问者身份收敛：平台超管看全平台，机构管理员看本机构，教师/学生只看自己，
+ * 由 audience 条件统一拼接，新增查询时必须沿用同一套范围，否则会泄露跨机构数据。
+ * <p>
+ * 统计口径注意：登录记录按「用户 + 自然日」去重（{@code INSERT IGNORE}），时间为空的日子返回 null 而不是 0，
+ * 以区分「没有数据」与「确实为 0」。日期统一按 {@link #ZONE}（Asia/Shanghai）计算，不要用服务器默认时区。
+ */
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -72,6 +81,17 @@ public class DashboardService {
     public record Overview(LocalDate today, long users, long institutions, long activeToday, long courses,
                            List<Point> trend, List<Activity> activities, List<OcrUsage> ocrUsage, List<ZxxkUsage> zxxkUsage) {}
 
+    /**
+     * 记录一次登录，用于活跃度与地区统计。
+     * <p>
+     * 同日重复登录只保留首次时间；地区按配置的网段映射到省市，匹配不到或为内网/回环地址时记为空。
+     * 地区统计写入失败只告警不抛错，避免影响登录主流程。
+     *
+     * @param userId   用户 ID
+     * @param tenant   所属机构 ID
+     * @param time     登录时间
+     * @param clientIp 客户端 IP
+     */
     public void recordLogin(Long userId, Long tenant, LocalDateTime time, String clientIp) {
         db.update("""
                 INSERT IGNORE INTO t_dashboard_login_day (user_id, login_day, tenant_id, first_login_at)
@@ -88,6 +108,12 @@ public class DashboardService {
         }
     }
 
+    /**
+     * 组装看板概览。
+     *
+     * @param days 统计区间，只允许 7 或 30
+     * @return 今日指标、登录趋势（按自然日补齐）、最近动态、OCR 与学科网调用统计
+     */
     public Overview overview(int days) {
         if (days != 7 && days != 30) throw new BusinessException("请选择近 7 天或近 30 天");
         Long user = accounts.currentUser();

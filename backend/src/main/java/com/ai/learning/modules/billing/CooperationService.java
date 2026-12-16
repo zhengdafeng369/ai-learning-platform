@@ -17,6 +17,16 @@ import java.util.HashMap;
 import java.util.Collections;
 import java.util.UUID;
 
+/**
+ * 机构合作：维护机构的合作模式（LEGACY / GENERAL / DEEP）、学生月数余额与推荐返点。
+ * <p>
+ * 三种模式的差别：LEGACY 为存量机构，机构与学生各自按平台规则缴费；
+ * GENERAL 由平台对机构收费、学生可用机构邀请码享受折扣，订单产生返点；
+ * DEEP 免收机构订阅费，机构按「学生月数」采购并按人头给本校学生开通。
+ * <p>
+ * 学生月数扣减依赖 {@code UPDATE ... WHERE student_months >= ?} 的条件更新做原子扣减，
+ * 扣减失败即余额不足。切换模式会重置邀请码（旧邀请链接随之失效），因为邀请码的用途随模式改变。
+ */
 @Service
 @RequiredArgsConstructor
 public class CooperationService {
@@ -34,6 +44,12 @@ public class CooperationService {
     public record Overview(Setting setting, List<Entry> grants, List<Rebate> rebates) {}
     public record Referral(long tenant, int discount, int rebate) {}
 
+    /**
+     * 读取单个机构的合作设置。
+     *
+     * @param tenant 机构 ID
+     * @return 合作设置；未启用合作的机构返回 null（视为 LEGACY）
+     */
     public Setting setting(Long tenant) {
         if (tenant == null || tenant <= 0) return null;
         return db.query("""
@@ -43,6 +59,12 @@ public class CooperationService {
                 rs.getInt(5),rs.getInt(6)),tenant).stream().findFirst().orElse(null);
     }
 
+    /**
+     * 批量读取多个机构的合作设置（平台管理员专用），避免列表页逐条查询。
+     *
+     * @param tenants 机构 ID 列表
+     * @return 机构 ID → 合作设置；无设置的机构不出现在结果中
+     */
     public Map<Long, Setting> settings(List<Long> tenants) {
         requirePlatform();
         if (tenants.isEmpty()) return Map.of();
@@ -58,6 +80,15 @@ public class CooperationService {
         return settings;
     }
 
+    /**
+     * 切换机构合作模式并保存条件（平台管理员专用）。
+     * <p>
+     * 切到 GENERAL 时必须先配置好平台机构与学生收费政策及在售套餐，否则无法计算返点；
+     * 同一模式内重复调用会保留原邀请码，模式变化则换新码。
+     *
+     * @param tenant 机构 ID
+     * @param change 新模式与合作条件
+     */
     @Transactional
     public void change(long tenant, Change change) {
         requirePlatform();
@@ -101,6 +132,14 @@ public class CooperationService {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(java.util.Locale.ROOT);
     }
 
+    /**
+     * 取机构的合作模式，未配置时按 LEGACY 处理。
+     * <p>
+     * 会员判定大量依赖该返回值，不要在其它地方另写一套模式推断。
+     *
+     * @param tenant 机构 ID
+     * @return LEGACY / GENERAL / DEEP
+     */
     public String mode(Long tenant) {
         Setting setting = setting(tenant);
         return setting == null ? "LEGACY" : setting.mode();
@@ -126,6 +165,11 @@ public class CooperationService {
 
     private boolean percent(Integer value, int max) { return value != null && value >= 0 && value <= max; }
 
+    /**
+     * 机构视角的合作概览：当前设置、最近的月数开通记录与返点记录，各取 100 条。
+     *
+     * @return 合作概览
+     */
     public Overview overview() {
         requirePlatform();
         access.requireAdmin();
@@ -142,6 +186,11 @@ public class CooperationService {
                 """, (rs,n) -> new Rebate(rs.getString(1),rs.getBigDecimal(2),rs.getBigDecimal(3),rs.getString(4)),tenant));
     }
 
+    /**
+     * 待结算的推荐返点（平台管理员专用），只列出已审核通过的订单。
+     *
+     * @return 待结算返点列表
+     */
     public List<PlatformRebate> pendingRebates() {
         requirePlatform();
         return db.query("""
@@ -152,6 +201,12 @@ public class CooperationService {
                 """, (rs,n) -> new PlatformRebate(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getBigDecimal(4)));
     }
 
+    /**
+     * 标记返点已结算（平台管理员专用）；状态不是 PENDING 时视为重复操作并报错。
+     *
+     * @param id    合作订单 ID
+     * @param actor 操作人用户 ID
+     */
     public void settleRebate(UUID id, long actor) {
         requirePlatform();
         if (db.update("""
@@ -164,6 +219,15 @@ public class CooperationService {
         if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理机构合作");
     }
 
+    /**
+     * 机构为学生开通月数（DEEP 模式）：先原子扣减机构剩余学生月数，再追加一条开通记录。
+     * <p>
+     * 只允许本机构有效学生；同一开通请求 ID 重复提交会被识别并直接返回（幂等）。
+     * 起算日紧接该学生历史最大到期日，已过期则从今天起算。
+     *
+     * @param command 开通请求（请求 ID、学生、月数）
+     * @param actor   操作人用户 ID
+     */
     @Transactional
     public void grant(Grant command, long actor) {
         requirePlatform();
@@ -193,6 +257,12 @@ public class CooperationService {
                 """,command.id().toString(),tenant,student.getId(),command.months(),first,first.plusMonths(command.months()).minusDays(1),actor);
     }
 
+    /**
+     * 取学生当前总到期日：个人缴费记录与机构开通记录中的最大值。
+     *
+     * @param student 学生用户 ID
+     * @return 最大到期日；没有任何记录时返回 null
+     */
     LocalDate latestStudentEnd(long student) {
         return db.queryForObject("""
                 SELECT MAX(ends_on) FROM (
@@ -202,12 +272,25 @@ public class CooperationService {
                 """,LocalDate.class,student,student);
     }
 
+    /**
+     * 取覆盖今天的机构开通到期日。
+     *
+     * @param student 学生用户 ID
+     * @param today   判定基准日
+     * @return 到期日；当前没有生效中的开通时返回 null
+     */
     LocalDate activeStudentGrant(long student, LocalDate today) {
         return db.queryForObject("""
                 SELECT MAX(valid_until) FROM t_student_month_grant WHERE student_id=? AND valid_from<=? AND valid_until>=?
                 """, LocalDate.class,student,today,today);
     }
 
+    /**
+     * 采购学生月数后给机构加余额；机构未启用月数采购时抛业务异常。
+     *
+     * @param tenant 机构 ID
+     * @param months 采购月数
+     */
     void creditMonths(long tenant, int months) {
         if (db.update("UPDATE t_institution_cooperation SET student_months=student_months+? WHERE tenant_id=?",
                 months,tenant) != 1) throw new BusinessException("该机构未启用学生月数采购");
@@ -217,6 +300,13 @@ public class CooperationService {
         public boolean enrollment() { return "DEEP".equals(mode); }
     }
 
+    /**
+     * 校验邀请码并取出对应机构信息，供学生注册/加入时使用。
+     *
+     * @param code 12 位邀请码
+     * @param lock true 时对合作记录加行锁，防止邀请码被并发核销
+     * @return 机构信息；DEEP 模式表示走「加入机构」而非注册新账号
+     */
     public StudentInvite studentInvite(String code, boolean lock) {
         if (code == null || !code.matches("[A-Za-z0-9]{12}")) throw new BusinessException("邀请码无效");
         return db.query("""
@@ -230,6 +320,14 @@ public class CooperationService {
     }
 
     /** 推荐关系与学生账号的租户归属独立。 */
+    /**
+     * 记录学生与推荐机构的关联，仅用于后续首单折扣与返点归属。
+     * <p>
+     * 推荐关系与学生实际的租户归属相互独立，不要据此做租户隔离判断。
+     *
+     * @param student 学生用户 ID
+     * @param tenant  推荐机构 ID
+     */
     public void registerStudentReferral(long student, long tenant) {
         db.update("INSERT INTO t_student_referral (student_id, referral_tenant) VALUES (?, ?)", student, tenant);
     }

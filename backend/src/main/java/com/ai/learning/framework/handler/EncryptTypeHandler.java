@@ -9,6 +9,18 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
+/**
+ * 敏感字段加解密 TypeHandler：写入时用 AES 加密，读取时自动解密。
+ * <p>
+ * 用法是在实体字段上声明 {@code @TableField(typeHandler = EncryptTypeHandler.class)}，
+ * 数据库里保存的是密文。由此带来两点约束：
+ * <ul>
+ *   <li>加密后无法在 SQL 中做等值比较、模糊查询或排序，需要按手机号/身份证检索时应另存哈希列；</li>
+ *   <li>直接用 SQL 脚本或其它客户端读表只能看到密文，排查数据必须经过本应用解密。</li>
+ * </ul>
+ * 解密失败会抛出运行时异常而不是返回 null，避免把「解不开」误当成「没有值」，
+ * 密钥变更后需先完成数据重加密再上线。
+ */
 public class EncryptTypeHandler extends BaseTypeHandler<String> {
 
     @Override

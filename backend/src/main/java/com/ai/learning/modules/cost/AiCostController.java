@@ -11,6 +11,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * AI 成本查询与单价维护接口（{@code /api/saas/ai-cost}），限平台超级管理员访问。
+ * <p>
+ * 成本口径：大模型按「输入/输出 token × 每百万单价」折算，OCR 按「调用次数 × 单次单价」折算；
+ * 未配置单价的调用会计入 {@code unpriced_calls} 而不是丢弃，便于发现漏配价格。
+ * 列表接口每次最多返回 51 行（前端据是否满 51 行判断还有下一页），分页用 offset。
+ * 明细只暴露 token 数、模型名与题位来源，不含题干与答案。
+ */
 @RestController
 @RequestMapping("/api/saas/ai-cost")
 @RequiredArgsConstructor
@@ -22,6 +30,13 @@ public class AiCostController {
             """;
     private final JdbcTemplate db;
 
+    /**
+     * 按任务类型列出成本汇总。
+     *
+     * @param kind   任务类型：GRADING（练习批改）或 SIMILAR / ASSEMBLY / RECOGNITION
+     * @param offset 偏移量，必须为非负数
+     * @return 每个任务的调用次数、token 合计、预估费用与未定价调用数
+     */
     @GetMapping
     public Result<List<Map<String, Object>>> tasks(@RequestParam(defaultValue = "GRADING") String kind,
                                                     @RequestParam(defaultValue = "0") int offset) {
@@ -69,6 +84,13 @@ public class AiCostController {
                 """.formatted(PRICE), kind, offset));
     }
 
+    /**
+     * 查询单个任务的调用明细（最多 200 条），用于解释费用构成。
+     *
+     * @param kind 任务类型
+     * @param id   任务 ID：批改传练习 ID，其它类型传操作 UUID
+     * @return 每次调用的阶段、模型、token 与预估费用
+     */
     @GetMapping("/calls")
     public Result<List<Map<String, Object>>> calls(@RequestParam String kind, @RequestParam String id) {
         if ("GRADING".equals(kind)) {
@@ -91,6 +113,12 @@ public class AiCostController {
                 """.formatted(PRICE), operation.toString(), operation.toString(), kind));
     }
 
+    /**
+     * 查询某次组卷各题位的题目来源（本地题库 / 相似题 / AI 生成），用于核对成本与质量。
+     *
+     * @param id 组卷任务 ID
+     * @return 题位编号与来源
+     */
     @GetMapping("/assembly-slots")
     public Result<List<Map<String, Object>>> assemblySlots(@RequestParam UUID id) {
         return Result.success(db.queryForList("""
@@ -104,6 +132,11 @@ public class AiCostController {
                 """, id.toString()));
     }
 
+    /**
+     * 列出所有出现过的模型与 OCR 接口及其当前单价，未配置单价的记录单价为空。
+     *
+     * @return 单价列表
+     */
     @GetMapping("/rates")
     public Result<List<Map<String, Object>>> rates() {
         return Result.success(db.queryForList("""
@@ -117,6 +150,14 @@ public class AiCostController {
 
     public record Rate(String model, BigDecimal inputPerMillion, BigDecimal outputPerMillion, BigDecimal perCall) {}
 
+    /**
+     * 保存单价，按模型名有则更新无则插入。
+     * <p>
+     * 模型名以 {@code ocr:} 开头时按「单次调用价」计，其它按「每百万 token 输入/输出价」计，
+     * 两类不能混填；单价非负、最多六位小数且小于一亿，防止误填造成成本统计失真。
+     *
+     * @param rate 单价配置
+     */
     @PutMapping("/rates")
     public Result<Void> saveRate(@RequestBody Rate rate) {
         if (rate.model() == null || rate.model().isBlank() || rate.model().length() > 128)

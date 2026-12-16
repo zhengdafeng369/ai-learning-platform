@@ -26,6 +26,15 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 /**
  * JWT认证过滤器 + 租户上下文设置
  *
+ * <p>请求链路中的第二环（前有 RequestTraceFilter 生成 traceId）：解析 Bearer Token → 校验会话是否仍有效
+ * → 调 {@code BillingService.access} 做权益判定 → 写入 SecurityContext 与 TenantContext → 放行到控制器，
+ * 请求结束在 finally 中清理上下文。注意它不是 Spring Security 的完整鉴权链，只负责身份与权益，
+ * 具体资源归属校验仍在各 Service 内完成。</p>
+ *
+ * <p>响应约定：会话失效或身份变更返回 401，角色无效/缺机构返回 403，
+ * 权益到期（{@code allowed()==false}）且非只读、非账号类接口时返回 402；
+ * 402 后历史数据仍可查询，续费即恢复写操作。公开路径与 {@code /api/public/**} 直接放行。</p>
+ *
  * @author system
  * @since 2026-06-15
  */
@@ -50,6 +59,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final Set<String> READ_ONLY_POSTS = Set.of("/api/user/page", "/api/role/page");
 
+    /**
+     * 认证与权益判定的主流程。
+     * <p>
+     * 无 Token 或 Token 非法时不直接拒绝，而是按匿名请求继续走过滤器链，由下游按路径决定是否拦截；
+     * 只有会话失效、身份变更、角色无效、权益到期这几种确定性问题才会提前写出 JSON 响应并中断链路。
+     * 只读请求（GET/HEAD 及少量分页查询 POST）与账号类接口不受权益限制，保证到期用户仍能查看历史与完成缴费。
+     */
     @Override
     protected void doFilterInternal(@NotNull HttpServletRequest request,
                                     @NotNull HttpServletResponse response,

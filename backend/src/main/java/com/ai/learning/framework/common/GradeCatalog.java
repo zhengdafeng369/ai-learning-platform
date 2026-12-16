@@ -11,11 +11,13 @@ import java.util.stream.Collectors;
  */
 public final class GradeCatalog {
 
+    /** 学段 → 该学段下的年级组合值，供注册、导入与下拉选项统一取值。 */
     public static final Map<String, List<String>> STAGES = Map.of(
             "小学", List.of("小学一年级", "小学二年级", "小学三年级", "小学四年级", "小学五年级", "小学六年级"),
             "初中", List.of("初中一年级", "初中二年级", "初中三年级"),
             "高中", List.of("高中一年级", "高中二年级", "高中三年级"));
 
+    /** 全部 12 个合法年级组合值，用于校验入参是否落在目录内。 */
     public static final Set<String> GRADES = Set.copyOf(
             STAGES.values().stream().flatMap(List::stream).toList());
 

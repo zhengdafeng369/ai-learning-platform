@@ -46,6 +46,15 @@ public class MybatisPlusConfig {
             "t_sys_dict_type"    // 字典类型
     ));
 
+    /**
+     * 组装 MyBatis-Plus 插件链。
+     * <p>
+     * 注册顺序有意为之：防全表更新/删除在前，租户拦截器其次，分页最后，
+     * 这样分页统计总数时也会带上 tenant_id 条件，避免出现「列表已过滤但总数是全平台」的越权信息泄露。
+     * 租户拦截器在无租户上下文或当前是平台超管时对所有表放行，其余情况只跳过全局共享表。
+     *
+     * @return 已装配三项内置拦截器的 MyBatis-Plus 拦截器
+     */
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();

@@ -8,6 +8,11 @@ import lombok.NoArgsConstructor;
 import java.io.Serializable;
 import java.util.List;
 
+/**
+ * 通用分页结果，通常放在 {@code Result.data} 中返回。
+ *
+ * @param <T> 列表元素类型
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

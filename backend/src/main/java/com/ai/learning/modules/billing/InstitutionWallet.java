@@ -9,13 +9,28 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 机构钱包：维护 {@code t_institution_wallet} 余额与 {@code t_institution_wallet_entry} 流水。
+ * <p>
+ * 充值用 {@code ON DUPLICATE KEY UPDATE balance=balance+?} 累加；扣减走
+ * {@code UPDATE ... WHERE tenant_id=? AND balance>=?}，靠行级条件更新做原子扣减，
+ * 受影响行数不为 1 即视为余额不足并抛业务异常，由上层事务回滚。
+ * 改动这里时不要改成「先查余额再更新」，那会在并发下透支。
+ */
 @Component
 @RequiredArgsConstructor
 class InstitutionWallet {
     private final JdbcTemplate db;
 
+    /** 流水条目：movement 为 TOPUP（充值）或 STUDENT（学生开通扣减，金额为负）。 */
     public record Entry(String id, String movement, BigDecimal amount, String reference, LocalDateTime createdAt) {}
 
+    /**
+     * 读取机构钱包余额。
+     *
+     * @param tenant 机构 ID
+     * @return 余额；尚未开户时返回 0
+     */
     BigDecimal balance(long tenant) {
         return db.queryForList("SELECT balance FROM t_institution_wallet WHERE tenant_id=?", BigDecimal.class, tenant)
                 .stream().findFirst().orElse(BigDecimal.ZERO);

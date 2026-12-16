@@ -22,6 +22,13 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * 机构合作注册的申请与审核：外部机构提交入驻申请，平台管理员审核通过后开通机构账号。
+ * <p>
+ * 流程要点：申请先落 {@code t_cooperation_application} 并返回回执 UUID，同一手机号重复提交会命中唯一键；
+ * 审核通过时在一个事务内校验合作条款 → 创建机构与管理员账号 → 初始化合作模式，最后回写申请状态并清空密码哈希，
+ * 因此审核是不可重复的（只处理 PENDING）。申请阶段存的是 BCrypt 哈希，原文不入库。
+ */
 @Service
 @RequiredArgsConstructor
 public class CooperationRegistration {
@@ -40,6 +47,15 @@ public class CooperationRegistration {
     public record Row(String id,String name,String phone,String email,String adminName,String intention,String status,LocalDateTime createdAt) {}
     public record Review(Boolean approve,String mode,Long packageId,CooperationService.Terms terms) {}
 
+    /**
+     * 提交入驻申请。
+     * <p>
+     * 会校验密码强度、手机号是否已被占用，并要求短信验证码校验通过后把验证时间一并存下来，
+     * 供审核通过时直接标记管理员手机已验证。同一手机号已存在待审申请时抛出业务异常并提示用回执查询。
+     *
+     * @param application 申请表单
+     * @return 申请回执
+     */
     public UUID apply(Application application) {
         com.ai.learning.modules.auth.service.RegistrationRules.password(application.adminPassword());
         if (db.queryForObject("SELECT COUNT(*) FROM t_user WHERE phone=?",
@@ -61,6 +77,12 @@ public class CooperationRegistration {
 
     public record ApprovedAccount(long id, String phone) {}
 
+    /**
+     * 查询申请通过后创建出来的机构管理员账号，用于开通成功后引导登录。
+     *
+     * @param receipt 申请回执
+     * @return 账号信息；尚未通过或账号已删除时返回 null
+     */
     public ApprovedAccount approvedAccount(UUID receipt) {
         return db.query("""
                 SELECT u.id, u.phone FROM t_cooperation_application a
@@ -70,12 +92,23 @@ public class CooperationRegistration {
                 receipt.toString());
     }
 
+    /**
+     * 按回执查询申请状态，供机构在审核前轮询。
+     *
+     * @param receipt 申请回执
+     * @return PENDING / APPROVED / REJECTED；回执不存在时返回 null
+     */
     public String status(UUID receipt) {
         if (receipt == null) throw new BusinessException("请填写有效的申请回执");
         return db.query("SELECT status FROM t_cooperation_application WHERE id=?",
                 row -> row.next() ? row.getString(1) : null, receipt.toString());
     }
 
+    /**
+     * 待审核申请列表（平台管理员专用），最多 100 条。
+     *
+     * @return 待处理申请
+     */
     public List<Row> queue() {
         requirePlatform();
         return db.query("""
@@ -85,6 +118,17 @@ public class CooperationRegistration {
                 rs.getString(5),rs.getString(6),rs.getString(7),rs.getObject(8,LocalDateTime.class)));
     }
 
+    /**
+     * 审核入驻申请（平台管理员专用）。
+     * <p>
+     * 通过时要求给出合作模式与合作条款，GENERAL 模式还必须先发布过套餐；随后创建机构与管理员账号、
+     * 初始化合作数据，并用 {@code FOR UPDATE} 锁定申请行，防止重复审核。
+     * 拒绝时只回写状态。审核动作会记录操作人 ID 与时间。
+     *
+     * @param id     申请回执
+     * @param review 审核结果与开通参数
+     * @param actor  审核人用户 ID
+     */
     @Transactional
     public void review(UUID id, Review review, long actor) {
         requirePlatform();
@@ -127,6 +171,13 @@ public class CooperationRegistration {
     }
 }
 
+/**
+ * 机构合作相关接口：公开的入驻申请入口 + 平台侧的审核、合作变更、返点结算与学生开通。
+ * <p>
+ * {@code /api/tenant/register}、{@code /api/tenant/register/status} 是免登录接口，只按 IP 与手机号限流，
+ * 因此不要把查询类敏感信息放进来；{@code /api/saas/cooperation/**} 与 {@code /api/billing/cooperation/**}
+ * 在安全配置中限定为超级管理员。
+ */
 @RestController
 @RequiredArgsConstructor
 class CooperationController {

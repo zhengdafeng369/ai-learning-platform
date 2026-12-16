@@ -12,6 +12,14 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Base64;
 
+/**
+ * 图片处理工具：等比例缩小到指定最大宽度、按质量压缩、转 data URI Base64。
+ * <p>
+ * 只用 JDK 自带的 AWT/ImageIO，不引入第三方图形库。两点副作用需注意：
+ * 缩放后的输出固定为 {@code TYPE_INT_RGB} 并以 jpg 序列化，透明通道会丢失（PNG 透明底会变黑）；
+ * quality 仅对 JPEG 生效，其它格式走 ImageIO 默认编码。
+ * Base64 结果会膨胀约 4/3，仅用于把图片塞进 JSON 的小图场景，大图请走文件接口。
+ */
 public class ImageUtils {
 
     /**

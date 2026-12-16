@@ -61,6 +61,14 @@ public class RechargeService {
     public record Decision(Boolean approve, BigDecimal receivedAmount) {}
     record Target(String audience, long id, long scope) {}
 
+    /**
+     * 组装「我的充值」页面数据：报价、可选套餐、会员到期日、钱包、合作模式与最近订单。
+     * <p>
+     * 是否展示邀请码入口、是否允许充值都取决于当前账号的合作模式与是否已有缴费记录，
+     * 前端不要自行推断这些开关。
+     *
+     * @return 充值页面数据
+     */
     public Page mine() {
         long actor = billing.currentUser();
         Target target = target(actor);
@@ -132,6 +140,13 @@ public class RechargeService {
         return platformStudent(target) || ("STUDENT".equals(target.audience()) && "DEEP".equals(actorMode(target)));
     }
 
+    /**
+     * 按邀请码试算首单折后价，只读不落库。
+     *
+     * @param code   邀请码，为空时回落到学生已绑定的推荐机构
+     * @param months 套餐月数
+     * @return 折后金额与折扣百分比
+     */
     public InviteQuote inviteQuote(String code, Integer months) {
         Target target = target(billing.currentUser());
         if (target==null || !platformStudent(target)) throw new BusinessException("此账号不适用推荐优惠");
@@ -141,6 +156,14 @@ public class RechargeService {
         return new InviteQuote(discounted(plan,referral),referral.discount());
     }
 
+    /**
+     * 机构提交学生月数采购申请（待平台审核）。
+     * <p>
+     * 只允许 DEEP 合作机构；按采购单价实时计算金额并与前端报价比对，价格变动即要求重新确认；
+     * 同一凭证号或已有待审申请都会被拒绝，防止重复下单。
+     *
+     * @param command 凭证号、月数与报价金额
+     */
     @Transactional
     public void purchaseMonths(MonthPurchase command) {
         long actor=billing.currentUser();
@@ -188,11 +211,24 @@ public class RechargeService {
                 ? new WalletSummary(balance, entries, topupAllowed) : null;
     }
 
+    /**
+     * 当前管理员范围的可用余额，仅当该范围允许使用钱包充值时返回。
+     *
+     * @return 余额；平台级或不允许使用钱包时返回 null
+     */
     public BigDecimal reviewBalance() {
         long scope = billing.managementScope();
         return scope == 0 || !walletTopupAllowed(scope, cooperation.mode(scope)) ? null : wallet.balance(scope);
     }
 
+    /**
+     * 机构提交钱包充值申请（待平台审核）。
+     * <p>
+     * 金额上限 9999999999.99 且最多两位小数，凭证号 4–100 位；
+     * 同一机构只允许存在一笔待审充值，凭证号重复视为重复提交。
+     *
+     * @param command 凭证号与充值金额
+     */
     @Transactional
     public void submitWalletTopup(Topup command) {
         long actor = billing.currentUser();
@@ -256,10 +292,22 @@ public class RechargeService {
                 .max(new BigDecimal("0.01"));
     }
 
+    /**
+     * 读取指定对象类型已发布的套餐配置。
+     *
+     * @param audience 收费对象类型
+     * @return 套餐配置
+     */
     public Publication managedPlans(String audience) {
         return catalog.managedPlans(audience);
     }
 
+    /**
+     * 发布套餐配置（超级管理员专用）。
+     *
+     * @param audience    收费对象类型
+     * @param publication 期限、折扣与权益
+     */
     public void publishPlans(String audience, Publication publication) {
         requirePlatform();
         catalog.publishPlans(audience, publication);
@@ -269,10 +317,20 @@ public class RechargeService {
         return RechargeCatalog.plans(db, scope, audience, monthlyRate);
     }
 
+    /**
+     * 读取当前管理员范围的收费联系方式。
+     *
+     * @return 联系信息；未配置时返回 null
+     */
     public Contact managedContact() {
         return catalog.managedContact();
     }
 
+    /**
+     * 保存收费联系方式（超级管理员专用），电话与邮箱至少填一项。
+     *
+     * @param value 联系信息
+     */
     public void saveContact(Contact value) {
         requirePlatform();
         catalog.saveContact(value);
@@ -282,6 +340,15 @@ public class RechargeService {
         if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可管理收费");
     }
 
+    /**
+     * 提交充值申请（个人/机构自助）。
+     * <p>
+     * 顺序要点：先锁租户与充值目标，再校验凭证号与待审订单，最后按当前报价与套餐版本重新计算金额，
+     * 与前端报价不一致时要求刷新后重提，避免审批前后金额被改。凭证号已存在时按幂等处理：
+     * 已驳回则提示联系管理员，其余状态直接返回。订单统一落在平台范围由平台审核。
+     *
+     * @param submission 凭证号、报价金额、套餐月数、邀请码与套餐版本
+     */
     @Transactional
     public void submit(Submission submission) {
         long actor = billing.currentUser();
@@ -330,12 +397,28 @@ public class RechargeService {
         log.info("充值申请已写入，orderId={}, scope={}, audience={}, months={}", id, orderScope, target.audience(), plan.months());
     }
 
+    /**
+     * 待审核充值申请列表（平台管理员专用），最多 100 条。
+     *
+     * @return 待处理订单
+     */
     public List<Order> pending() {
         requirePlatform();
         long scope = billing.managementScope();
         return list("o.status='PENDING' AND (?=0 OR o.scope_id=?)", scope, scope);
     }
 
+    /**
+     * 审核充值申请：通过则加款并发放权益，拒绝只回写状态。
+     * <p>
+     * 关键约束：审核人不能是自己提交的订单；实收金额必须与订单金额完全一致；
+     * 订单行先加 {@code FOR UPDATE} 锁，重复提交同一结果按幂等直接返回。
+     * 通过后按申请类型分别处理：钱包充值加余额、学生月数加机构余额、
+     * 其余走权益登记（首单推荐订单跳过钱包扣减并置返点为待结算）。
+     *
+     * @param id       订单 ID
+     * @param decision 审核结果与实收金额
+     */
     @Transactional
     public void decide(UUID id, Decision decision) {
         requirePlatform();
