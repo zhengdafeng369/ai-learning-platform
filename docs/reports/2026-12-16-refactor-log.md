@@ -262,3 +262,28 @@
 **重要更正**：前一轮扫描报告的「117 个未使用 import」是脚本缺陷导致的误报（把 `import { type X }` 里的 `type X` 当成完整符号名去匹配，导致所有类型导入都被判为未使用）。以 ESLint + `vue-tsc` 的实际结果为准：真正无用的只有 1 处。同理，「83 个导出但无外部引用的 type/interface」也需重新评估，暂不作为删除依据。
 
 **包管理器统一（提交 `ef456c1`）**：仓库此前同时存在 `package-lock.json` 与 `pnpm-lock.yaml`，且全仓无任何地方引用 pnpm（无 `packageManager` 字段、无 `.npmrc`、无 CI/文档脚本引用），已确认 npm 为唯一事实来源后：新增 `"packageManager": "npm@10.9.7"` 到 `package.json`，删除 `pnpm-lock.yaml`。删除前执行 `npm install --package-lock-only` 确认锁文件同步、`npm ls --depth=0` 确认依赖树完整；删除后 `vue-tsc -b` 零错误、`vitest run` 55 passed、`eslint src` 0 问题。
+
+## 批次 B 二次扫描：前端冗余代码（2026-12-16 完成）
+
+修正上一轮的扫描缺陷后重做，三条证据链交叉验证：
+
+1. **导出符号扫描（修正版）**：区分「完全零引用（含本文件）」与「仅本文件内使用」，避免把 `import { type X }` 误判为未使用。
+2. **ESLint `no-unused-imports`**：0 问题（import 层面已干净）。
+3. **TypeScript 精确检查**：`tsconfig.app.json` 本就开启 `noUnusedLocals`/`noUnusedParameters`，用 `vue-tsc -b --force` 做全量重检（绕过增量缓存），**0 个未使用局部变量/参数**。
+
+结论与处理：
+
+| 类别 | 数量 | 处理 |
+|---|---|---|
+| 零引用的导出函数/常量 | 0 | 上一轮已清理 16 个 |
+| 未使用 import | 0 | 上一轮 ESLint 已清 |
+| 未使用的局部变量/参数 | 0 | TS 全量重检无问题 |
+| 完全无引用的类型 | 4 | `LoginForm`/`RegisterForm`/`LoginVO`（`src/types/user.ts` 全文件无人 import，整文件删除）；`FigureMode`（`api/aiRuntime.ts`）；`ImageRules`（`views/exam/uploadImageQuality.ts`） |
+| 未使用的 catch 绑定 | 2 | `useUserForm.ts` 两处 `catch (error)` → `catch`（TS 不检查 catch 绑定，ESLint 检出） |
+| 注释掉的代码块（≥2 行形似代码） | 0 | 无需处理 |
+
+保留并说明：
+- 扫描出的 8 个「未被任何文件导入的文件」全部是误报：`vite-env.d.ts`、`types/global.d.ts`（TypeScript 全局加载）与 6 个 `__tests__/*.spec.ts`（vitest glob 收集）。
+- **51 个「导出但仅本文件内使用的 type/interface」**：属导出范围过宽，不是死代码（删 `export` 才有效）。建议后续单独做一次「收敛导出面」的提交，不要混在本次清理里。
+
+验证：`npx eslint src` 0 问题；`npx vue-tsc -b --force` 0 错误；`npx vitest run` 55 passed。提交 `9e6e831`。
