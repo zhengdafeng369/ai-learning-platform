@@ -1,4 +1,19 @@
-"""Fill missing printed material from local references and public exam pages."""
+"""从本地参考资料与公开试卷页补全缺失的印刷材料。
+
+【职责】
+OCR 只拿到残缺题干、缺选项或图表描述时，按优先级依次尝试：
+本地目录（OCR_REFERENCE_CATALOG）→ 内置校验版参考 → 共享题库/本地试卷索引
+→ 授权归档目录（OCR_ZXXK_AUTHORIZED_ARCHIVE）→ 公开页面与学科网候选版本。
+
+【边界】
+- 只补"印刷材料"（题干、选项、标准答案、解析），不改学生作答；
+- 学生作答、已核验答案的优先级始终高于网络补全；
+- 每个来源的判定结果都写进 events，由 complete_references 统一落日志。
+
+【失败行为】
+网络、解析、数据库错误都只记录到 events（或一条 warning），
+不向上抛异常，保证批改主流程可以继续。
+"""
 import json
 import os
 import re
@@ -49,6 +64,17 @@ BUILTIN_LOCAL_REFERENCE = json.loads(
 
 
 def printed_material_pending(question):
+    """判断这道题的印刷材料是否还需要补全。
+
+    命中任一条件即为"待补"：已标记 printed_material_unconfirmed、题干为空、
+    选择题还没有可用选项、或待复核原因属于印刷材料类（PRINTED_MATERIAL_REVIEW）。
+
+    Args:
+        question: 单题字典。
+
+    Returns:
+        True 表示需要继续找参考材料；False 表示印刷材料已可用。
+    """
     return bool(question.get("printed_material_unconfirmed") or not question.get("content")
                 or question.get("type") in CHOICE_TYPES and not option_map(_stem(question)[1])
                 or (question.get("review_reason") or "").startswith(PRINTED_MATERIAL_REVIEW))
@@ -158,17 +184,39 @@ def _classify_electronic(questions):
 
 
 def _fetch_public(url, limit):
+    """抓取公开页面或附件（不跟随重定向，带总时长与体积上限）。
+
+    Args:
+        url: 目标地址（白名单由调用方 _read_public / _read_original 校验）。
+        limit: 允许读取的最大字节数。
+
+    Returns:
+        (body, "parsed") 成功；失败返回 (None, 原因码)，原因码为
+        http_<状态码> / read_deadline / page_too_large。
+        网络异常照旧向上抛 requests.RequestException，由调用方转成失败码。
+
+    副作用：发起外部 HTTP 请求；开始、失败、成功都打印一条日志（只记 host，
+    不打印 query，避免把签名参数写进日志）。
+    """
     started = time.monotonic()
+    host = urlsplit(url).netloc
+    logger.info("外部页面抓取开始 host=%s limit=%d", host, limit)
     with reference_http.get(url, timeout=(3, 5), stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
+            logger.warning("外部页面抓取失败 host=%s status=%d 耗时=%dms", host, response.status_code,
+                           (time.monotonic() - started) * 1000)
             return None, f"http_{response.status_code}"
         body = bytearray()
         for chunk in response.iter_content(16384):
             if time.monotonic() - started > 8:
+                logger.warning("外部页面抓取超时（读取超过 8s）host=%s 已读=%d 字节", host, len(body))
                 return None, "read_deadline"
             body.extend(chunk)
             if len(body) > limit:
+                logger.warning("外部页面抓取超限 host=%s limit=%d", host, limit)
                 return None, "page_too_large"
+    logger.info("外部页面抓取完成 host=%s bytes=%d 耗时=%dms", host, len(body),
+                (time.monotonic() - started) * 1000)
     return bytes(body), "parsed"
 
 
@@ -178,18 +226,40 @@ def _document_hosts():
 
 
 def _read_original(url, hosts):
+    """读取电子原卷/参考答案附件并转成纯文本。
+
+    Args:
+        url: 附件地址。
+        hosts: 允许的附件域名集合。
+
+    Returns:
+        (document_text, "parsed")；失败时 ("" , 原因码)，原因码包括
+        unsupported_attachment / http_* / read_deadline / page_too_large /
+        网络失败码 / attachment_parse_failed / attachment_text_missing。
+        不抛异常。
+
+    副作用：可能发起外部 HTTP 请求（并发出一行成功或失败日志）。
+    """
     if not file_url(url, hosts):
+        logger.warning("附件跳过：域名不在白名单 host=%s", urlsplit(url).netloc)
         return "", "unsupported_attachment"
     try:
         body, status = _fetch_public(url, FILE_LIMIT)
         if body is None:
+            logger.warning("附件读取失败 host=%s reason=%s", urlsplit(url).netloc, status)
             return "", status
         document = document_text(body)
     except requests.RequestException as error:
+        logger.warning("附件读取网络异常 host=%s error=%s", urlsplit(url).netloc, type(error).__name__)
         return "", reference_http.failure_code(error)
     except (ValueError, RuntimeError, KeyError, BadZipFile, ParseError):
+        logger.warning("附件解析失败 host=%s", urlsplit(url).netloc)
         return "", "attachment_parse_failed"
-    return (document, "parsed") if document.strip() else ("", "attachment_text_missing")
+    if not document.strip():
+        logger.warning("附件无可用文本 host=%s", urlsplit(url).netloc)
+        return "", "attachment_text_missing"
+    logger.info("附件解析完成 host=%s 文本长度=%d", urlsplit(url).netloc, len(document))
+    return document, "parsed"
 
 
 def _read_zxxk_archive(url, archive):
@@ -228,6 +298,21 @@ def _read_zxxk_archive(url, archive):
 
 
 def _read_public(url, *, edition=None):
+    """读取一个公开来源（电子原件、附件或学科网页面）并解析出题目。
+
+    Args:
+        url: 来源地址，需命中附件白名单或 PUBLIC_HOSTS。
+        edition: 可选字典，命中学科网页面时由 read_edition 回填版本信息
+            （价格、附件数、失败附件等）。
+
+    Returns:
+        (questions, status)：questions 为 {题号: 题目字典} 或 None；
+        status 为 electronic_original / cached_public_text / parsed /
+        unsupported_public_page / page_too_large / no_public_exam_text 等，
+        直接写进补全 events，不抛异常。
+
+    副作用：可能读本地页面缓存（命中则不发网络请求）或发起外部请求。
+    """
     target = urlsplit(url)
     hosts = _document_hosts()
     if file_url(url, hosts):
@@ -243,12 +328,15 @@ def _read_public(url, *, edition=None):
              if cache_dir and target.netloc == "zy.21cnjy.com" and re.fullmatch(r"/\d+", target.path) else None)
     origin = "parsed"
     if cache and cache.is_file():
+        logger.info("命中本地页面缓存 host=%s file=%s", target.netloc, cache.name)
         with cache.open("rb") as cached:
             body = cached.read(1_500_001)
         if len(body) > 1_500_000:
+            logger.warning("本地页面缓存超限 host=%s file=%s", target.netloc, cache.name)
             return None, "page_too_large"
         origin = "cached_public_text"
     else:
+        logger.info("未命中本地页面缓存，转外部抓取 host=%s", target.netloc)
         body, origin = _fetch_public(url, 1_500_000)
         if body is None:
             return None, origin
@@ -279,6 +367,7 @@ def _read_public(url, *, edition=None):
         if original:
             for question in original.values():
                 question["source_urls"] = [file, url]
+            logger.info("公开来源解析出电子原件 host=%s 题数=%d", target.netloc, len(original))
             return original, "electronic_original"
     parsed = _public_questions(bytes(body))
     if parsed:
@@ -288,6 +377,8 @@ def _read_public(url, *, edition=None):
                 if number in parsed:
                     parsed[number].update(supplement, anchor_content=parsed[number]["content"],
                                           verified_transcription=True)
+    logger.info("公开来源解析结束 host=%s 题数=%d outcome=%s", target.netloc, len(parsed or {}),
+                origin if parsed else "no_public_exam_text")
     return parsed, origin if parsed else "no_public_exam_text"
 
 
@@ -366,6 +457,29 @@ def _set_original_display(question, candidate, source):
 
 def _apply(questions, pending, source, candidates, events, *, local, matches=None, recover_missing=False,
            verified_paper=False, display_only=False):
+    """用一个来源的候选题库，逐题校验并补全印刷材料。
+
+    只对 pending 指定的题目下标操作；先按题号锚点判定"整卷是否同版"
+    （网络来源要求至少 3 个独立锚点），再逐题做题干/选项一致性校验，
+    只有通过校验的字段才会写回，并把每道题的判定写进 events。
+
+    Args:
+        questions: 题目列表（原地修改）。
+        pending: 需要处理的下标序列。
+        source: 来源标识（"local:<id>" 或来源 URL），写入 reference_source。
+        candidates: 该来源的候选题库 {题号: 题目字典}。
+        events: 判定事件列表（原地追加，供 complete_references 统一落日志）。
+        local: 是否本地来源（本地来源放宽整卷锚点要求）。
+        matches: 题库复用匹配结果，补全题干/选项后要按题号剔除失效匹配。
+        recover_missing: 是否用该来源补回完全缺失的题。
+        verified_paper: 该来源是否已由整卷指纹确认同版。
+        display_only: 只补展示用的原卷内容，不改判分相关字段。
+
+    Returns:
+        None（结果全部体现在 questions 与 events 上）。
+
+    副作用：原地修改 questions，可能剔除 matches 中的失效项；不调用外部接口。
+    """
     anchor_numbers = _paper_anchors(questions, candidates)
     anchors = len(anchor_numbers)
     same_edition = verified_paper or anchors >= 3
@@ -601,9 +715,37 @@ def _apply(questions, pending, source, candidates, events, *, local, matches=Non
 def complete_references(questions, subject, title, matches, practice_id, *, recover_missing=False,
                         paper_hash=None, read_heading=None, upload_ip=None, printed_total_matched=False,
                         use_shared_bank=False, declared_total=None, read_login_region=None):
-    """Audit each bounded lookup while preserving authoritative local keys and student evidence."""
+    """Audit each bounded lookup while preserving authoritative local keys and student evidence.
+
+    补全入口：按固定优先级依次尝试本地目录、内置校验参考、共享题库与本地试卷索引、
+    授权归档、公开页面与学科网候选版本，每步只补"仍缺"的印刷材料。
+
+    Args:
+        questions: 题目列表（原地补全）。
+        subject: 学科编码。
+        title: 上传时的试卷标题（可被页面识别出的标题覆盖）。
+        matches: 题库复用匹配结果（题号 → 匹配对象）。
+        practice_id: 批次/练习编号，仅用于日志关联。
+        recover_missing: 是否允许补回完全缺失的题。
+        paper_hash: 整卷指纹，用于确认"同版"。
+        read_heading: 读取卷面标题的回调（无则跳过）。
+        upload_ip: 上传端 IP，用于推断地区（只用于选公开来源）。
+        printed_total_matched: 印刷分值合计已匹配时不再补回缺题。
+        use_shared_bank: 是否允许读写共享题库/本地试卷索引。
+        declared_total: 上传时声明的总分。
+        read_login_region: 读取最近登录地区的回调（可选）。
+
+    Returns:
+        events 列表（每条来源判定一个字典，最后追加 finished 汇总项）。
+
+    副作用：原地修改 questions；可能发起外部网络请求、读写本地索引库；
+    全部事件在方法末尾一次性写入日志（含 practice_id 与汇总耗时），
+    单条来源失败只记录事件或一条 warning，不向上抛异常。
+    """
     started = time.monotonic()
     events = []
+    logger.info("试卷补全开始 practice_id=%s 题目数=%d 学科=%s recover_missing=%s",
+                practice_id, len(questions), subject, recover_missing)
     public_subject = subject_key(subject)
     prefer_original = public_subject in ("Chemistry", "Physics")
     for index, q in enumerate(questions):
@@ -937,6 +1079,8 @@ def complete_references(questions, subject, title, matches, practice_id, *, reco
                    "missing_questions_unverified": missing_questions_pending(),
                    "remaining_numbers": [str(questions[index]["number"]) for index in pending()],
                    "elapsed_ms": round((time.monotonic() - started) * 1000)})
+    logger.info("试卷补全结束 practice_id=%s 事件数=%d 仍缺印刷材料=%d 耗时=%dms", practice_id,
+                len(events), len(pending()), round((time.monotonic() - started) * 1000))
     for event in events:
         logger.info("试卷补全 practice_id=%s %s", practice_id, json.dumps(event, ensure_ascii=False))
     return events
