@@ -72,7 +72,6 @@ export async function checkUploadImage(file: File): Promise<string[]> {
 }
 
 export const paperImageRules = { maxMb: 5, formats: ['jpeg', 'png', 'bmp'] }
-type ImageRules = { maxMb: number; formats: string[] }
 
 async function imageFormat(file: File) {
   const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer())

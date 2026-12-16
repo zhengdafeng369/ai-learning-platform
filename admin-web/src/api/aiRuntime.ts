@@ -2,7 +2,6 @@ import request from '@/utils/request'
 
 export type OcrProvider = 'aliyun' | 'baidu' | 'volcengine'
 export type OcrRoute = OcrProvider
-export type FigureMode = OcrProvider | 'hybrid' | 'off'
 
 export interface AiRuntimeSettings {
   paperProvider: OcrRoute

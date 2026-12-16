@@ -122,7 +122,7 @@ export function useUserForm(refresh: () => Promise<void>) {
         remark: data.remark
       })
       dialogVisible.value = true
-    } catch (error) {
+    } catch {
       ElMessage.error('获取用户信息失败')
     }
   }
@@ -164,7 +164,7 @@ export function useUserForm(refresh: () => Promise<void>) {
       ElMessage.success(formData.id ? '更新成功' : '新增成功')
       dialogVisible.value = false
       refresh()
-    } catch (error) {
+    } catch {
       ElMessage.error('操作失败')
     } finally {
       submitLoading.value = false
