@@ -119,6 +119,8 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
             if (ClassConfiguration.isNotEmpty(dto.getEndDate())) existing.setEndDate(LocalDate.parse(dto.getEndDate()));
             configuration.saveClassConfiguration(existing, dto);
             syncPlan(existing, dto);
+            log.info("[班级更新] classId={}, className={}, tenantId={}, 状态={}", existing.getId(),
+                    existing.getClassName(), existing.getTenantId(), existing.getStatus());
             return;
         }
 
@@ -135,6 +137,8 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         this.save(entity);
         configuration.saveClassConfiguration(entity, dto);
         syncPlan(entity, dto);
+        log.info("[班级创建] classId={}, className={}, tenantId={}, 年级={}, 容量={}", entity.getId(),
+                entity.getClassName(), entity.getTenantId(), entity.getGradeCode(), entity.getMaxStudentCount());
     }
 
     /** 更新班级：先取班级行锁，只覆盖请求中非空的字段，再同步成员与排课。 */
@@ -158,6 +162,8 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         if (ClassConfiguration.isNotEmpty(dto.getEndDate())) entity.setEndDate(LocalDate.parse(dto.getEndDate()));
         configuration.saveClassConfiguration(entity, dto);
         syncPlan(entity, dto);
+        log.info("[班级更新] classId={}, className={}, tenantId={}, 状态={}", entity.getId(),
+                entity.getClassName(), entity.getTenantId(), entity.getStatus());
     }
 
     /** 排课预查：只读，班级已存在时按其所属机构校验，否则从任课教师推导租户。 */
@@ -395,6 +401,7 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         staffAccess.requireAdmin();
         StudentClass cls = lockClass(classId);
         scheduling.generate(cls);
+        log.info("[排课生成] classId={}, className={}, tenantId={}", cls.getId(), cls.getClassName(), cls.getTenantId());
     }
 
 
@@ -412,6 +419,8 @@ public class ClassServiceImpl extends ServiceImpl<ClassMapper, StudentClass> imp
         entity.setTenantId(staffAccess.targetTenant(entity.getTenantId()));
         entity.setCurrentStudentCount(0);
         this.save(entity);
+        log.info("[班级创建] classId={}, className={}, tenantId={}, 年级={}", entity.getId(),
+                entity.getClassName(), entity.getTenantId(), entity.getGradeCode());
     }
 
     /** 不带筛选条件的班级分页，等价于全部条件为 null 的重载。 */

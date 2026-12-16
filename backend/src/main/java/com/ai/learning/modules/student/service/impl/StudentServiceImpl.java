@@ -149,6 +149,7 @@ public class StudentServiceImpl implements StudentService {
         info.setJoinTime(LocalDateTime.now());
         info.setTenantId(user.getTenantId());
         studentInfoMapper.insert(info);
+        log.info("[学生创建] userId={}, tenantId={}, status={}", user.getId(), user.getTenantId(), user.getStatus());
     }
 
     /**
@@ -234,6 +235,7 @@ public class StudentServiceImpl implements StudentService {
             info.setAddress(dto.getAddress());
             studentInfoMapper.updateById(info);
         }
+        log.info("[学生更新] userId={}, tenantId={}, status={}, grade={}", user.getId(), user.getTenantId(), user.getStatus(), user.getGrade());
     }
 
     /**
@@ -246,6 +248,7 @@ public class StudentServiceImpl implements StudentService {
         access.requireAdmin();
         access.account(id, "STUDENT");
         userMapper.deleteById(id);
+        log.info("[学生删除] userId={}", id);
     }
 
     /**
@@ -260,6 +263,7 @@ public class StudentServiceImpl implements StudentService {
         RegistrationRules.password(newPassword);
         user.setPassword(passwordEncoder.encode(newPassword));
         userMapper.updateById(user);
+        log.info("[学生密码重置] userId={}, tenantId={}", id, user.getTenantId());
     }
 
     /**

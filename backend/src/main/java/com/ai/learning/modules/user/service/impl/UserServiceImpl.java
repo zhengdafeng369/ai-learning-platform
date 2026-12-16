@@ -127,6 +127,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         boolean updated = this.updateById(entity);
         if (updated) {
+            log.info("[用户更新] userId={}, 原状态={}, 现状态={}, 原角色={}, 现角色={}", entity.getId(),
+                    previous == null ? null : previous.getStatus(),
+                    entity.getStatus() == null && previous != null ? previous.getStatus() : entity.getStatus(),
+                    previous == null ? null : previous.getRole(),
+                    entity.getRole() == null && previous != null ? previous.getRole() : entity.getRole());
             if (roleIds != null) updateRoles(entity.getId(), roleIds);
             updateTeacherInfoIfNeeded(entity);
         }
@@ -165,6 +170,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!passwordEncoder.matches(oldPassword, user.getPassword())) throw new BusinessException("旧密码错误");
         user.setPassword(passwordEncoder.encode(newPassword));
         this.updateById(user);
+        log.info("[账号安全] 密码已修改 userId={}", userId);
     }
 
     /**

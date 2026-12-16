@@ -495,6 +495,9 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         this.updateById(tenant);
 
         log.info("租户套餐升级成功：{} → {}", tenant.getTenantName(), targetPkg.getPackageName());
+        log.info("[机构管理] 容量已调整：机构ID={}, 套餐={}, 学生名额={}, 教师名额={}, AI额度={}, 存储上限={}",
+                tenant.getId(), targetPkg.getPackageName(), tenant.getStudentLimit(), tenant.getTeacherLimit(),
+                tenant.getApiCallLimit(), tenant.getStorageLimit());
         return toVO(tenant);
     }
 
