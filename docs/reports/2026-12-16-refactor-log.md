@@ -261,4 +261,4 @@
 
 **重要更正**：前一轮扫描报告的「117 个未使用 import」是脚本缺陷导致的误报（把 `import { type X }` 里的 `type X` 当成完整符号名去匹配，导致所有类型导入都被判为未使用）。以 ESLint + `vue-tsc` 的实际结果为准：真正无用的只有 1 处。同理，「83 个导出但无外部引用的 type/interface」也需重新评估，暂不作为删除依据。
 
-**遗留风险**：仓库同时存在 `package-lock.json` 与 `pnpm-lock.yaml`，本次只更新了 npm 锁文件，`pnpm-lock.yaml` 已过期。建议统一到 npm 并删除 pnpm 锁文件（属破坏性操作，需你确认后执行）。
+**包管理器统一（提交 `ef456c1`）**：仓库此前同时存在 `package-lock.json` 与 `pnpm-lock.yaml`，且全仓无任何地方引用 pnpm（无 `packageManager` 字段、无 `.npmrc`、无 CI/文档脚本引用），已确认 npm 为唯一事实来源后：新增 `"packageManager": "npm@10.9.7"` 到 `package.json`，删除 `pnpm-lock.yaml`。删除前执行 `npm install --package-lock-only` 确认锁文件同步、`npm ls --depth=0` 确认依赖树完整；删除后 `vue-tsc -b` 零错误、`vitest run` 55 passed、`eslint src` 0 问题。
