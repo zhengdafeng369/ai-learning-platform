@@ -57,7 +57,7 @@ MAX_TOKENS_CAP = config.deepseek.MAX_TOKENS_CAP
 
 
 class MissingChoiceKey(ValueError):
-    """The available question text did not establish a choice key."""
+    """选择题题干与选项不足以确定标准答案时抛出的错误（与普通解析失败区分）。"""
 
 
 class DeepSeekCorrectionService:
@@ -90,6 +90,22 @@ class DeepSeekCorrectionService:
     # 批改主入口
     # ================================================================
     def explain_wrong_answer(self, question, result, subject):
+        """给已判错的题补一句错因说明。
+
+        只处理 grade_status=wrong 且同时有学生作答、标准答案、题干的题；
+        其余情况原样返回 result，不改任何字段。
+
+        Args:
+            question: 单题字典（需含 content / student_answer / options 等）。
+            result: 该题的批改结果字典。
+            subject: 学科编码。
+
+        Returns:
+            新的结果字典（dict(result, error_reason=...)）；无可用模型或调用失败时
+            error_reason 退化为本地规则生成的说明文本。
+
+        副作用：命中时调用一次 DeepSeek 外部接口（stage=wrong_answer_diagnosis，计费）。
+        """
         if result.get("grade_status") != "wrong":
             return result
         student = (question.get("student_answer") or "").strip()
@@ -129,6 +145,7 @@ class DeepSeekCorrectionService:
                 + json.dumps(material, ensure_ascii=False)
             )
             try:
+                diagnosis_started = time.monotonic()
                 response = self._call_deepseek(prompt, stage="wrong_answer_diagnosis", thinking=True, json_output=True)
                 payload = parse_loose_json(response, context=f"wrong_answer_diagnosis_q{question.get('number')}")
                 if not isinstance(payload, dict):
@@ -138,14 +155,30 @@ class DeepSeekCorrectionService:
                     "与标准答案不符", "所选选项与标准答案不同", "答案错误",
                 ):
                     reason = detail
+                    logger.info("第%s题错因分析已生成 耗时=%dms", question.get("number"),
+                                (time.monotonic() - diagnosis_started) * 1000)
             except (requests.RequestException, ValueError, TypeError, AttributeError, RuntimeError) as error:
                 logger.warning("第%s题错因分析不可用，原因类型=%s", question.get("number"), type(error).__name__)
         return dict(result, error_reason=reason)
 
     def classify_complexity(self, questions, subject):
-        """Classify printed question demands independently of student performance."""
+        """按题目本身的认知过程要求标记复杂度 1/2/3（与学生表现无关）。
+
+        每批 8 题调用一次模型，缺结果的题再重试一次。
+
+        Args:
+            questions: 题目列表，每项需含 id 字段用于回填。
+            subject: 学科编码。
+
+        Returns:
+            {题目 id: 1|2|3}；模型不可用或全部失败时返回空字典（不抛异常）。
+
+        副作用：调用 DeepSeek 外部接口（stage=question_complexity[_retry]，计费）。
+        """
         if not questions or not self.available:
             return {}
+        started = time.monotonic()
+        logger.info("题目复杂度标记开始 题目数=%d 学科=%s", len(questions), self._get_subject_name(subject))
         result = {}
         for start in range(0, len(questions), 8):
             batch = questions[start:start + 8]
@@ -178,6 +211,8 @@ class DeepSeekCorrectionService:
                 batch = [item for item in batch if item["id"] not in result]
                 if not batch:
                     break
+        logger.info("题目复杂度标记完成 已标记=%d/%d 耗时=%dms", len(result), len(questions),
+                    (time.monotonic() - started) * 1000)
         return result
 
     def classify_difficulty(self, questions, subject):
@@ -185,9 +220,20 @@ class DeepSeekCorrectionService:
 
         与 cognitive_complexity（认知过程要求）分开评估：难度看综合度、
         计算量和隐含条件，复杂度只看解题所需的认知层级。
+
+        Args:
+            questions: 题目列表，每项需含 id 字段用于回填。
+            subject: 学科编码。
+
+        Returns:
+            {题目 id: 1|2|3}；模型不可用或全部失败时返回空字典（不抛异常）。
+
+        副作用：调用 DeepSeek 外部接口（stage=question_difficulty[_retry]，计费）。
         """
         if not questions or not self.available:
             return {}
+        started = time.monotonic()
+        logger.info("题目难度标记开始 题目数=%d 学科=%s", len(questions), self._get_subject_name(subject))
         result = {}
         for start in range(0, len(questions), 8):
             batch = questions[start:start + 8]
@@ -220,15 +266,36 @@ class DeepSeekCorrectionService:
                 batch = [item for item in batch if item["id"] not in result]
                 if not batch:
                     break
+        logger.info("题目难度标记完成 已标记=%d/%d 耗时=%dms", len(result), len(questions),
+                    (time.monotonic() - started) * 1000)
         return result
 
     def correct_question(self, question: dict, subject: str) -> dict:
+        """批改单道题：先判分，再给已判错的题补错因说明。
+
+        Args:
+            question: 单题字典（会被 uniform_question 归一化后使用）。
+            subject: 学科编码。
+
+        Returns:
+            合并了原始题目字段与批改结论的题目字典；任何异常都退化为
+            grade_status=ungraded 的兜底结果，不向上抛。
+        """
         result = self._grade_question(question, subject)
         return self.explain_wrong_answer(question, result, subject)
 
     def _grade_question(self, question: dict, subject: str) -> dict:
         """
         批改单道题
+
+        Args:
+            question: 单题字典（作答、题干、标准答案、分值等由 uniform_question 归一）。
+            subject: 学科编码。
+
+        Returns:
+            合并原始字段与批改结论的结果字典；内部捕获所有异常并返回兜底结果。
+
+        副作用：按需多次调用 DeepSeek 外部接口（计费），逐题打印批改状态。
         """
         question = uniform_question(question)
         student = question["student_answer"]
@@ -333,6 +400,18 @@ class DeepSeekCorrectionService:
             return self._merge_with_original(question, self._fallback_correction(question))
 
     def _audit_table_grade(self, question, subject, response):
+        """让模型复核表格题批改结论与原题证据是否一致。
+
+        Args:
+            question: 单题字典（题干、分值、学生原文）。
+            subject: 学科编码。
+            response: 上一次批改的模型原始返回。
+
+        Returns:
+            空字符串表示复核通过（PASS）；否则返回具体不一致原因（最长 360 字）。
+
+        副作用：调用一次 DeepSeek 外部接口（stage=table_grade_audit，计费）。
+        """
         prompt = (
             f"按学科规则审核批改：{subject_rule(subject, 'grading')}\n"
             "按原题明确要求核对每个作答要点。区分参考答案补充说明与学生实际作答，"
@@ -349,7 +428,21 @@ class DeepSeekCorrectionService:
         return re.sub(r"^FAIL\s*[:：]?\s*", "", verdict, flags=re.IGNORECASE)[:360] or "核对批改与表格和作答的具体一致性"
 
     def _correct_choice(self, question: dict, subject: str) -> dict:
-        """Solve for the key independently, then compare the student's choices in code."""
+        """先独立解出选择题标准选项，再在代码里比对学生的字母作答。
+
+        Args:
+            question: 单题字典（题干、选项、学生作答、已发布答案等）。
+            subject: 学科编码。
+
+        Returns:
+            批改结论字典（standard_answer / grade_status / is_correct 等）。
+
+        Raises:
+            ValueError: 已发布答案无法解析，或选项不足 2 个。
+            MissingChoiceKey: 模型未给出可用的标准选项。
+
+        副作用：缺标准答案时调用一次 DeepSeek 外部接口（stage=choice_key，计费）。
+        """
         content = question.get("content") or ""
         options = question.get("options") or []
         if not options:
@@ -415,6 +508,17 @@ class DeepSeekCorrectionService:
         }
 
     def describe_figure_layout(self, description: str) -> dict:
+        """根据 OCR 图形描述生成示意图布局 JSON。
+
+        Args:
+            description: 原卷图形描述文本（取前 2000 字送模型）。
+
+        Returns:
+            布局字典 {"points"/"segments"/"circles"}；模型不可用时返回空字典。
+            模型返回非 JSON 对象时 json 解析异常照旧向上抛出。
+
+        副作用：调用一次 DeepSeek 外部接口（stage=figure_layout，计费）。
+        """
         if not self.available:
             return {}
         prompt = (
@@ -433,10 +537,22 @@ class DeepSeekCorrectionService:
     def correct_paper(self, questions: List[dict], subject: str) -> List[dict]:
         """
         批改整张试卷（并发批改）
+
+        Args:
+            questions: 题目列表。
+            subject: 学科编码。
+
+        Returns:
+            与输入等长、顺序一致的结果列表；单题异常按下标写回兜底结果，
+            保证返回值不会出现 None。
+
+        副作用：按 MAX_CONCURRENT_CORRECTIONS 起线程池并发调用 DeepSeek 外部接口
+            （每题至少一次，计费），并打印整卷起止与正确数统计。
         """
         if not questions:
             return []
 
+        started = time.monotonic()
         logger.info("=" * 60)
         logger.info("📝 开始 DeepSeek 批改分析 (学科: %s)", self._get_subject_name(subject))
         logger.info("   题目数量: %d | 并发: %d", len(questions), MAX_CONCURRENT_CORRECTIONS)
@@ -460,13 +576,27 @@ class DeepSeekCorrectionService:
                     )
 
         correct_count = sum(1 for r in results if r and r.get("is_correct"))
-        logger.info("✅ 批改完成: 正确 %d/%d", correct_count, len(results))
+        logger.info("✅ 批改完成: 正确 %d/%d 耗时=%dms", correct_count, len(results),
+                    (time.monotonic() - started) * 1000)
         return results
 
     # ================================================================
     # 轻量级 AI 裁判（复用模式下比对主观题）
     # ================================================================
     def compare_written(self, kind, standard, student, **details):
+        """主观题比对入口：按题型选择本地比对或 AI 裁判。
+
+        Args:
+            kind: 题型（已归一化）。
+            standard: 标准答案。
+            student: 学生作答。
+            **details: 透传给 AI 裁判（题干、评分参考、满分、学科）。
+
+        Returns:
+            {"status": correct/wrong/blank/ungraded, "reason": 说明}。
+
+        副作用：需要时调用 compare_answers_with_ai（外部接口计费）。
+        """
         if kind in ("填空", "填空题") and same_fill_answer(student, standard):
             return {"status": "correct", "reason": ""}
         if not self.available and student:
@@ -480,6 +610,21 @@ class DeepSeekCorrectionService:
                                 question=None, solution_steps=None, maximum=None, subject=None) -> dict:
         """
         轻量级 AI 裁判：复用标准答案和已有步骤，仅裁决本次作答。
+
+        Args:
+            question_type: 题型（已归一化）。
+            standard_answer: 标准答案。
+            student_answer: 学生作答。
+            question: 题干（送模型前截断 3000 字）。
+            solution_steps: 评分参考（截断 1500 字）。
+            maximum: 满分（保留参数，当前仅随题传入）。
+            subject: 学科编码，用于取评分规则。
+
+        Returns:
+            {"status": correct/wrong/blank/ungraded, "reason": 说明}；调用异常返回
+            status=ungraded，不向上抛。
+
+        副作用：调用一次 DeepSeek 外部接口（stage=judge，计费）。
         """
         if not student_answer.strip():
             return {"status": "blank", "reason": "学生未作答"}
@@ -525,10 +670,22 @@ class DeepSeekCorrectionService:
 
         使用更便宜的 deepseek-flash 模型以节省成本。返回 {"题号": "作答"} 字典，
         失败或不可用时返回空字典（调用方按兜底失败处理）。
+
+        Args:
+            answer_text: 答题卡 OCR 原始文本（只在内存里送模型，不写日志）。
+            question_count: 本题卷的题目总数。
+            subject: 学科编码，用于取转录规则。
+
+        Returns:
+            {"题号": "作答"}；模型不可用、解析失败或返回非 dict 时返回空字典。
+
+        副作用：调用一次 DeepSeek 外部接口（stage=answer_match，计费）。
         """
         if not self.available:
             return {}
 
+        started = time.monotonic()
+        logger.info("大模型答题卡兜底开始 文本长度=%d 题目数=%d", len(answer_text or ""), question_count)
         prompt = f"""
 学科转录规则：{subject_rule(subject, "recognition")}
 你是一个极其严谨的答题卡数据提取助手。
@@ -545,9 +702,12 @@ class DeepSeekCorrectionService:
             res_text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", res_text, flags=re.IGNORECASE).strip()
             parsed = json.loads(res_text)
             # 模型可能返回非 dict（如 list），校验后兜底为空 dict，避免下游用字符串索引报错
-            return parsed if isinstance(parsed, dict) else {}
+            matched = parsed if isinstance(parsed, dict) else {}
+            logger.info("大模型答题卡兜底完成 提取题数=%d 耗时=%dms", len(matched),
+                        (time.monotonic() - started) * 1000)
+            return matched
         except Exception as e:
-            logger.error("大模型答题卡兜底失败: %s", e)
+            logger.error("大模型答题卡兜底失败: %s 耗时=%dms", e, (time.monotonic() - started) * 1000)
             return {}
 
 
@@ -556,6 +716,15 @@ class DeepSeekCorrectionService:
     # ================================================================
     @staticmethod
     def _merge_with_original(question: dict, correction: dict) -> dict:
+        """把批改结论合并进原始题目（不丢字段，题号缺失时补 "?"）。
+
+        Args:
+            question: 原始题目字典。
+            correction: 批改结论字典。
+
+        Returns:
+            新字典（浅拷贝后 update），原始 question 不被修改。
+        """
         merged = dict(question)
         merged.update(correction)
         if merged.get("number") is None:
@@ -566,6 +735,17 @@ class DeepSeekCorrectionService:
     # Prompt 构建
     # ================================================================
     def _build_correction_prompt(self, question: dict, subject: str) -> str:
+        """拼接单题批改提示词（题型、题干、选项、学生作答、评分参考、发布答案）。
+
+        纯字符串拼装，不调用外部接口，也不修改 question。
+
+        Args:
+            question: 单题字典。
+            subject: 学科编码（用于取学科评分规则与中文名）。
+
+        Returns:
+            完整的提示词字符串。
+        """
         q_type = question.get("type", "未知")
         content = question.get("content", "")
         options = question.get("options", [])
@@ -676,25 +856,63 @@ class DeepSeekCorrectionService:
     # 调用 DeepSeek API（带重试）
     # ================================================================
     def supports_image_transcription(self):
+        """判断当前配置是否支持走 DeepSeek 视觉模型转写图片。
+
+        需要同时满足：Key 可用、配置了 VISION_MODEL、base_url 是 api.deepseek.com 的 https 地址。
+
+        Returns:
+            True 表示可以调用视觉模型；否则调用方按"无视觉能力"降级。
+        """
         endpoint = urlsplit(self.base_url)
         return (self.available and bool(config.deepseek.VISION_MODEL)
                 and endpoint.scheme == "https" and endpoint.hostname == "api.deepseek.com")
 
     def describe_image(self, image, prompt, *, stage="vision_figure", json_output=False):
-        """用同一个 DeepSeek 视觉模型描述图片，避免再引入第二家视觉供应商。"""
+        """用同一个 DeepSeek 视觉模型描述图片，避免再引入第二家视觉供应商。
+
+        Args:
+            image: data URL 形式的图片（base64，禁止写入日志）。
+            prompt: 提示词。
+            stage: 计费/日志用的阶段名。
+            json_output: 是否要求模型返回 JSON 对象。
+
+        Returns:
+            模型文本；不支持视觉能力时返回空字符串。
+
+        副作用：调用一次 DeepSeek 视觉接口（计费）。
+        """
         if not self.supports_image_transcription():
             return ""
+        started = time.monotonic()
+        logger.info("DeepSeek 视觉模型调用开始 stage=%s json=%s", stage, json_output)
         content = [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image, "detail": "original"}},
         ]
-        return self._call_deepseek(content, model=config.deepseek.VISION_MODEL, stage=stage,
-                                   json_output=json_output, image_input=True)
+        described = self._call_deepseek(content, model=config.deepseek.VISION_MODEL, stage=stage,
+                                        json_output=json_output, image_input=True)
+        logger.info("DeepSeek 视觉模型调用完成 stage=%s 返回字符=%d 耗时=%dms", stage,
+                    len(described or ""), (time.monotonic() - started) * 1000)
+        return described
 
     def transcribe_answer_images(self, tiles):
-        """Read handwritten evidence without sending an answer key."""
+        """把多个作答切片一次性送视觉模型转写（学生作答，不带标准答案）。
+
+        Args:
+            tiles: [(切片标签, 预期题号, 同版原题文本, 图片 data URL), ...]。
+
+        Returns:
+            {切片标签: {...}} 的字典；不支持视觉能力时返回空字典。
+
+        Raises:
+            ValueError: 模型返回的不是按切片标签索引的 JSON 对象。
+
+        副作用：调用一次 DeepSeek 视觉接口（计费）。日志只记录切片数量与耗时。
+        """
         if not self.supports_image_transcription():
             return {}
+        started = time.monotonic()
+        logger.info("DeepSeek 作答切片转写开始 切片数=%d", len(tiles))
         content = [{"type": "text", "text": (
             '只转写图片中的学生作答。逐个 T 标签返回 JSON 对象，例如 '
             '{"T1":{"number":"7","status":"ok","answer":"B"}}。'
@@ -715,10 +933,30 @@ class DeepSeekCorrectionService:
         decoded = json.loads(response)
         if not isinstance(decoded, dict):
             raise ValueError("DeepSeek 作答转写未返回按切片标签索引的 JSON")
+        logger.info("DeepSeek 作答切片转写完成 切片数=%d 返回条目=%d 耗时=%dms", len(tiles),
+                    len(decoded), (time.monotonic() - started) * 1000)
         return decoded
 
     def _call_deepseek(self, prompt: str | list, model: str = None, stage: str = "correction",
                        thinking: bool = False, *, json_output=False, image_input=False) -> str:
+        """调用 DeepSeek（或兼容端点）的 chat/completions，带重试与 token 计量。
+
+        Args:
+            prompt: 提示词；文本或 OpenAI 多模态 content 列表（含图片时禁止打印）。
+            model: 模型名；None 时用 self.model。
+            stage: 计费与日志阶段名（写入 t_token_usage 与 [cost] 日志）。
+            thinking: 是否开启思考模式（按端点决定字段写法）。
+            json_output: 是否要求 JSON 对象输出。
+            image_input: 是否为图像输入（决定 URL 前缀与是否禁止重定向）。
+
+        Returns:
+            模型返回的文本内容。
+
+        Raises:
+            RuntimeError: 重试耗尽、响应结构异常、输出被截断到上限或重定向被拒。
+
+        副作用：调用外部计费接口；成功/失败都会打印耗时，成功时另打印 [cost] token 用量。
+        """
         payload = {
             "model": model or self.model,
             "messages": [{"role": "user", "content": prompt}],
@@ -746,6 +984,7 @@ class DeepSeekCorrectionService:
 
         for attempt in range(MAX_API_RETRIES + 1):
             usage_recorded = False
+            attempt_started = time.monotonic()
             try:
                 request_options = {"allow_redirects": False} if image_input else {}
                 resp = audited_http("deepseek_chat", requests.post,
@@ -806,6 +1045,9 @@ class DeepSeekCorrectionService:
 
                         raise RuntimeError("output truncated")
 
+                logger.info("DeepSeek 调用成功 stage=%s model=%s 输出字符=%d 耗时=%dms",
+                            stage, payload["model"], len(choice["message"]["content"] or ""),
+                            (time.monotonic() - attempt_started) * 1000)
                 return choice["message"]["content"]
 
             except requests.Timeout as e:
@@ -819,6 +1061,8 @@ class DeepSeekCorrectionService:
                     )
                     time.sleep(wait)
                     continue
+                logger.warning("DeepSeek 调用失败 stage=%s error=%s 耗时=%dms（重试已耗尽）", stage,
+                               type(e).__name__, (time.monotonic() - attempt_started) * 1000)
                 raise RuntimeError(detail) from None
 
             except requests.HTTPError as e:
@@ -843,6 +1087,8 @@ class DeepSeekCorrectionService:
                     )
                     time.sleep(wait)
                     continue
+                logger.warning("DeepSeek HTTP 失败 stage=%s status=%s error=%s 耗时=%dms", stage,
+                               status, type(e).__name__, (time.monotonic() - attempt_started) * 1000)
                 raise RuntimeError(detail) from None
 
             except requests.RequestException as e:
@@ -856,6 +1102,8 @@ class DeepSeekCorrectionService:
                     )
                     time.sleep(wait)
                     continue
+                logger.warning("DeepSeek 网络异常终止 stage=%s error=%s 耗时=%dms", stage,
+                               type(e).__name__, (time.monotonic() - attempt_started) * 1000)
                 raise RuntimeError(detail) from None
 
             finally:
@@ -868,6 +1116,19 @@ class DeepSeekCorrectionService:
     # 响应解析（含 LaTeX 修复 + 字段归一化）
     # ================================================================
     def _parse_correction_response(self, response: str, question: dict, subject=None) -> dict:
+        """解析批改响应（容错 markdown 包裹、LaTeX 反斜杠），并归一化字段与判定状态。
+
+        Args:
+            response: 模型原始返回文本。
+            question: 单题字典（提供 score / published_answer / student_answer 等）。
+            subject: 学科编码，用于数学填空的等价答案兜底。
+
+        Returns:
+            归一化后的批改结论字典；无法解析成 JSON 对象时返回兜底结论
+            （grade_status=ungraded，error_reason="模型返回格式异常，作答待核"）。
+
+        副作用：解析失败时打印一条 warning，不抛异常。
+        """
         cleaned = response.strip()
 
         if cleaned.startswith("```json"):
@@ -965,6 +1226,16 @@ class DeepSeekCorrectionService:
     # 兜底方案
     # ================================================================
     def _fallback_correction(self, question: dict) -> dict:
+        """生成兜底批改结论（模型不可用、调用失败或结论不可信时使用）。
+
+        Args:
+            question: 单题字典，仅用于取 score / full_score 作为满分。
+
+        Returns:
+            grade_status=ungraded 的结论字典（不判分、不给知识点，附重试提示）。
+
+        无副作用，不调用外部接口。
+        """
         return {
             "grade_status": "ungraded",
             "is_correct": None,
@@ -984,4 +1255,5 @@ class DeepSeekCorrectionService:
     # ================================================================
     @staticmethod
     def _get_subject_name(subject_code: str) -> str:
+        """学科编码转中文名；未收录的编码原样返回。"""
         return SUBJECT_CN_NAME.get(subject_code, subject_code)
