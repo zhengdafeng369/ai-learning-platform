@@ -24,9 +24,6 @@ export function currentAccess(): Promise<Response<AccessState>> {
 export function billingPolicy(audience: Audience): Promise<Response<BillingPolicy>> {
   return request({ url: `/api/billing/policy/${audience}`, method: 'get' })
 }
-export function saveBillingPolicy(audience: Audience, data: BillingPolicy) {
-  return request({ url: `/api/billing/policy/${audience}`, method: 'put', data })
-}
 export function billingTargets(audience: Audience, query = ''): Promise<Response<BillingTarget[]>> {
   return request({ url: `/api/billing/targets/${audience}`, method: 'get', params: { query } })
 }
@@ -116,10 +113,6 @@ export interface RechargePublication { months: number[]; discounts: Record<numbe
 export function rechargePlans(audience: Audience): Promise<Response<RechargePublication>> {
   return request({ url: `/api/billing/recharge/plans/${audience}` })
 }
-export function publishRechargePlans(audience: Audience, months: number[], discounts: Record<number, number>, benefits?: Record<number, PackageBenefits>) {
-  return request({ url: `/api/billing/recharge/plans/${audience}`, method: 'put', data: { months, discounts, benefits } })
-}
-
 
 export function submitWalletTopup(reference: string, amount: string) {
   return request({ url: '/api/billing/recharge/mine/wallet', method: 'post', data: { reference, amount } })

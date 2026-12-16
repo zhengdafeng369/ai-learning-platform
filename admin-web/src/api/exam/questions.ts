@@ -37,11 +37,6 @@ export interface MistakeRecord {
 
 // ============ 接口函数 ============
 
-export function reportRecognitionError(practiceId: string, questionId: string, version: number) {
-    return request({ url: `/api/practice/${practiceId}/question/${questionId}/recognition-feedback`,
-        method: 'post', data: { version } })
-}
-
 export function practiceMistakes(pageNum: number, pageSize: number, studentId?: string, filters: MistakeFilters = {}) {
     return request({ url: '/api/practice/mistakes', params: { pageNum, pageSize, studentId, ...filters } })
 }
@@ -224,31 +219,4 @@ export async function mistakeFinalReview(params: { studentId?: string; term?: st
         records: (data?.records || []).map(item => ({ ...item, mistakeId: count(item.mistakeId),
             state: mistakeState(item.state), knowledgePointName: item.knowledgePointName || null,
             relapseCount: count(item.relapseCount) })) } }
-}
-
-export type ReviewStatus = 'due' | 'later' | 'mastered'
-
-export interface ReviewTask {
-    practiceId: string
-    questionId: string
-    questionNo: string
-    title: string
-    subject: string
-    attempts: number
-    streak: number
-    lastReviewed: string | null
-    nextReview: string | null
-}
-
-export function practiceReviewTasks(status: ReviewStatus, page: number) {
-    return request<{ total: number; records: ReviewTask[] }>({
-        url: '/api/practice/review', method: 'get', params: { status, page }
-    })
-}
-
-export function savePracticeReview(task: ReviewTask, remembered: boolean) {
-    return request({
-        url: `/api/practice/review/${task.practiceId}/${task.questionId}`, method: 'post',
-        data: { remembered, attempts: task.attempts }
-    })
 }

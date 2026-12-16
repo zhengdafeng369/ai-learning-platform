@@ -154,10 +154,6 @@ export function teachingPayroll(month: string): Promise<ApiResponse<MonthlyTeach
     return request({ url: '/api/course/schedule/payroll', method: 'get', params: { month } })
 }
 
-export function settleTeachingPayroll(month: string, teacherId: string, expectedTotal: number) {
-    return request({ url: `/api/course/schedule/payroll/${teacherId}`, method: 'put', params: { month, expectedTotal } })
-}
-
 export interface TeachingSettlementContext {
     previousEndDate: string | null
     startDate: string

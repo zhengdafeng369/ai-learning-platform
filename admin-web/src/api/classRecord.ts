@@ -24,14 +24,6 @@ export function recordCancel(id: number, reason: string) {
     return request({ url: `/api/class-record/${id}/cancel`, method: 'put', params: { reason } })
 }
 
-export function recordLeave(id: number, reason: string) {
-    return request({ url: `/api/class-record/${id}/leave`, method: 'put', params: { reason } })
-}
-
-export function recordReschedule(id: number, data: any) {
-    return request({ url: `/api/class-record/${id}/reschedule`, method: 'put', data })
-}
-
 export function saveSummary(data: any) {
     return request({ url: '/api/class-record/summary', method: 'post', data })
 }

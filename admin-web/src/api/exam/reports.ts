@@ -268,12 +268,6 @@ export async function reportFollowup(payload: ReportFollowupPayload, options?: {
     return { data: normalizeFollowupState(response.data) }
 }
 
-/** 读取当前报告的回执状态。 */
-export async function reportFollowupState(params: ReportFollowupQuery): Promise<{ data: ReportFollowupState }> {
-    const response: { data: ReportFollowupState } = await request({ url: '/api/public/report/followup', params })
-    return { data: normalizeFollowupState(response.data) }
-}
-
 /** 读取该生近 N 条回执，默认 8 条。 */
 export async function reportFollowupHistory(params: ReportFollowupHistoryQuery): Promise<{ data: ReportFollowupHistory }> {
     const response: { data: ReportFollowupHistory } = await request({

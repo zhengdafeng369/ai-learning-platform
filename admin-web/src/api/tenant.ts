@@ -57,15 +57,6 @@ export interface TenantInfo {
 }
 
 
-/** 获取机构管理员信息 */
-export function tenantGetAdmin(tenantId: number) {
-    return request({ url: `/api/saas/tenant/${tenantId}/admin`, method: 'get' })
-}
-
-/** 重置机构管理员密码 */
-export function tenantResetAdminPassword(tenantId: number, newPassword?: string) {
-    return request({ url: `/api/saas/tenant/${tenantId}/reset-admin-password`, method: 'put', params: { newPassword } })
-}
 // ========== 机构自助注册 ==========
 export const tenantRegisterApi = (data: TenantCreateForm & { cooperationIntention: string; smsCode: string }): Promise<ApiResponse<{ receipt: string }>> => {
     return request({ url: '/api/tenant/register', method: 'post', data })
@@ -91,26 +82,6 @@ export function tenantDelete(id: number) {
 
 export function tenantDetail(id: number): Promise<ApiResponse<TenantInfo>> {
     return request({ url: `/api/saas/tenant/${id}`, method: 'get' })
-}
-
-export function tenantEnable(id: number) {
-    return request({ url: `/api/saas/tenant/${id}/enable`, method: 'put' })
-}
-
-export function tenantDisable(id: number) {
-    return request({ url: `/api/saas/tenant/${id}/disable`, method: 'put' })
-}
-
-export function tenantRenew(id: number, months: number) {
-    return request({ url: `/api/saas/tenant/${id}/renew`, method: 'put', data: { months } })
-}
-
-export function tenantUpgradePackage(id: number, targetPackageId: number) {
-    return request({ url: `/api/saas/tenant/${id}/upgrade-package`, method: 'put', data: { targetPackageId } })
-}
-
-export const checkTenantCodeApi = (tenantCode: string) => {
-    return request({ url: '/api/tenant/check-code', method: 'get', params: { tenantCode } })
 }
 
 export const getTenantListApi = (): Promise<ApiResponse<TenantOption[]>> => {
