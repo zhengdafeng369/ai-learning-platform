@@ -392,3 +392,21 @@
 - `vue-tsc -b --force` 0 错误；`vitest run` **59 passed**（原 55 + 新增 4）。
 - 浏览器实测（临时注册学生 13500001010，已清理）：点「拍照扫描」后 2 秒仍是「正在打开后置摄像头…」，
   8 秒后自动切换为超时提示并出现「重试 / 相册」入口。
+
+## 扫描器找边帧读取拆分（2026-12-16 完成）
+
+`useDocumentScanner.ts`（721 行）的 `readFrame` 里混着「取帧 → 三级回退找边 → 四角归一化 → 诊断上报」四件事，
+先把纯计算部分抽成 `components/documentScanner/paperFrame.ts`：
+
+- `readPaperFrame(source, width, height, target, frame?)` 返回 `{ corners, kind, contrast }`，无状态、不读写模块变量；
+  `kind` 记录命中来源（`area-outline` / `line-outline` / `ink-outline` / `none`），供调用方决定诊断字段。
+- `useDocumentScanner.readFrame` 只保留两处状态副作用：字迹框路径切换时 `stability.reset()`、相机帧 1450ms 节流上报诊断；
+  返回结构、日志字段顺序、45% / 55% 找边边界与原实现一致。
+
+验证：
+- 新增 `paperFrame.spec.ts` 7 例：整页映射、左/右半页边界与反算、贴边结果丢弃、照片不用字迹框、相机帧对比度、取景裁剪。
+- `vue-tsc -b --force` 0 错误；`vitest run` **66 passed**（原 59 + 新增 7）。
+- 浏览器实测（临时注册学生 17700000009，已清理）：`/exam/record → 新建批改 → 拍照扫描` 能打开扫描器，
+  8 秒后出现相机超时提示与「重试 / 相册」入口，控制台 0 错误。
+- **未验证**：真机实时取景与自动找边、相册入口的实际选图（扫描器的相册/拍照 input 为 `hidden`，自动化工具无法定位，
+  相机也不可用），需真机复验。

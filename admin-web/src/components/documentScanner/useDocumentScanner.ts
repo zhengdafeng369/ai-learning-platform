@@ -3,15 +3,14 @@
  *
  * 职责：相机取景、自动找边（区域轮廓 / 直线纸边 / 字迹框三级回退）、透视矫正与光照增强、
  * 多页连续收录与结果确认。
- * 依赖：浏览器 mediaDevices 与 Canvas；图像算法来自同目录的 inkBounds / paperEdges /
- * paperGeometry / scanImage，本模块不发起 HTTP 请求，扫描结果经 emit('scanned') 交给页面去上传。
+ * 依赖：浏览器 mediaDevices 与 Canvas；图像算法来自同目录的 paperFrame / paperGeometry / scanImage，
+ * 本模块不发起 HTTP 请求，扫描结果经 emit('scanned') 交给页面去上传。
  * 生命周期：在 onBeforeUnmount 中调用 closeScanner，停止相机、清空定时器并撤销全部 ObjectURL；
  * 若在弹窗内提前返回上一页，也应手动调用 closeScanner，否则相机与预览流会继续占用。
  */
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
-import { detectInkBounds } from './inkBounds'
-import { detectPaperEdges } from './paperEdges'
-import { createPaperStability, defaultCorners, detectPaper, distance, validPaper, visibleCameraCrop, type Corners } from './paperGeometry'
+import { readPaperFrame } from './paperFrame'
+import { createPaperStability, defaultCorners, distance, validPaper, visibleCameraCrop, type Corners } from './paperGeometry'
 import { captureCanvas, cleanPaperLighting, jpegFile, scannedPageWarnings, straightenPaper, rotateScan } from './scanImage'
 import { withTimeout } from './withTimeout'
 
@@ -231,40 +230,30 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     resetLiveGuide()
   }
 
-  function readFrame(source: CanvasImageSource, width: number, height: number, useTarget = true) {
-    const sample = source instanceof HTMLVideoElement
-      ? captureVisibleVideo(source, 216) : captureCanvas(source, width, height, 216)
-    const context = sample.getContext('2d')!
-    const { left, right } = useTarget ? targetBounds(sample.width) : { left: 0, right: sample.width }
-    try {
-      const pixels = context.getImageData(left, 0, right - left, sample.height)
-      const region = detectPaper(pixels)
-      const edges = region ? null : detectPaperEdges(pixels)
-      const edgePage = edges && validPaper(edges)
-        && edges.every(point => point.x >= .025 && point.y >= .025 && point.x <= .975 && point.y <= .975)
-        ? edges : null
-      const live = source instanceof HTMLVideoElement
-      const ink = live && !region && !edgePage ? detectInkBounds(pixels) : null
-      if (live && usingInkBounds !== !!ink) {
-        usingInkBounds = !!ink
-        stability.reset()
-      }
-      const detected = region ?? edgePage ?? ink
-      if (source instanceof HTMLVideoElement && Date.now() - lastDiagnostic > 1450) {
-        lastDiagnostic = Date.now()
-        let min = 255, max = 0
-        for (let i = 0; i < pixels.data.length; i += 32) {
-          const light = pixels.data[i]!
-          min = Math.min(min, light)
-          max = Math.max(max, light)
-        }
-        diagnostic({ width, height, detected: !!detected, focus: focusCapability,
-          contrast: max - min, camera: true, top: detected?.slice(0, 2).flatMap(p => [p.x.toFixed(3), p.y.toFixed(3)]).join(',') ?? '', stage: region ? 'area-outline' : edgePage ? 'line-outline' : ink ? 'ink-outline' : stage.value })
-      }
-      return detected?.map(point => ({
-        x: (left + point.x * (right - left - 1)) / (sample.width - 1), y: point.y,
-      })) as Corners | undefined ?? null
-    } finally { sample.width = sample.height = 0 }
+  /**
+   * 取一帧找边。找边算法本身在 paperFrame 的纯函数里，这里只补两处状态副作用：
+   * 字迹框路径切换时清零稳定度；相机帧按 1450ms 节流上报诊断采样。
+   * @param useTarget 为 false 时按整幅找边（本地照片用），相机帧始终遵循 pageTarget。
+   */
+  function readFrame(source: CanvasImageSource, width: number, height: number, useTarget = true): Corners | null {
+    const live = source instanceof HTMLVideoElement
+    // 相机帧的找边区域要和拍照一致，都裁到取景容器内。
+    const frame = live ? liveEditor.value?.getBoundingClientRect() : undefined
+    const { corners: detected, kind, contrast } = readPaperFrame(
+      source, width, height, useTarget ? pageTarget.value : 'whole',
+      frame ? { width: frame.width, height: frame.height } : undefined,
+    )
+    if (live && usingInkBounds !== (kind === 'ink-outline')) {
+      usingInkBounds = kind === 'ink-outline'
+      stability.reset()
+    }
+    if (live && Date.now() - lastDiagnostic > 1450) {
+      lastDiagnostic = Date.now()
+      diagnostic({ width, height, detected: !!detected, focus: focusCapability, contrast, camera: true,
+        top: detected?.slice(0, 2).flatMap(p => [p.x.toFixed(3), p.y.toFixed(3)]).join(',') ?? '',
+        stage: kind === 'none' ? stage.value : kind })
+    }
+    return detected
   }
 
   function trackPaper() {
