@@ -1,23 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
-import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { usePermissionStore } from '@/stores/permission'
 import { ElMessage } from 'element-plus'
-import {
-  ArrowDown, ArrowLeft, ArrowRight, Bell, Calendar, ChatLineSquare, DataAnalysis, Document, DocumentChecked, Edit,
-  Expand, Fold, Folder, Grid, HomeFilled, InfoFilled, List, MagicStick, Menu, Money, Monitor, Notebook,
-  OfficeBuilding, Present, School, SetUp, Setting, Timer, Tools, Upload, User, UserFilled, Wallet
-} from '@element-plus/icons-vue'
-
-const menuIcons = {
-  Calendar, ChatLineSquare, DataAnalysis, Document, DocumentChecked, Edit, Folder, Grid, HomeFilled, InfoFilled,
-  List, MagicStick, Menu, Money, Monitor, Notebook, OfficeBuilding, Present, School, SetUp, Setting,
-  Timer, Tools, Upload, User, UserFilled, Wallet
-}
-
-function menuIcon(name?: string) {
-  return menuIcons[name as keyof typeof menuIcons] || Menu
-}
+import LayoutAside from './components/LayoutAside.vue'
+import LayoutHeader from './components/LayoutHeader.vue'
+import { useLayoutNavigation } from '@/composables/useLayoutNavigation'
 import { changePassword, logoutApi, readMyAvatar, saveMyAvatar, loginPhoneStatus, sendLoginPhoneCode, verifyLoginPhone } from '@/api/user'
 import { identityFromIdCard, validIdCard } from '@/utils/registration'
 import { useUserStore } from '@/stores/modules/user'
@@ -28,56 +16,8 @@ const router = useRouter()
 const permissionStore = usePermissionStore()
 const user = useUserStore()
 
-const isCollapse = ref(false)
-const mobileMenuOpen = ref(false)
-const menuList = computed(() => permissionStore.menuList)
-const studentReport = computed(() => route.name === 'ReportParent' || route.name === 'ReportStudent')
-const detailParent = computed(() => {
-  if (studentReport.value) return '/student/list'
-  if (route.name === 'ExamUpload' && route.query.from === 'ExamRecord') return '/exam/record'
-  if (route.name === 'EduPlan') return '/edu/class'
-  if (route.name === 'CourseRecord' && route.query.from === 'teacher-list') return '/teacher/list'
-  return ''
-})
-const activeMenu = computed(() => detailParent.value || route.path)
-const canGoBack = computed(() => Boolean(route.fullPath && router.options.history.state.back))
-const canGoForward = computed(() => Boolean(route.fullPath && router.options.history.state.forward))
-type Crumb = { label: string; to: RouteLocationRaw }
-const breadcrumbs = computed<Crumb[]>(() => {
-  const result: Crumb[] = [{ label: '首页', to: '/' }]
-  const studentRecords = route.query.from === 'student-list' && (route.name === 'ExamRecord' || route.name === 'ExamResult')
-  const path = studentRecords ? '/student/list' : activeMenu.value
-  const group = menuList.value.find(item => item.children?.some(child => child.path === path))
-  if (group) result.push({ label: group.meta.title, to: group.path })
-  if (studentRecords) {
-    result.push({ label: '学生列表', to: { name: 'StudentList' } })
-    if (route.name === 'ExamResult') result.push({ label: '批改记录', to: { name: 'ExamRecord',
-      query: { studentId: route.query.studentId, from: 'student-list' } } })
-  } else if (detailParent.value) {
-    const parent = group?.children?.find(item => item.path === path) ?? menuList.value.find(item => item.path === path)
-    if (parent) result.push({ label: parent.meta.title, to: parent.path })
-  } else if (route.name === 'ExamResult') {
-    const source = route.query.from
-    if (source === 'ReportStudent' && typeof route.query.studentId === 'string') {
-      result.push({ label: '学生列表', to: { name: 'StudentList' } },
-        { label: '学生侧写', to: { name: 'ReportStudent', query: { studentId: route.query.studentId } } })
-    } else if (source === 'ReportMine') {
-      result.push({ label: '我的学情报告', to: { name: 'ReportMine' } })
-    } else {
-      const entries = menuList.value.flatMap(item => item.children ?? [item])
-      const records = entries.find(item => item.path === '/exam/record')
-        ?? entries.find(item => item.path === '/exam/correct')
-      if (records) result.push({ label: records.meta.title, to: { path: records.path, query: { studentId: route.query.studentId } } })
-    }
-  } else if (route.name === 'FinanceAccess' && !group && menuList.value.some(item => item.path === '/finance')) {
-    result.push({ label: '收费管理', to: '/finance' })
-  }
-  const currentTitle = route.meta.navigationGroup
-    ? menuList.value.find(item => item.path === route.path)?.meta.title
-    : (menuList.value.flatMap(item => item.children ?? [item]).find(item => item.path === route.path)?.meta.title ?? route.meta.title)
-  if (typeof currentTitle === 'string') result.push({ label: currentTitle, to: route.fullPath })
-  return result
-})
+const { isCollapse, mobileMenuOpen, menuList, activeMenu, canGoBack, canGoForward, breadcrumbs, toggleNavigation } = useLayoutNavigation()
+
 const userName = computed(() => user.userInfo?.userName || localStorage.getItem('userName') || '个人中心')
 const profileRole = computed(() => {
   const { role, userType } = user.userInfo ?? {}
@@ -264,15 +204,6 @@ onUnmounted(() => {
   window.removeEventListener('billing-access-restricted', refreshMembership)
 })
 
-function toggleNavigation() {
-  if (window.matchMedia('(max-width: 720px)').matches) {
-    mobileMenuOpen.value = !mobileMenuOpen.value
-    if (mobileMenuOpen.value) isCollapse.value = false
-  } else {
-    isCollapse.value = !isCollapse.value
-  }
-}
-
 // 修改密码
 const passwordVisible = ref(false)
 const changing = ref(false)
@@ -337,76 +268,14 @@ const handleChangePassword = async () => {
 <template>
   <el-container class="layout-container">
     <!-- 侧边栏 -->
-    <el-aside :width="isCollapse ? '64px' : '220px'" class="layout-aside" :class="{ 'mobile-open': mobileMenuOpen }">
-      <router-link to="/" class="brand" aria-label="五彩石首页" @click="mobileMenuOpen = false">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span v-if="!isCollapse">五彩石</span>
-      </router-link>
-      <el-scrollbar>
-        <el-menu :default-active="activeMenu" :collapse="isCollapse" :collapse-transition="false" router @select="mobileMenuOpen = false">
-          <template v-for="menu in menuList" :key="menu.path">
-            <el-menu-item v-if="!menu.children" :index="menu.path">
-              <el-icon aria-hidden="true"><component :is="menuIcon(menu.meta.icon)" /></el-icon>
-              <template #title>{{ menu.meta.title }}</template>
-            </el-menu-item>
-            <el-sub-menu v-else :index="menu.path">
-              <template #title>
-                <el-icon aria-hidden="true"><component :is="menuIcon(menu.meta.icon)" /></el-icon>
-                <span>{{ menu.meta.title }}</span>
-              </template>
-              <el-menu-item v-for="child in menu.children" :key="child.path" :index="child.path">
-                <el-icon aria-hidden="true"><component :is="menuIcon(child.meta.icon)" /></el-icon>
-                <template #title>{{ child.meta.title }}</template>
-              </el-menu-item>
-            </el-sub-menu>
-          </template>
-        </el-menu>
-      </el-scrollbar>
-    </el-aside>
+    <LayoutAside :is-collapse="isCollapse" :mobile-open="mobileMenuOpen" :active-menu="activeMenu"
+      :menu-list="menuList" @close="mobileMenuOpen = false" />
 
     <button v-if="mobileMenuOpen" class="mobile-menu-backdrop" aria-label="关闭导航" @click="mobileMenuOpen = false" />
-    <el-container class="layout-main">
-      <el-header class="layout-header">
-        <div class="header-left">
-          <button type="button" class="navigation-toggle" aria-label="切换导航"
-                  @click="toggleNavigation">
-            <el-icon :size="20"><Fold v-if="!isCollapse" /><Expand v-else /></el-icon>
-          </button>
-          <div class="history-controls">
-            <el-button :icon="ArrowLeft" text aria-label="后退" :disabled="!canGoBack" @click="router.back()" />
-            <el-button :icon="ArrowRight" text aria-label="前进" :disabled="!canGoForward" @click="router.forward()" />
-          </div>
-          <nav aria-label="当前位置">
-            <ol class="navigation-breadcrumb">
-              <li v-for="(crumb, index) in breadcrumbs" :key="index">
-                <span v-if="index" aria-hidden="true">/</span>
-                <router-link :to="crumb.to" :aria-current="index === breadcrumbs.length - 1 ? 'page' : undefined">{{ crumb.label }}</router-link>
-              </li>
-            </ol>
-          </nav>
-        </div>
-        <div class="header-right">
-          <el-badge :value="unread" :hidden="!unread" :max="99">
-            <el-button :icon="Bell" circle aria-label="系统通知" @click="noticeVisible = true; loadNotices()" />
-          </el-badge>
-          <el-dropdown @command="handleCommand">
-            <span class="user-name" :aria-label="userName">
-              <img v-if="avatar" class="user-avatar" :src="avatar" alt="" />
-              <span v-else class="user-avatar" aria-hidden="true">{{ userName.slice(0, 1) }}</span>
-              <span class="user-label">{{ userName }}</span><el-icon><ArrowDown /></el-icon>
-            </span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="profile">个人资料</el-dropdown-item>
-                <el-dropdown-item command="access">使用权限</el-dropdown-item>
-                <el-dropdown-item command="changePassword">修改密码</el-dropdown-item>
-                <el-dropdown-item command="loginPhone">验证或更换登录手机号</el-dropdown-item>
-                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
-      </el-header>
+    <el-container class="layout-main" direction="vertical">
+      <LayoutHeader :is-collapse="isCollapse" :can-go-back="canGoBack" :can-go-forward="canGoForward"
+        :breadcrumbs="breadcrumbs" :unread="unread" :avatar="avatar" :user-name="userName"
+        @toggle="toggleNavigation" @notices="noticeVisible = true; loadNotices()" @command="handleCommand" />
 
       <el-main class="layout-content">
         <el-alert v-if="verifiedLoginPhone === false" class="access-mode" type="info" :closable="false" title="登录手机号尚未验证">
@@ -521,49 +390,7 @@ const handleChangePassword = async () => {
 
 <style scoped lang="scss">
 .layout-container { height: 100vh; height: 100dvh; overflow: hidden; }
-.layout-aside {
-  display: flex;
-  flex-direction: column;
-  background: #162d29;
-  transition: width 0.2s ease;
-}
-.brand {
-  display: flex; align-items: center; gap: 12px; min-height: 76px;
-  padding-inline: 17px; color: #f6faf6; text-decoration: none; white-space: nowrap;
-  font-size: 19px; font-weight: 700; letter-spacing: .08em;
-}
-.brand-mark {
-  flex: 0 0 30px; height: 30px; display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: 3px; transform: rotate(-8deg);
-}
-.brand-mark i { background: #91d6ae; border-radius: 5px 5px 2px 5px; }
-.brand-mark i:nth-child(2) { background: #ebbd80; border-radius: 5px 5px 5px 2px; }
-.brand-mark i:nth-child(3) { background: #6ba698; border-radius: 5px 2px 5px 5px; }
-.brand-mark i:nth-child(4) { background: #bdc9ed; border-radius: 2px 5px 5px 5px; }
-.layout-aside :deep(.el-scrollbar) { flex: 1; min-height: 0; }
-.layout-aside :deep(.el-menu) {
-  --el-menu-bg-color: #162d29;
-  --el-menu-text-color: #c4d6ce;
-  --el-menu-hover-bg-color: #223e36;
-  --el-menu-active-color: #e2f4e9;
-  --el-menu-item-height: 43px;
-  border: 0;
-}
-.layout-aside :deep(.el-menu-item), .layout-aside :deep(.el-sub-menu__title) {
-  border-radius: 9px; margin: 4px 8px;
-}
-.layout-aside :deep(.el-menu-item.is-active) { background: #315548; font-weight: 650; }
-.layout-aside :deep(.el-menu--collapse .el-menu-item),
-.layout-aside :deep(.el-menu--collapse .el-sub-menu__title) { margin-inline: 0; }
 .layout-main { flex-direction: column; min-width: 0; }
-.layout-header {
-  --el-header-height: 64px;
-  background: #fff; border-bottom: 1px solid #e3eae5; display: flex;
-  justify-content: space-between; align-items: center; padding: 0 24px; gap: 10px;
-}
-.header-left, .header-right, .user-name { display: flex; align-items: center; gap: 12px; }
-.header-right { flex-shrink: 0; }
-.user-name { cursor: pointer; gap: 8px; font-weight: 600; }
 .profile-avatar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .profile-avatar .user-avatar { width: 52px; height: 52px; }
 .profile-avatar input { max-width: 100%; }
@@ -574,27 +401,8 @@ const handleChangePassword = async () => {
 }
 .layout-content { background: var(--workspace-bg); padding: clamp(14px, 2.8vw, 36px); min-width: 0; overflow: auto; }
 .access-mode { margin-bottom: 14px; }
-.navigation-toggle {
-  display: grid;
-  place-items: center;
-  padding: 4px;
-  border: 0;
-  background: transparent;
-  color: var(--el-text-color-primary);
-  cursor: pointer;
-}
 .mobile-menu-backdrop { display: none; }
 @media (max-width: 720px) {
-  .layout-aside {
-    display: none;
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 1001;
-    width: 220px !important;
-    overflow: auto;
-  }
-  .layout-aside.mobile-open { display: flex; }
-  .user-label { display: none; }
   .mobile-menu-backdrop {
     display: block;
     position: fixed;
@@ -603,23 +411,5 @@ const handleChangePassword = async () => {
     border: 0;
     background: rgb(15 23 42 / 35%);
   }
-  .layout-main .layout-header { padding-inline: 12px; }
-  .layout-main .layout-header .header-left,
-  .layout-main .layout-header .header-right { gap: 8px; }
-}
-
-.history-controls { display: flex; flex-shrink: 0; }
-.history-controls .el-button { padding-inline: 7px; margin-left: 0; }
-.layout-header .header-left { min-width: 0; }
-.navigation-breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; line-height: 1.35; margin: 0; padding: 0; list-style: none; }
-.navigation-breadcrumb li { display: flex; align-items: center; gap: 8px; }
-.navigation-breadcrumb li span { color: var(--el-text-color-secondary); }
-.navigation-breadcrumb a { color: var(--el-text-color-primary); text-decoration: none; }
-.navigation-breadcrumb a[aria-current="page"] { font-weight: 700; }
-.navigation-breadcrumb a:hover, .navigation-breadcrumb a:focus-visible { color: var(--el-color-primary); text-decoration: underline; }
-@media (max-width: 720px) {
-  .layout-header { --el-header-height: 72px; }
-  .history-controls .el-button { padding-inline: 3px; }
-  .navigation-breadcrumb { font-size: 12px; gap: 3px 5px; }
 }
 </style>
