@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 学习反馈建议写入入参。
+ * <p>
+ * {@code studentId} 为学生用户 ID；{@code feedbackType} 只允许 1（知识点薄弱）或 2（错题推荐），
+ * {@code readStatus} 由服务端控制，前端不需要传。
+ */
 @Data
 @Schema(description = "学习反馈建议DTO")
 public class LearningFeedbackDTO {

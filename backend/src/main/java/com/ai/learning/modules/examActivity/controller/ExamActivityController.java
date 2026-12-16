@@ -11,6 +11,16 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 考试活动接口（{@code /examActivity}），一次考试或一套试卷的元数据入口。
+ * <p>
+ * 注意路径没有 {@code /api} 前缀，且整体在安全配置中被限制为超级管理员访问。
+ * {@code add}、{@code update} 目前是占位实现：只校验入参并返回成功，不写库；{@code detail}、{@code delete}
+ * 是真实读写（删除走逻辑删除）。
+ * <p>
+ * 状态口径：{@code status} 0 未开始 → 1 进行中 → 2 批改中 → 3 已完成，只有 3 才算成绩可用；
+ * 数据按 {@code tenantId} 隔离，查询与写入都必须带上租户条件。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/examActivity")

@@ -17,6 +17,11 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 学习反馈建议
  *
+ * <p>一条记录是一次面向学生的推送：{@code feedbackType} 1 为知识点薄弱提醒、2 为错题练习推荐；
+ * {@code generatedTime} 为生成时间，{@code readStatus} 为已读标记（0 未读 / 1 已读）。
+ * 建议按「学生 + 反馈类型 + 内容摘要」做去重，避免同一薄弱点反复推送；删除为逻辑删除，
+ * 租户隔离依赖继承自 {@code BaseEntity} 的 {@code tenantId}。</p>
+ *
  * @author ph
  * @since 2026-05-17
  */

@@ -19,6 +19,11 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 学生知识点掌握度，用于动态跟踪学习效果
  *
+ * <p>口径说明：{@code masteryLevel} 是 0–100 的百分制结果，由 {@code totalQuestions} 与 {@code correctCount}
+ * 推算；{@code trend} 表示相对上次统计的变化方向（-1 下降 / 0 平稳 / 1 上升），不要用它与掌握度阈值混为一谈。
+ * 一条记录对应「一个学生 + 一个知识点」，写入时需按此维度去重；{@code studentCode} 存学生编码而非主键，
+ * 查询时不要当成用户 ID 用，租户隔离依赖继承自 {@code BaseEntity} 的 {@code tenantId}。</p>
+ *
  * @author ph
  * @since 2026-05-17
  */

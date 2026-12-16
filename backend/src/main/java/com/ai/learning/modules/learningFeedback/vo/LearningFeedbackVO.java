@@ -4,6 +4,11 @@ package com.ai.learning.modules.learningFeedback.vo;
   import lombok.Data;
   import java.time.LocalDateTime;
 
+  /**
+   * 学习反馈建议返回结构。
+   * <p>
+   * {@code feedbackType} 1 为知识点薄弱提醒、2 为错题练习推荐；{@code readStatus} 0 未读 / 1 已读。
+   */
   @Data
   @Schema(description = "学习反馈建议VO")
   public class LearningFeedbackVO {

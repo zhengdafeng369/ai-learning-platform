@@ -6,6 +6,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 考试活动写入入参。
+ * <p>
+ * {@code status} 只在特定流转时使用，不要用它「跳过」批改流程直接置为已完成；
+ * {@code tenantId}、{@code deleted} 由服务端填充，前端传入无效。
+ */
 @Data
 @Schema(description = "考试活动表，代表一次考试或一套试卷的元数据DTO")
 public class ExamActivityDTO {

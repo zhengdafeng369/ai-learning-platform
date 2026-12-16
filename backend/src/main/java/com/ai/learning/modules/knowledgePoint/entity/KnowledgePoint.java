@@ -19,6 +19,10 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 知识点表，支持树形结构
  *
+ * <p>字段约定：{@code grade} 只能保存 12 个「学段+年级」组合值，读写都要经 {@code GradeCatalog} 归一；
+ * {@code code} 由服务端生成后不再变化，是外部引用的稳定标识；{@code parentId} 为 0 表示根节点；
+ * {@code deleted} 为逻辑删除标记，删除后查询默认不可见；{@code tenantId} 为空表示平台共享知识点。</p>
+ *
  * @author ph
  * @since 2026-05-17
  */

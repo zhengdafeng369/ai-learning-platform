@@ -19,10 +19,31 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+/**
+ * 知识点维护与查询服务。
+ * <p>
+ * 结构约定：节点通过 parentId 组树，level 由父节点推算，编写时不要手动指定；code 在新增时一次性生成
+ * （{@code KP-} + UUID）后不再变化，改名与移动都不会影响已有引用，外部引用请使用 code 而不是名称。
+ * <p>
+ * 年级字段统一使用 {@code GradeCatalog} 的 12 个「学段+年级」组合值：写入前用
+ * {@code fromKnowledgeLabel} 把题库写法（一年级/七年级/高一）转成组合值，筛选前用 {@code normalize}，
+ * 任何绕过 GradeCatalog 的读写都会造成同一学年出现多种写法而查不到数据。
+ * <p>
+ * 删除是逻辑删除（{@code deleted}），查询默认已排除已删除记录，不要写物理删除。
+ */
 @Slf4j
 @Service
 public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper, KnowledgePoint> implements KnowledgePointService {
 
+    /**
+     * 新增知识点节点。
+     * <p>
+     * 顶级节点（parentId 为空或 0）必须带学科，由调用方提供；子节点则继承父节点的学科、机构与年级，
+     * 并自动计算层级，避免前端传错导致跨学科挂载。教材小节只校验格式（如 {@code 1-2}）。
+     *
+     * @param node 待新增节点，id 会被清空
+     * @return 保存成功返回 true
+     */
     @Override
     public boolean addNode(KnowledgePoint node) {
         validateCurriculumSection(node);
@@ -51,6 +72,15 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
         return true;
     }
 
+    /**
+     * 编辑知识点：只允许修改名称、年级、排序、状态等展示属性。
+     * <p>
+     * 传入对象中的 code、parentId、level、subject 会被强制清空，即本接口不支持移动节点或改学科；
+     * 需要调整层级请在目录维护里操作，避免子树层级错乱。
+     *
+     * @param node 待更新节点，必须带 id
+     * @return 更新成功返回 true
+     */
     @Override
     public boolean updateNode(KnowledgePoint node) {
         if (node.getId() == null) throw new BusinessException("请选择要编辑的知识点");
@@ -74,6 +104,14 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
         }
     }
 
+    /**
+     * 查询知识点树。
+     *
+     * @param subject 学科，必填
+     * @param grade   年级，可为空；传旧写法时会归一成组合值再匹配
+     * @param keyword 关键字，对编码或名称模糊匹配
+     * @return 树形结构；父节点不在结果集中的节点会作为顶级节点返回，保证不丢数据
+     */
     @Override
     public List<KnowledgePointVO> tree(String subject, String grade, String keyword) {
         log.info("查询知识点树形结构，参数：subject={}, grade={}, keyword={}", subject, grade, keyword);
@@ -111,6 +149,12 @@ public class KnowledgePointServiceImpl extends ServiceImpl<KnowledgePointMapper,
     }
 
 
+    /**
+     * 查询某个节点的直接下级（仅启用且未删除），用于目录逐级展开。
+     *
+     * @param parentId 父节点 ID
+     * @return 子节点列表，按排序号升序
+     */
     @Override
     public List<KnowledgePointVO> listByParent(Long parentId) {
         LambdaQueryWrapper<KnowledgePoint> wrapper = new LambdaQueryWrapper<>();

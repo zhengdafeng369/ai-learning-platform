@@ -6,6 +6,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 知识点查询条件。
+ * <p>
+ * 年级条件必须经 {@code GradeCatalog.normalize} 归一后再拼进 SQL，否则历史数据的旧写法会漏查；
+ * 分页参数沿用 {@code BaseQuery}。
+ */
 @Data
 @Schema(description = "知识点表，支持树形结构查询对象")
 public class KnowledgePointQuery extends BaseQuery {

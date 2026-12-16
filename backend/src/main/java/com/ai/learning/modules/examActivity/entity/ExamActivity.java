@@ -20,6 +20,10 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 考试活动表，代表一次考试或一套试卷的元数据
  *
+ * <p>状态机：{@code status} 0 未开始 → 1 进行中 → 2 批改中 → 3 已完成，业务统计只认 3；
+ * {@code deleted} 为逻辑删除标记，删除后默认不可见；{@code tenantId} 是租户隔离依据，跨机构查询必须显式处理。
+ * 周期性统计（周报、看板）按考试时间或完成时间的日期区间取数，注意两者可能只有一个有值。</p>
+ *
  * @author ph
  * @since 2026-05-17
  */

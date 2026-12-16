@@ -7,6 +7,11 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 考试成绩汇总查询条件。
+ * <p>
+ * 仅承载筛选条件，不做权限与租户过滤；按学生查询时必须限定机构范围。
+ */
 @Data
 @Schema(description = "考试成绩汇总，便于快速查询和排名查询对象")
 public class ExamResultQuery extends BaseQuery {

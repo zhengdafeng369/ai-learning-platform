@@ -6,6 +6,11 @@ package com.ai.learning.modules.examActivity.vo;
   import java.math.BigDecimal;
   import java.time.LocalDateTime;
 
+  /**
+   * 考试活动返回结构。
+   * <p>
+   * {@code status} 0 未开始 / 1 进行中 / 2 批改中 / 3 已完成，前端应按该状态决定是否允许查看成绩。
+   */
   @Data
   @Schema(description = "考试活动表，代表一次考试或一套试卷的元数据VO")
   public class ExamActivityVO {

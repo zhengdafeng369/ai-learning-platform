@@ -6,6 +6,11 @@ package com.ai.learning.modules.knowledgeMastery.vo;
   import java.math.BigDecimal;
   import java.time.LocalDateTime;
 
+  /**
+   * 掌握度返回结构。
+   * <p>
+   * 掌握度为 0–100 百分制，前端据此做「薄弱/一般/熟练」分层展示；{@code trend} 表示相对上次的变化方向。
+   */
   @Data
   @Schema(description = "学生知识点掌握度，用于动态跟踪学习效果VO")
   public class KnowledgeMasteryVO {

@@ -11,6 +11,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 学习反馈建议接口（{@code /learningFeedback}）。
+ * <p>
+ * 注意路径没有 {@code /api} 前缀。{@code add}、{@code update} 目前是占位实现：只校验入参并返回成功，
+ * 不写库；补齐时需要保证同一学生同一反馈类型不重复推送（幂等），并依赖 {@code BaseEntity.tenantId} 做租户隔离。
+ * <p>
+ * 数据口径：{@code feedbackType} 区分「知识点薄弱提醒」与「错题练习推荐」，{@code readStatus} 为已读标记，
+ * 删除走逻辑删除以保留历史推送记录。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/learningFeedback")

@@ -6,6 +6,11 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 考试成绩汇总写入入参。
+ * <p>
+ * {@code ranking} 建议由服务端统一重算，前端提交的排名只作参考；{@code tenantId}、{@code deleted} 由服务端填充。
+ */
 @Data
 @Schema(description = "考试成绩汇总，便于快速查询和排名DTO")
 public class ExamResultDTO {

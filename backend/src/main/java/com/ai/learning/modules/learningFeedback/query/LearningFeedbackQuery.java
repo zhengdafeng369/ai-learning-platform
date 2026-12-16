@@ -6,6 +6,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 学习反馈建议查询条件。
+ * <p>
+ * 仅承载筛选条件，不含权限校验；按学生查询时必须结合当前登录身份限定机构范围，
+ * 否则可跨机构读取他人反馈内容。
+ */
 @Data
 @Schema(description = "学习反馈建议查询对象")
 public class LearningFeedbackQuery extends BaseQuery {

@@ -11,6 +11,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 学生知识点掌握度接口（{@code /knowledgeMastery}）。
+ * <p>
+ * 注意路径没有 {@code /api} 前缀，与多数业务接口不同，调用方不要自行拼 {@code /api}。
+ * 当前 {@code add}、{@code update} 是占位实现：只返回成功、不写库；若要持久化掌握度，
+ * 必须补齐写入逻辑并通过 {@code BaseEntity.tenantId} 保证租户隔离，同时按知识点 ID 做幂等（同一学生同一知识点只保留一行）。
+ * <p>
+ * 掌握度口径：{@code masteryLevel} 为 0–100 的百分制，由累计题数与正确次数推算，{@code trend} 表示相对上次的变化方向。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/knowledgeMastery")

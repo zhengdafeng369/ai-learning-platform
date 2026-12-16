@@ -8,6 +8,11 @@ package com.ai.learning.modules.examResult.vo;
   import java.time.LocalDateTime;
   import java.util.List;
 
+  /**
+   * 考试成绩汇总返回结构，部分接口会在其中附带题目明细。
+   * <p>
+   * {@code correctRate} 为 0–100 的百分比；排名随其他学生成绩变化，前端不要长期缓存。
+   */
 @Data
   @Schema(description = "考试成绩汇总，便于快速查询和排名VO")
   public class ExamResultVO {

@@ -18,6 +18,11 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 考试成绩汇总，便于快速查询和排名
  *
+ * <p>唯一性与口径：一条记录对应「一个考试活动 + 一个学生」，重复汇总必须更新同一行而不是追加；
+ * {@code studentCode} 存学生编码而非用户主键；{@code totalScore} 为卷面总分，{@code correctRate} 为 0–100 的正确率百分比，
+ * {@code ranking} 是班级排名，会随其他同学成绩写入而变化，不要把它当作静态字段缓存。
+ * 租户隔离依赖继承自 {@code BaseEntity} 的 {@code tenantId}。</p>
+ *
  * @author ph
  * @since 2026-05-17
  */

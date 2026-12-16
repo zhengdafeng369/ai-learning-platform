@@ -11,6 +11,16 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 考试成绩汇总接口（{@code /examResult}），一考试一学生一行，用于快速查询与排名。
+ * <p>
+ * 注意路径没有 {@code /api} 前缀，且整体在安全配置中被限制为超级管理员访问。
+ * {@code add}、{@code update} 目前是占位实现：只校验入参并返回成功，不写库；{@code detail}、{@code delete}
+ * 是真实读写（删除走逻辑删除）。
+ * <p>
+ * 汇总数据由批改链路生成，重复写入必须按「考试活动 + 学生」去重（更新而不是新增），
+ * 否则排名会被同一学生的多条记录污染；读取时仍需按租户隔离。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/examResult")

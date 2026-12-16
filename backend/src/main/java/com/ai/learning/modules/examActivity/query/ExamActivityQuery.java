@@ -8,6 +8,11 @@ import lombok.EqualsAndHashCode;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 考试活动查询条件。
+ * <p>
+ * 仅承载筛选条件，不含权限与租户过滤，调用方必须叠加当前机构的 {@code tenantId} 条件。
+ */
 @EqualsAndHashCode(callSuper = true)
 @Data
 @Schema(description = "考试活动表，代表一次考试或一套试卷的元数据查询对象")

@@ -13,6 +13,17 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.Statement;
 import java.util.*;
 
+/**
+ * 教材知识点目录维护：把平台知识点挂到「学科 → 目录节点」的可编辑树上。
+ * <p>
+ * 与 {@code t_knowledge_point} 的关系：目录节点可以关联一个知识点（knowledge_id），也可以只是纯目录；
+ * 未关联任何目录的知识点通过 {@link Snapshot#unassigned()} 暴露为「待归类」。删除目录只删链接，
+ * 知识点本身保留，因此历史引用不会失效。
+ * <p>
+ * 并发约定：写操作先执行 {@link #lock} 对学科级范围行加锁，把同一学科的编辑串行化；
+ * 初始化用主键 {@code INSERT IGNORE} 保证多标签页同时导入只成功一次。
+ * 年级一律经 {@code GradeCatalog} 归一，读出来的值也是组合值。
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -23,6 +34,12 @@ public class KnowledgeDirectory {
     public record Entry(String name, String grade, String knowledgeId, List<Entry> children) {}
     public record Snapshot(List<Node> nodes, List<Node> unassigned, boolean initialized) {}
 
+    /**
+     * 读取某学科的目录快照。
+     *
+     * @param subject 学科
+     * @return 目录节点、待归类知识点，以及该学科是否已初始化过目录
+     */
     public Snapshot read(String subject) {
         var nodes = db.query("""
                 SELECT d.id,d.parent_id,COALESCE(k.name,d.name),d.grade,d.sort_order,d.knowledge_id
@@ -40,6 +57,23 @@ public class KnowledgeDirectory {
         return new Snapshot(nodes, unassigned, initialized);
     }
 
+    /**
+     * 新增或编辑一个目录节点。
+     * <p>
+     * id 为空表示新增：{@code createKnowledge} 为 true 时顺带创建知识点，否则只能挂载尚未归类的既有知识点。
+     * id 非空表示编辑：会同步改写所关联知识点的名称，并校验不能把节点移动到自己或自己的后代下面。
+     * 该方法在学科级锁内执行，结束后返回最新快照，调用方无需再查一次。
+     *
+     * @param subject         学科
+     * @param id              目录节点 ID，为 null 表示新增
+     * @param parentId        父节点 ID，null 视为根
+     * @param name            节点名称，1–100 字
+     * @param grade           年级，可传题库写法，内部归一为组合值
+     * @param order           同级排序号
+     * @param knowledgeId     关联的知识点 ID，可为空
+     * @param createKnowledge 新增时是否同时创建知识点
+     * @return 保存后的目录快照
+     */
     @Transactional
     public Snapshot save(String subject, String id, String parentId, String name, String grade, int order, String knowledgeId, boolean createKnowledge) {
         grade = GradeCatalog.fromKnowledgeLabel(grade);
@@ -81,6 +115,13 @@ public class KnowledgeDirectory {
         return read(subject);
     }
 
+    /**
+     * 删除目录节点及其整棵子树（只删目录链接，不删知识点）。
+     *
+     * @param subject 学科
+     * @param id      节点 ID，为 null 表示清空该学科整棵目录树
+     * @return 删除后的目录快照，原知识点会重新出现在待归类中
+     */
     @Transactional
     public Snapshot remove(String subject, String id) {
         lock(subject);
@@ -103,6 +144,16 @@ public class KnowledgeDirectory {
         return read(subject);
     }
 
+    /**
+     * 从模板批量导入目录（仅首次生效）。
+     * <p>
+     * 幂等：若该学科已初始化过，直接返回当前快照而不重复导入。导入时每个知识点只能出现一次，
+     * 重复或不存在都会整体回滚；层级超过 32 层或节点超过 3000 个会被拒绝，防止异常模板拖垮接口。
+     *
+     * @param subject 学科
+     * @param entries 目录树模板
+     * @return 导入后的目录快照
+     */
     @Transactional
     public Snapshot initialize(String subject, List<Entry> entries) {
         // 数据库唯一主键保证两个管理页同时打开时最多导入一次。

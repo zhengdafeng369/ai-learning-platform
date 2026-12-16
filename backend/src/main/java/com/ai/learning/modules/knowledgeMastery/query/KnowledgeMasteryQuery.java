@@ -7,6 +7,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 掌握度查询条件。
+ * <p>
+ * 只做筛选条件承载，本身不做权限校验：按学生查询时必须结合当前登录身份限定机构范围，
+ * 否则会跨机构拿到他人掌握度。
+ */
 @Data
 @Schema(description = "学生知识点掌握度，用于动态跟踪学习效果查询对象")
 public class KnowledgeMasteryQuery extends BaseQuery {
