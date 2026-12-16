@@ -287,3 +287,53 @@
 - **51 个「导出但仅本文件内使用的 type/interface」**：属导出范围过宽，不是死代码（删 `export` 才有效）。建议后续单独做一次「收敛导出面」的提交，不要混在本次清理里。
 
 验证：`npx eslint src` 0 问题；`npx vue-tsc -b --force` 0 错误；`npx vitest run` 55 passed。提交 `9e6e831`。
+
+## 批次 D 补充：后端业务状态变更日志（2026-12-16 完成）
+
+说明：请求级日志（[请求开始]/[请求完成]/[慢请求]/[请求异常] + traceId/userId/tenantId MDC）已由
+`framework/filter/RequestTraceFilter` 统一覆盖，本轮只补「业务状态变更」这一类无法由请求日志表达的日志。
+
+| 文件 | 覆盖方法 |
+|---|---|
+| `billing/BillingService.java` | savePolicy、setExempt、grantTrial、revokeTrial、recordPayment |
+| `billing/RechargeService.java` | 学生/机构充值提交、审核通过/驳回、重复审核幂等跳过（warn） |
+| `billing/CooperationService.java` | 合作模式变更、返点结算、开通与幂等跳过（warn） |
+| `tenant/service/impl/TenantServiceImpl.java` | 容量调整 |
+| `classes/service/impl/ClassServiceImpl.java` | 建班（新建/复用更新）、改班、简单建班、生成排课 |
+| `user/service/impl/UserServiceImpl.java` | 改用户与角色（原值→新值）、改密码（仅 userId） |
+| `student/service/impl/StudentServiceImpl.java` | 新增/更新/删除学生、重置密码 |
+| `practice/service/impl/PracticeServiceImpl.java` | 练习受理（practiceId/userId/图片数） |
+
+脱敏口径：只打 userId/tenantId/orderId/targetId/classId 等主键与金额、月数、状态，不输出手机号、身份证号、密码、token。
+
+验证：`./mvnw -o test` → 129 passed / 2 skipped；`git diff` 仅新增日志行（+60/-4，删除行均为原有日志补字段）。
+提交：`77fa5cd`、`819b9a6`、`b6604e3`。
+
+未覆盖：练习的 `rerun/cancel/stop` 状态流转在 `practice/service/PracticeOperations.java`，不在本轮文件范围，留待下轮。
+
+## 批次 C 补充：前端 composable / store / api 公共 API 注释（2026-12-16 完成）
+
+范围：19 个文件（模板扫描与批改、排课班级、学生用户、报告、导航、store、api/user），补文件头 TSDoc、
+导出函数 `@param/@returns/@example`、导出 type/interface 逐字段说明，共 +1172 行 / −39 行（删除行均为单行注释改写为 TSDoc 块）。
+
+验证：`vue-tsc -b --force` 0 错误；`vitest run` 6 files / 55 passed。提交：`8e74644`、`9189ba2`、`942340b`。
+
+## 批次 A 收尾：周报重复 CSS 收敛（2026-12-16 完成）
+
+问题：`weekly-profile.css`（75 行）被 11 个子组件各自以 scoped 方式引入，构建产物里同一段样式重复 11 份。
+
+处理：
+1. 新建 `views/report/weekly-profile.scss`，全部规则收敛在 `.weekly-profile-root` 之下（`:deep()` 改为普通后代选择器）；
+2. `WeeklyProfile.vue` 以非 scoped 方式 `@use` 引入一次，根节点追加 `weekly-profile-root` 类；
+3. 删除 11 个子组件的 import 与旧 css 文件。
+
+实测：`WeeklyProfile` chunk 的 CSS 由 77,044 B 降到 8,001 B；`accuracy-figure` 由 22 次降到 2 次，`data-outcome` 由 110 次降到 10 次。
+
+**过程中发现并修复的回归**：`profile` / `role-workspace` 与根元素是同一节点，SCSS 直接嵌套会编译成后代选择器，
+导致 `.profile` 的 padding/gap 与 9 条 `.role-workspace` 变体规则全部失效。改为 `&.profile` / `&.role-workspace` 复合写法后
+产物为 `.weekly-profile-root.profile{...}`、`.weekly-profile-root.role-workspace .panel{...}`，与原 scoped 语义一致。
+
+验证：`vue-tsc -b --force` 0 错误；`vitest run` 55 passed；`vite build` 成功。
+提交：`c34b388`（收敛）、`e5f715e`（修正根节点选择器）。
+
+遗留：**未做浏览器视觉回归**（本机没有可用的登录凭据与自动化截图流程），等价性由「75 条规则逐条映射 + 产物选择器核对」保证。
