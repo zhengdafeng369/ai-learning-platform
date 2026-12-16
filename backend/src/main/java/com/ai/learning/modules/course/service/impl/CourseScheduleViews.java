@@ -28,7 +28,8 @@ class CourseScheduleViews {
     private final UserMapper userMapper;
     private final ClassMapper classMapper;
 
-    private PageResult<CourseScheduleVO> emptyPageResult() {
+    /** 空分页结果，供查询层在筛选无命中时直接返回，避免重复构造。 */
+    PageResult<CourseScheduleVO> emptyPageResult() {
         PageResult<CourseScheduleVO> result = new PageResult<>();
         result.setRecords(Collections.emptyList());
         result.setTotal(0L);
