@@ -1,7 +1,22 @@
-"""Independent OCR adapters. Only local geometry and result formatting are shared."""
+"""独立 OCR 链路适配层：只共享本地版面几何与结果格式，不共享各供应商实现。
+
+【职责】
+把百度的整页/切片结果、阿里云（百炼）的整页坐标与切片转写、千问网页版/百炼视觉的
+整页转写统一成同一套 question 结构，供上层批改直接使用。
+
+【链路】
+- baidu：整页含位置 OCR 定位题号，再逐切片复核；
+- aliyun：RecognizeAdvanced 定位 + 精细版结构化辅助，再逐切片转写；
+- dashscope / qwen_web：视觉模型整页转写 + 原图核对。
+
+【失败行为】
+单页定位失败抛异常由上层决定是否兜底；单题切片转写失败只记录 warning，
+并把该题清空为待复核（REVIEW），不发布未经核对的文本或图片。
+"""
 
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
@@ -33,8 +48,28 @@ FIGURE_OR_TABLE = re.compile(r"如图|下图|图中|示意图|直方图|分布�
 
 
 def _aliyun(operation, image, collector, **params):
+    """调用阿里云 OCR 的一个具体接口，并统一处理错误码与 JSON 解析。
+
+    Args:
+        operation: 接口名（RecognizeAdvanced / RecognizeEduPaperStructed / RecognizeHandwriting）。
+        image: 已编码的图片字节（png/jpg）。
+        collector: Token 用量收集器。
+        **params: 透传给 SDK 请求对象的参数。
+
+    Returns:
+        接口 Data 字段解析出的 JSON 字典。
+
+    Raises:
+        ValueError: 凭证缺失、返回码非成功、或 Data 不是有效 JSON。
+        RuntimeError: 由 measured_ocr/record_failure 抛出的上游失败。
+
+    副作用：调用外部计费接口；成功打印耗时，失败打印异常类型与耗时（不打印凭证）。
+    """
+    started = time.monotonic()
+    logger.info("阿里云 OCR 调用开始 operation=%s", operation)
     account = config.alibaba_cloud
     if not account.ACCESS_KEY_ID or not account.ACCESS_KEY_SECRET:
+        logger.warning("阿里云 OCR 调用跳过 operation=%s reason=credentials_missing", operation)
         raise ValueError("阿里云 OCR 凭证未配置")
     sdk, runtime, models = build_ocr_client(account.ACCESS_KEY_ID, account.ACCESS_KEY_SECRET)
     snake_case = {
@@ -48,17 +83,36 @@ def _aliyun(operation, image, collector, **params):
     response = measured_ocr(getattr(sdk, snake_case + "_with_options"), request, runtime, collector, operation)
     payload = response.body.to_map()
     if str(payload.get("Code", "200")).lower() not in ("200", "success", "ok"):
+        logger.warning("阿里云 OCR 调用失败 operation=%s code=%s 耗时=%dms", operation,
+                       payload.get("Code"), (time.monotonic() - started) * 1000)
         raise ValueError(record_failure("阿里云 OCR", operation, status=getattr(response, "status_code", None),
                                         code=payload.get("Code"), reason=payload.get("Message"),
                                         request_id=payload.get("RequestId")))
     try:
-        return json.loads(payload["Data"])
+        data = json.loads(payload["Data"])
     except (KeyError, TypeError, ValueError):
+        logger.warning("阿里云 OCR 响应缺少 Data JSON operation=%s 耗时=%dms", operation,
+                       (time.monotonic() - started) * 1000)
         raise ValueError(record_failure("阿里云 OCR", operation, reason="响应缺少有效的 Data JSON",
                                         request_id=payload.get("RequestId"))) from None
+    logger.info("阿里云 OCR 调用完成 operation=%s 耗时=%dms", operation,
+                (time.monotonic() - started) * 1000)
+    return data
 
 
 def _aliyun_structured(image, collector, subject):
+    """读取阿里云精细版结构化结果（同线路的辅助证据）。
+
+    Args:
+        image: 已编码的图片字节。
+        collector: Token 用量收集器。
+        subject: 学科标识（映射成阿里云学科编码，未知时用 default）。
+
+    Returns:
+        结构化结果字典；该接口到期（OcrServiceExpired）时返回空字典。
+
+    副作用：调用外部计费接口；接口到期只记录 warning 并降级，不抛异常。
+    """
     # 精细版是同一线路的辅助证据。该接口到期时，保留已获得的原页坐标
     # 和既有的切片手写补读，避免把可定位的整页直接丢给浏览器兜底。
     try:
@@ -72,15 +126,41 @@ def _aliyun_structured(image, collector, subject):
 
 
 def _vision(image, prompt, stage, collector, limit):
+    """调用百炼视觉模型并按 JSON 解析返回。
+
+    Args:
+        image: 图片 data URL（base64，禁止写入日志）。
+        prompt: 提示词。
+        stage: 计费与日志阶段名。
+        collector: Token 用量收集器。
+        limit: 输出 token 上限。
+
+    Returns:
+        解析后的 JSON 结果。
+
+    Raises:
+        ValueError: 视觉接口无可用结果或返回内容无法解析。
+
+    副作用：调用外部计费接口；成功/失败均打印阶段名与耗时（不打印图片内容）。
+    """
     from app.service.ocr.aliyun_vision.vision_api import call_vision_api
-    return parse_json_response(call_vision_api(config.alibaba_cloud.DASHSCOPE_API_KEY, {
-        "model": AliyunSettings.VISION_MODEL,
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": image}},
-        ]}],
-        "temperature": 0.1, "max_tokens": limit,
-    }, timeout=25, token_collector=collector, stage=stage))
+    started = time.monotonic()
+    logger.info("百炼视觉调用开始 stage=%s limit=%d", stage, limit)
+    try:
+        parsed = parse_json_response(call_vision_api(config.alibaba_cloud.DASHSCOPE_API_KEY, {
+            "model": AliyunSettings.VISION_MODEL,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": image}},
+            ]}],
+            "temperature": 0.1, "max_tokens": limit,
+        }, timeout=25, token_collector=collector, stage=stage))
+    except Exception as error:
+        logger.warning("百炼视觉调用失败 stage=%s error=%s 耗时=%dms", stage, type(error).__name__,
+                       (time.monotonic() - started) * 1000)
+        raise
+    logger.info("百炼视觉调用完成 stage=%s 耗时=%dms", stage, (time.monotonic() - started) * 1000)
+    return parsed
 
 
 def _snap_title(column, top):
@@ -100,10 +180,29 @@ def _snap_title(column, top):
 
 
 def _vision_page(image, encode, collector, vision=_vision):
-    """Read title positions in each original column. Normalized Y is relative to the full height."""
+    """用视觉模型定位每栏的印刷题号，并推断分值栏目规则。
+
+    归一化 Y 以整页高度为基准；栏内题号再向墨迹连通域吸附，避免切掉题号。
+
+    Args:
+        image: 整页图像（numpy 数组）。
+        encode: 图片编码函数（整页或单栏 → data URL / bytes）。
+        collector: Token 用量收集器。
+        vision: 视觉调用实现（默认百炼，兜底时传千问网页版）。
+
+    Returns:
+        (questions, rules)：按页绑定的题目列表与分值规则列表。
+
+    Raises:
+        ValueError: 模型未返回可校验的题号/坐标。
+
+    副作用：每栏一次外部视觉调用（计费）。
+    """
+    started = time.monotonic()
     height, width = image.shape[:2]
     gutter = page_gutter(image)
     columns = [(0, gutter), (gutter, width)] if gutter else [(0, width)]
+    logger.info("视觉整页题号定位开始 栏数=%d 页图=%dx%d", len(columns), width, height)
     lines, rules = [], []
     for left, right in columns:
         column = image[:, left:right]
@@ -140,11 +239,31 @@ def _vision_page(image, encode, collector, vision=_vision):
             start = max(0, _snap_title(column, estimated) - round(height * .005))
             end = min(height, start + max(1, round((bottom - top) * height / 1000)))
             lines.append((left + 1, start, left + 2, end, f"{number}. 定位"))
+    logger.info("视觉整页题号定位完成 题号数=%d 规则数=%d 耗时=%dms", len(lines), len(rules),
+                (time.monotonic() - started) * 1000)
     return bind_page_questions([], lines, width, height, gutter), rules
 
 
 def _aliyun_page(image, encode_bytes, collector, subject="Math"):
+    """用阿里云整页 OCR 定位题号，并用精细版结构化结果补全题号行。
+
+    Args:
+        image: 整页图像（numpy 数组）。
+        encode_bytes: 图片编码函数（整页 → 字节）。
+        collector: Token 用量收集器。
+        subject: 学科标识（决定精细版结构化接口的学科参数）。
+
+    Returns:
+        (questions, rules)：按页绑定的题目列表（含 page_region）与分值规则。
+
+    Raises:
+        ValueError: 阿里云 OCR 未返回原图坐标。
+
+    副作用：调用 1~2 次阿里云外部接口（计费）。
+    """
+    started = time.monotonic()
     height, width = image.shape[:2]
+    logger.info("阿里云整页定位开始 页图=%dx%d subject=%s", width, height, subject)
     encoded = encode_bytes(image)
     raw = _aliyun("RecognizeAdvanced", encoded, collector)
     lines = aliyun_lines(raw, width, height)
@@ -186,14 +305,18 @@ def _aliyun_page(image, encode_bytes, collector, subject="Math"):
             ]
             if len(enclosed) == 1:
                 question["_aliyun_block"] = enclosed[0]
+    logger.info("阿里云整页定位完成 题目数=%d 规则数=%d 结构化块=%d 耗时=%dms",
+                len(questions), len(rules), len(blocks), (time.monotonic() - started) * 1000)
     return questions, rules
 
 
 def _structured_blocks(raw):
+    """把精细版结构化的 part_info/subject_list 摊平成题块列表。"""
     return [q for part in raw.get("part_info", []) for q in part.get("subject_list", [])]
 
 
 def _complete_aliyun_title_lines(lines, blocks):
+    """用精细版题块确认题号行（只加"题号已确认"标记，正文仍从新边框重读）。"""
     titles = []
     for block in blocks:
         text = next((element.get("text") for element in block.get("element_list", [])
@@ -216,6 +339,26 @@ def _complete_aliyun_title_lines(lines, blocks):
 
 
 def _aliyun_region(crop, encode, number, subject, handwriting, collector, block=None):
+    """用阿里云接口转写单个题目切片（题干、选项、卷面作答）。
+
+    Args:
+        crop: 题目切片图像（numpy 数组）。
+        encode: 图片编码函数（切片 → 字节）。
+        number: 预期印刷题号。
+        subject: 学科标识。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+        block: 已定位的精细版题块；None 时对切片再调一次结构化接口。
+
+    Returns:
+        {content, options, handwriting_text, handwriting_status[, review_reason]}。
+
+    Raises:
+        ValueError: 题号不一致、切片包含多个题块、必需补读失败或印刷材料不完整。
+
+    副作用：调用 1~3 次阿里云外部接口（计费）。
+    """
+    started = time.monotonic()
     crop_bytes = encode(crop)
     if block is None:
         raw = _aliyun_structured(crop_bytes, collector, subject)
@@ -283,10 +426,13 @@ def _aliyun_region(crop, encode, number, subject, handwriting, collector, block=
                     handwriting_status="ok" if answer else "unknown")
     if incomplete_equation:
         material["review_reason"] = "区域内印刷公式缺少运算符，待复核"
+    logger.info("阿里云切片转写完成 question=%s 选项=%d 作答=%s 耗时=%dms",
+                number, len(ordered), "有" if answer else "无", (time.monotonic() - started) * 1000)
     return material
 
 
 def _region_title(stem):
+    """匹配题干开头的印刷题号行；命中返回 match（group(2) 为题号），否则 None。"""
     return re.match(r"^\s*(\$\$\s*)?([1-9]\d{0,2})\s*[.．、]\s*", stem)
 
 
@@ -335,6 +481,24 @@ CHOICE_MARK_VERIFICATION = (
 )
 
 def _vision_region(image, number, handwriting, collector, vision=_vision):
+    """用视觉模型转写单个题目切片，并做结构校验。
+
+    Args:
+        image: 切片编码结果（data URL 或字节，由调用方 encode 决定）。
+        number: 预期印刷题号。
+        handwriting: 是否读取卷面作答（含选择题勾选核对）。
+        collector: Token 用量收集器。
+        vision: 视觉调用实现（默认百炼，千问兜底时传入网页版实现）。
+
+    Returns:
+        校验通过的题目材料字典（见 _validated_vision_material）。
+
+    Raises:
+        ValueError: 转写结构无效、题号不符或作答引用无效选项。
+
+    副作用：调用一次外部视觉接口（计费）。
+    """
+    started = time.monotonic()
     data = vision(image, (
         f"这是一道题的原图切片，预期题号为{number}。先读印刷题号；如看不到、不同、"
         "包含另一个印刷题号或缺少题干或选项，complete 返回 false。忽略相邻小节标题或上题残余。逐字转写题干和全部印刷选项，逐字符核对印刷数字、符号；看不清就返回 false，不要解题或补造。"
@@ -346,10 +510,27 @@ def _vision_region(image, number, handwriting, collector, vision=_vision):
         '{"number":1,"complete":true,"stem":"…","options":[{"label":"A","text":"…"}],'
         '"answer":"…","status":"ok|blank|unknown|conflict","figure":""}。'
     ), "vision_region_transcription", collector, 1600)
-    return _validated_vision_material(data, number)
+    material = _validated_vision_material(data, number)
+    logger.info("视觉切片转写完成 question=%s 选项=%d 作答状态=%s 耗时=%dms", number,
+                len(material.get("options") or []), material.get("handwriting_status"),
+                (time.monotonic() - started) * 1000)
+    return material
 
 
 def _validated_vision_material(data, number):
+    """校验视觉模型返回的切片转写，并归一化成统一的题目材料结构。
+
+    Args:
+        data: 模型返回的字典（含 complete / number / stem / options / answer / status / figure）。
+        number: 预期题号。
+
+    Returns:
+        {content, options, handwriting_text, handwriting_status[, choice_mark_conflict,
+         figure_description]}。
+
+    Raises:
+        ValueError: 题号或 complete 不符、结构无效、作答引用了无效选项。
+    """
     if not isinstance(data, dict) or (data.get("complete") is not True or str(data.get("number")) != str(number)):
         raise ValueError("视觉切片内容或题号未通过核对")
     stem, options, answer, status, figure = (data.get(key) for key in ("stem", "options", "answer", "status", "figure"))
@@ -385,6 +566,7 @@ def _gutter_from_baidu_titles(lines, width):
 
 
 def _gutter_from_continuation(lines, width, height):
+    """右栏只有"(2)"续题、且左栏以"(1)"结束时，把页宽中点当作分栏线。"""
     split = width // 2
     right = sorted((line for line in lines if line[0] >= split), key=lambda line: line[1])
     if not right or right[0][1] >= height * .18 or not re.match(r"^[(（]2[)）]", right[0][4]):
@@ -399,6 +581,7 @@ def _gutter_from_continuation(lines, width, height):
 
 
 def _bind_handwriting_overflow(questions, words, gutter, width, height):
+    """把跨过分栏线的手写行归到左栏唯一那道题（同时从右栏排除）。"""
     left = [q for q in questions if q.get("page_region") and q["page_region"][0] == 0]
     right = [q for q in questions if q.get("page_region") and q["page_region"][0] == gutter]
     if len(left) != 1 or len(right) != 1:
@@ -422,8 +605,22 @@ def _bind_handwriting_overflow(questions, words, gutter, width, height):
 
 
 def _baidu_page(image, encode, collector):
+    """用百度含位置 OCR 定位整页题号，并补齐分栏、续题与分值规则。
+
+    Args:
+        image: 整页图像（numpy 数组）。
+        encode: 图片编码函数（整页/单栏 → 字节）。
+        collector: Token 用量收集器。
+
+    Returns:
+        (questions, rules)：题目列表（含 page_region / continuation_region）与分值规则。
+
+    副作用：调用 1~3 次百度外部接口（计费）；含位置复核失败只记录 warning 降级。
+    """
+    started = time.monotonic()
     from app.service.ocr.baidu_ocr import analyze, request_ocr
     height, width = image.shape[:2]
+    logger.info("百度整页定位开始 页图=%dx%d", width, height)
     encoded = encode(image)
     page = analyze(encoded, collector, layout=True)
     lines = baidu_lines(page, include_numbered_mixed=True)
@@ -477,10 +674,30 @@ def _baidu_page(image, encode, collector):
         local = sorted(((word, top) for x, top, _, _, word in lines if left <= x < right),
                        key=lambda line: line[1])
         rules.extend(section_scores(local, anchors))
+    logger.info("百度整页定位完成 题目数=%d 规则数=%d 分栏=%s 耗时=%dms", len(questions),
+                len(rules), gutter, (time.monotonic() - started) * 1000)
     return questions, rules
 
 
 def _baidu_region(image, encode, number, handwriting, collector):
+    """用百度 OCR 转写单个题目切片（题干、选项、卷面作答）。
+
+    Args:
+        image: 题目切片图像（numpy 数组）。
+        encode: 图片编码函数（切片 → 字节）。
+        number: 预期印刷题号。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+
+    Returns:
+        {content, options, handwriting_text, handwriting_status, review_reason}。
+
+    Raises:
+        ValueError: 切片定位出的题号与预期不一致。
+
+    副作用：调用一次百度外部接口（计费）。
+    """
+    started = time.monotonic()
     from app.service.ocr.baidu_ocr import analyze, page_choice_answers
     from app.service.ocr.question_blocks import choice_handwriting
     height, width = image.shape[:2]
@@ -527,11 +744,33 @@ def _baidu_region(image, encode, number, handwriting, collector):
     if (re.search(r"(?:[)）]|\$\$)\s*\n\s*0[，,。]", stem)
             or stem.count("(") != stem.count(")") or stem.count("（") != stem.count("）")):
         question["review_reason"] = "百度识别的公式符号不完整，待复核"
+    logger.info("百度切片转写完成 question=%s 选项=%d 作答=%s 耗时=%dms", number,
+                len(options), "有" if answer else "无", (time.monotonic() - started) * 1000)
     return dict(content=stem, options=options, handwriting_text=answer, handwriting_status=status,
                 review_reason=question.get("review_reason"))
 
 
 def read_region(route, image, number, subject, handwriting, collector, ocr_service, block=None):
+    """按链路分发单个题目切片的转写。
+
+    Args:
+        route: 链路名（baidu / aliyun / dashscope / qwen_web / volcengine）。
+        image: 题目切片图像（numpy 数组）。
+        number: 预期印刷题号。
+        subject: 学科标识。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+        ocr_service: 提供 _encode_crop_to_png_bytes / _encode_crop_to_base64 的服务类。
+        block: 已定位的阿里云精细版题块（可选）。
+
+    Returns:
+        题目材料字典（content / options / handwriting_text / handwriting_status 等）。
+
+    Raises:
+        ValueError: 未知链路，或 volcengine 被误用于逐区域转写。
+
+    副作用：调用一次对应供应商的外部接口（计费）。
+    """
     if route == "baidu":
         return _baidu_region(image, ocr_service._encode_crop_to_png_bytes, number, handwriting, collector)
     if route == "aliyun":
@@ -548,6 +787,7 @@ def read_region(route, image, number, subject, handwriting, collector, ocr_servi
 
 
 def _needs_visual_material(material, subject):
+    """判断百度切片结果是否需要用视觉模型复核（图表/公式/手写数学）。"""
     stem = material.get("content") or ""
     if material.get("options") or material.get("recognition_source") != "baidu":
         return False
@@ -558,6 +798,23 @@ def _needs_visual_material(material, subject):
 
 
 def _aliyun_first_read(crop, number, subject, handwriting, collector, service, block, fallback):
+    """阿里云首读，必要时用千问兜底同一道切片。
+
+    Args:
+        crop: 题目切片图像。
+        number: 预期印刷题号。
+        subject: 学科标识。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+        service: OCR 服务类（提供编码方法）。
+        block: 已定位的阿里云精细版题块（可选）。
+        fallback: 是否允许千问兜底。
+
+    Returns:
+        题目材料字典；首读与兜底都失败时返回带 review_reason 的空材料（不抛异常）。
+
+    副作用：调用阿里云、可能再调用一次千问（均计费）。
+    """
     if not fallback:
         return read_region("aliyun", crop, number, subject, handwriting, collector, service, block=block)
     from app.service.ocr.recognition_fallback import material_valid, qwen_region
@@ -579,8 +836,29 @@ def _aliyun_first_read(crop, number, subject, handwriting, collector, service, b
 
 
 def _recognize_qwen_web_page(image, handwriting, collector, service, save_crop, page_index, subject):
+    """用千问网页版整页转写，再用第二次调用对照原图核对。
+
+    Args:
+        image: 整页图像（numpy 数组）。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+        service: OCR 服务类（提供编码方法）。
+        save_crop: 切片保存回调 (题号, 像素) → 路径。
+        page_index: 页序号（0 起）。
+        subject: 学科标识（化学会追加结构图裁切与核对）。
+
+    Returns:
+        (questions, rules)：核对通过的题目列表与分值规则。
+
+    Raises:
+        ValueError: 转写结构无效、题号不唯一、内容过长或全部题目都未通过核对。
+
+    副作用：至少两次外部视觉调用（计费），写题目切片文件。
+    """
+    started = time.monotonic()
     chemistry = "chem" in subject.lower() or "化学" in subject
     encoded = service._encode_crop_to_base64(image)
+    logger.info("千问网页版整页转写开始 page=%d 手写=%s 化学=%s", page_index + 1, handwriting, chemistry)
     result = _web_vision(encoded, (
         "逐题转写这一页的印刷题目和全部选项，忽略小问编号、题头和页码，不解题。"
         "题号必须是实际可见的印刷大题号。box 用整幅图归一化坐标，顺序为左、上、右、下，范围 0–1000，"
@@ -691,11 +969,40 @@ def _recognize_qwen_web_page(image, handwriting, collector, service, save_crop, 
                 start = heading.get("first_question")
                 anchors = [(start, 1)] if type(start) is int and start in candidates else []
                 rules.extend(section_scores([(heading["text"], 0)], anchors))
+    logger.info("千问网页版整页转写完成 page=%d 候选=%d 核对通过=%d 规则数=%d 耗时=%dms",
+                page_index + 1, len(candidates), len(confirmed),
+                len(rules), (time.monotonic() - started) * 1000)
     return questions, rules
 
 
 def recognize_page(route, image, subject, handwriting, collector, ocr_service, save_crop, page_index, *,
                    vision_fallback=False):
+    """按链路识别一整页原卷，返回题目列表与分值规则。
+
+    先整页定位题号（必要时用视觉模型兜底），再并发逐题转写切片；
+    单题转写失败只清空该题材料并标为待复核，不影响同页其他题。
+
+    Args:
+        route: 链路名（baidu / aliyun / dashscope / qwen_web / volcengine）。
+        image: 整页图像（numpy 数组）。
+        subject: 学科标识。
+        handwriting: 是否读取卷面作答。
+        collector: Token 用量收集器。
+        ocr_service: 提供编码方法（_encode_crop_to_png_bytes / _encode_crop_to_base64）的服务类。
+        save_crop: 切片保存回调 (题号, 像素) → 路径。
+        page_index: 页序号（0 起）。
+        vision_fallback: 是否允许视觉模型整页/逐题兜底。
+
+    Returns:
+        (questions, rules)：题目列表与分值规则。
+
+    Raises:
+        ValueError: 整页未定位到印刷题号，或链路名未知。
+
+    副作用：调用外部 OCR/视觉接口（计费），写题目切片文件。
+    """
+    started = time.monotonic()
+    logger.info("原卷整页识别开始 route=%s page=%d 手写=%s", route, page_index + 1, handwriting)
     if route == "volcengine":
         from app.service.ocr.ocr_service import OCRService
         result = OCRService.recognize_seed_page(
@@ -865,18 +1172,47 @@ def recognize_page(route, image, subject, handwriting, collector, ocr_service, s
         return question
 
     with ThreadPoolExecutor(max_workers=min(3, len(questions))) as pool:
-        return list(pool.map(transcribe, questions)), rules
+        transcribed = list(pool.map(transcribe, questions))
+    logger.info("原卷整页识别完成 route=%s page=%d 题目数=%d 成功转写=%d 规则数=%d 耗时=%dms",
+                route, page_index + 1, len(transcribed),
+                sum(bool((q.get("content") or "").strip()) for q in transcribed), len(rules),
+                (time.monotonic() - started) * 1000)
+    return transcribed, rules
 
 
 def recognize_card(route, image, ocr_service, collector):
+    """按链路识别独立答题卡整页，返回逐行作答文本。
+
+    Args:
+        route: 链路名（baidu / aliyun / volcengine / dashscope / qwen_web）。
+        image: 答题卡整页图像（numpy 数组）。
+        ocr_service: 提供编码方法的服务类。
+        collector: Token 用量收集器。
+
+    Returns:
+        每行一条 "题号: 作答" 的文本；无作答时返回空字符串。
+
+    Raises:
+        ValueError: 视觉接口返回结构无效，或链路名未知。
+
+    副作用：调用一次对应供应商的外部接口（计费）。
+    """
+    started = time.monotonic()
+    logger.info("答题卡整页识别开始 route=%s", route)
     if route == "baidu":
         from app.service.ocr.baidu_ocr import analyze
         result = analyze(ocr_service._encode_crop_to_png_bytes(image), collector, layout=True)
-        return spatial_card_text(image, baidu_lines(result, include_handwriting=True))
+        card_text = spatial_card_text(image, baidu_lines(result, include_handwriting=True))
+        logger.info("答题卡整页识别完成 route=%s 行数=%d 耗时=%dms", route,
+                    len(card_text.splitlines()), (time.monotonic() - started) * 1000)
+        return card_text
     if route == "aliyun":
         raw = _aliyun("RecognizeHandwriting", ocr_service._encode_crop_to_png_bytes(image), collector)
         height, width = image.shape[:2]
-        return spatial_card_text(image, aliyun_lines(raw, width, height))
+        card_text = spatial_card_text(image, aliyun_lines(raw, width, height))
+        logger.info("答题卡整页识别完成 route=%s 行数=%d 耗时=%dms", route,
+                    len(card_text.splitlines()), (time.monotonic() - started) * 1000)
+        return card_text
     if route == "volcengine":
         # Seed 答题卡使用与试卷相同的火山账号，避免路由名虽为 volcengine
         # 却悄悄调用百炼视觉模型。
@@ -895,6 +1231,8 @@ def recognize_card(route, image, ocr_service, collector):
             answer = str(item.get("answer") or "").strip()
             if re.fullmatch(r"[1-9]\d{0,3}", number) and answer:
                 rows.append(card_answer_line(number, answer))
+        logger.info("答题卡整页识别完成 route=%s 作答行数=%d 耗时=%dms", route, len(rows),
+                    (time.monotonic() - started) * 1000)
         return "\n".join(rows)
     if route in ("dashscope", "qwen_web"):
         vision = _web_vision if route == "qwen_web" else _vision
@@ -918,5 +1256,7 @@ def recognize_card(route, image, ocr_service, collector):
                 continue
             if isinstance(answer, str) and answer.strip():
                 rows.append(card_answer_line(number, answer))
+        logger.info("答题卡整页识别完成 route=%s 作答行数=%d 耗时=%dms", route, len(rows),
+                    (time.monotonic() - started) * 1000)
         return "\n".join(rows)
     raise ValueError("未知 OCR 链路")
