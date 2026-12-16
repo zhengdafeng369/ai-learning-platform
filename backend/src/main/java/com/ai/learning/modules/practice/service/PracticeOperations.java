@@ -1,6 +1,7 @@
 package com.ai.learning.modules.practice.service;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import com.ai.learning.framework.util.TextEncoding;
 import org.springframework.stereotype.Service;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>权限：SQL 内联了「平台账号 / 同租户 / 管理员 / 本人」的判断，返回 false 表示无权限或状态不允许，
  * 不抛异常；调用方据此返回友好提示。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PracticeOperations {
@@ -102,6 +104,9 @@ public class PracticeOperations {
             subjects.requireOpen(practices.getById(id).getSubject());
             capacity.reserveAiRequest(tenant);
             packageUsage.reserveGradingRetry(id);
+            log.info("练习重跑已受理 practiceId={}, questionId={}, tenantId={}, userId={}", id, questionId, tenant, account.user());
+        } else {
+            log.debug("练习重跑被拒绝 practiceId={}, questionId={}, userId={}", id, questionId, account.user());
         }
         return accepted;
     }
@@ -367,6 +372,7 @@ public class PracticeOperations {
         if (updated == 0) return false;
         // 释放预留的计费额度
         packageUsage.releaseGrading(id);
+        log.info("练习批改已手动停止 practiceId={}, tenantId={}, userId={}", id, account.tenant(), account.user());
         return true;
     }
 
@@ -398,6 +404,7 @@ public class PracticeOperations {
                     """, id);
             if (cancelled == 0) return false;
             packageUsage.releaseGrading(id);
+            log.info("练习删除前已停止批改 practiceId={}, userId={}", id, account.user());
         }
         // Lock the same row that the scanner locks when it claims a task.
         var allowed = db.query("""
@@ -417,6 +424,7 @@ public class PracticeOperations {
         db.update("DELETE FROM t_question WHERE exam_activity_id = ?", id);
         packageUsage.releaseGrading(id);
         practices.deletePracticeWithImages(id);
+        log.info("练习及其派生数据已删除 practiceId={}, tenantId={}, userId={}", id, account.tenant(), account.user());
         return true;
     }
 }
