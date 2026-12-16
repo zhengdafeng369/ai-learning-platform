@@ -8,7 +8,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * <p>
- * 学生答题卡上传记录 服务实现类
+ * 学生答题卡上传记录 服务实现类：仅委托 MyBatis-Plus 通用 CRUD，没有状态机与事务逻辑。
  * </p>
  *
  * @author ph

@@ -29,6 +29,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * 学生服务实现：以 t_user 为学生账号主体、t_student_info 为扩展档案，两者在同一事务内成对维护。
+ *
+ * <p>数据可见性完全依赖 {@link StaffAccess}：机构管理员看全机构，教师仅看与其有关联的学生，
+ * 平台管理员可跨机构并需指定目标机构。学生账号一律为 role=STUDENT / userType=INSTITUTION，
+ * 独立学生不在这里建。身份证、地址、生日等敏感信息只对管理员返回。
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -42,6 +49,11 @@ public class StudentServiceImpl implements StudentService {
     private final ClassUserMapper classUserMapper;
     private final javax.validation.Validator validator;
 
+    /**
+     * 学生分页：先按可见范围收窄（非管理员只查关联学生，无关联时用 1=0 直接返回空），
+     * 姓名模糊、手机号精确，年级通过 t_student_info 子查询匹配；身份证只在管理员查询时参与。
+     * 身份证列表中加密存储，故同时匹配加密前缀与历史明文两种形态。
+     */
     @Override
     public PageResult<StudentVO> pageQuery(StudentQueryDTO query) {
         LambdaQueryWrapper<User> wrapper = new LambdaQueryWrapper<User>()
@@ -80,6 +92,11 @@ public class StudentServiceImpl implements StudentService {
         return pageResult;
     }
 
+    /**
+     * 学生详情：查询条件自带可见范围，查不到即视为无权限或不存在（不区分二者，避免越权探测）。
+     *
+     * @throws BusinessException 学生不存在或不在管理范围内
+     */
     @Override
     public StudentVO getDetail(Long id) {
         LambdaQueryWrapper<User> scope = new LambdaQueryWrapper<User>()
@@ -91,6 +108,13 @@ public class StudentServiceImpl implements StudentService {
         return toVO(user, info);
     }
 
+    /**
+     * 新增学生：校验并归一资料 → 定位目标机构 → 校验学生名额 → 建账号 → 建学生档案。
+     *
+     * <p>状态未指定时默认启用；注册来源按操作者身份记为平台代建或机构代建。
+     *
+     * @throws BusinessException 非机构管理员、资料不合规、年级无效、名额已满
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addStudent(StudentDTO dto) {
@@ -127,6 +151,12 @@ public class StudentServiceImpl implements StudentService {
         studentInfoMapper.insert(info);
     }
 
+    /**
+     * 批量导入学生：整批同一事务，逐行复用单条新增逻辑，任一行失败整批回滚，
+     * 并提示「第 N 行：原因」。导入行必须不带 id（只允许新建），且整批属于同一机构。
+     *
+     * @throws BusinessException 非机构管理员、条数不在 1~100、手机号批内重复、行校验失败、机构不一致
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void importStudents(List<StudentDTO> students) {
@@ -160,6 +190,14 @@ public class StudentServiceImpl implements StudentService {
         log.info("学生批量导入完成，tenantId={}，count={}", institution, students.size());
     }
 
+    /**
+     * 编辑学生：更新账号字段并同步学生档案（档案缺失时补建）。
+     *
+     * <p>原本停用的账号若本次恢复启用，会重新占用一个学生名额，超额则拒绝。
+     * 注意 status 为空会被直接写入（等于清空状态），调用方需带完整表单。
+     *
+     * @throws BusinessException 非机构管理员、账号不存在/不在本机构、年级无效、名额已满
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateStudent(StudentDTO dto) {
@@ -198,6 +236,11 @@ public class StudentServiceImpl implements StudentService {
         }
     }
 
+    /**
+     * 删除学生：逻辑删除账号（t_student_info 不级联处理），不释放班级关系与历史练习数据。
+     *
+     * @throws BusinessException 非机构管理员，或账号不存在/不在本机构
+     */
     @Override
     public void deleteStudent(Long id) {
         access.requireAdmin();
@@ -205,6 +248,11 @@ public class StudentServiceImpl implements StudentService {
         userMapper.deleteById(id);
     }
 
+    /**
+     * 重置学生密码：不校验旧密码，仅校验新密码强度；改密后该学生的旧 token 因会话指纹不一致而失效。
+     *
+     * @throws BusinessException 非机构管理员、账号不存在/不在本机构、新密码不合规
+     */
     @Override
     public void resetPassword(Long id, String newPassword) {
         access.requireAdmin();
@@ -214,6 +262,9 @@ public class StudentServiceImpl implements StudentService {
         userMapper.updateById(user);
     }
 
+    /**
+     * 按班级取正常在班的学生 ID；不做可见范围过滤，调用方需自行保证班级归属本机构。
+     */
     @Override
     public List<Long> getStudentIdsByClassId(Long classId) {
         return classUserMapper.selectList(new LambdaQueryWrapper<com.ai.learning.modules.classes.entity.ClassUser>()

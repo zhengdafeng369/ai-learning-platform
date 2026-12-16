@@ -6,6 +6,11 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 平台侧机构列表的查询条件：机构名称模糊匹配，编码/联系电话/省市精确匹配，可叠加到期时间与创建时间区间。
+ *
+ * <p>页码与条数的兜底在 getter 里做（null 或小于 1 时回落为 1 / 10），Controller 直接用即可。
+ */
 @Data
 @Schema(description = "租户查询条件")
 public class TenantQueryDTO {

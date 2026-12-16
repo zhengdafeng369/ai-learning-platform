@@ -7,6 +7,13 @@ import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.Pattern;
 import javax.validation.constraints.Size;
 
+/**
+ * 学生新增/编辑表单，新增与编辑共用：id 为空表示新增，非空表示编辑。
+ *
+ * <p>password 只在新增时生效（会按注册密码规则校验后加密）；birthday 为 yyyy-MM-dd 字符串；
+ * grade 允许旧写法，服务端会经 GradeCatalog 归一为组合值；tenantId 仅平台管理员可指定，
+ * 机构内调用会被强制改成本机构。
+ */
 @Data
 @Schema(description = "学生新增/编辑请求")
 public class StudentDTO {

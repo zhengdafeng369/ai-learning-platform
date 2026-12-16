@@ -4,6 +4,9 @@ package com.ai.learning.modules.studentParent.vo;
   import lombok.Data;
   import java.time.LocalDateTime;
 
+  /**
+   * 学生-家长绑定关系的响应对象；当前未被业务引用，前端需要的字段请与实体保持一致后再启用。
+   */
   @Data
   @Schema(description = "学生与家长关系表VO")
   public class StudentParentVO {

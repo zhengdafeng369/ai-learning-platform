@@ -36,6 +36,11 @@ import java.util.stream.Collectors;
 /**
  * 租户（机构）服务实现类
  *
+ * <p>负责机构主数据、套餐容量快照、状态与续费，并保证「开通机构」必然伴随一个机构管理员账号：
+ * 先落库租户，再通过 {@link UserService} 建 ADMIN 账号（复用其 userNo 生成与密码加密逻辑）。
+ * 所有写方法都在事务内，任一步失败会整笔回滚，不会出现有机构无管理员的中间态。
+ * 跨机构查询时要临时改写 {@link TenantContext} 的租户 ID（平台管理员视角），用完必须还原。
+ *
  * @author system
  * @since 2026-06-15
  */
@@ -53,6 +58,14 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
     private final UserService userService;
     private final javax.validation.Validator validator;
 
+    /**
+     * 查询指定机构的管理员账号，仅返回必要的展示字段（不含密码）。
+     *
+     * <p>实现上通过临时切换 TenantContext 的租户 ID 绕过租户数据过滤，查询结束后在 finally 中还原，
+     * 因此只能在平台管理员上下文里调用。
+     *
+     * @throws BusinessException 该机构没有管理员账号
+     */
     @Override
     public UserVO getAdminByTenantId(Long tenantId) {
         Long originalTenantId = TenantContext.getTenantId();
@@ -82,6 +95,13 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         }
     }
 
+    /**
+     * 平台重置机构管理员密码：新密码先过 {@link RegistrationRules#password} 的强度规则再加密落库。
+     * 同样是临时切换租户上下文定位管理员，结束后还原。
+     *
+     * @param newPassword 明文新密码；为空会由密码规则校验拒绝
+     * @throws BusinessException 密码不合规，或该机构没有管理员账号
+     */
     @Override
     public void resetAdminPassword(Long tenantId, String newPassword) {
         Long originalTenantId = TenantContext.getTenantId();
@@ -108,6 +128,12 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
     }
     // ==================== 查询 ====================
 
+    /**
+     * 平台侧机构列表分页：机构名称模糊，其余条件（编码、联系人电话、省/市等）精确匹配，按创建时间倒序。
+     *
+     * <p>每条记录会实时统计学生/教师人数、本月 AI 调用次数与存储用量；只有平台管理员才额外附带
+     * 合作分成配置，避免合作金额信息外泄。
+     */
     @Override
     public PageResult<TenantVO> pageQuery(TenantQueryDTO query) {
         // 构建查询条件
@@ -135,6 +161,11 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         return pageResult;
     }
 
+    /**
+     * 机构详情，含套餐名称与实时用量统计。
+     *
+     * @throws BusinessException 机构不存在（含已逻辑删除）
+     */
     @Override
     public TenantVO getDetail(Long id) {
         Tenant tenant = this.getById(id);
@@ -144,6 +175,12 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         return toVO(tenant);
     }
 
+    /**
+     * 机构编码是否可用（编码需全平台唯一，用于登录识别）。
+     *
+     * @param excludeId 编辑场景传入自身 ID，避免把自己判成冲突
+     * @return true 表示未被占用
+     */
     @Override
     public boolean isCodeAvailable(String tenantCode, Long excludeId) {
         LambdaQueryWrapper<Tenant> wrapper = new LambdaQueryWrapper<Tenant>()
@@ -154,6 +191,12 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 新增 ====================
 
+    /**
+     * 平台开通机构：校验管理员密码规则，管理员姓名缺省取联系人姓名（最长 50 字符），
+     * 密码在此加密后交给 {@link #createInstitution}，注册来源标记为平台创建。
+     *
+     * @throws BusinessException 密码不合规或管理员姓名缺失/超长
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO create(TenantCreateDTO dto) {
@@ -191,6 +234,10 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         log.info("机构批量导入完成，packageId={}，count={}", packageId, institutions.size());
     }
 
+    /**
+     * 入驻申请通过后的开通入口：调用方传入已加密的密码，这里只校验调用者是平台超级管理员。
+     * 注册来源记为入驻申请，便于后续区分平台代建与自助申请。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO createReviewed(TenantCreateDTO dto, String adminName, String passwordHash) {
@@ -268,6 +315,12 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 编辑 ====================
 
+    /**
+     * 平台编辑机构：编码变更需重新校验唯一性；换套餐时同步覆盖学生/教师名额、AI 额度与存储上限，
+     * 其余字段只在传值时才更新（null 表示保持原值）。不修改状态与到期时间，那两项走启用/禁用/续费接口。
+     *
+     * @throws BusinessException 机构不存在、编码重复，或目标套餐不存在/已下架
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO update(TenantUpdateDTO dto) {
@@ -318,6 +371,12 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 删除 ====================
 
+    /**
+     * 逻辑删除机构：只置 deleted 标记，机构下的用户、学生与试卷数据全部保留（不级联清理），
+     * 之后该机构的账号仍能登录成功与否取决于 TenantContext 之外的校验，这里不做处理。
+     *
+     * @throws BusinessException 机构不存在
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteTenant(Long id) {
@@ -329,6 +388,11 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         log.info("租户已删除：{} (ID: {})", tenant.getTenantName(), id);
     }
 
+    /**
+     * 批量逻辑删除，语义同 {@link #deleteTenant}；不存在的 ID 会被忽略而不报错。
+     *
+     * @throws BusinessException ID 列表为空
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void batchDelete(List<Long> ids) {
@@ -341,6 +405,11 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 状态操作 ====================
 
+    /**
+     * 启用机构（status=1）。不做套餐到期校验，到期后仍可被启用，是否续费由运营决定。
+     *
+     * @throws BusinessException 机构不存在或已是启用状态
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void enable(Long id) {
@@ -352,6 +421,11 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         log.info("租户已启用：{} (ID: {})", tenant.getTenantName(), id);
     }
 
+    /**
+     * 停用机构（status=0）。仅改状态标记，不踢出已登录会话，也不清理数据。
+     *
+     * @throws BusinessException 机构不存在或已是禁用状态
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void disable(Long id) {
@@ -365,6 +439,13 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 续费 ====================
 
+    /**
+     * 续费：未到期时在原到期时间上顺延，已到期则从现在起算，同时把状态改回正常。
+     *
+     * <p>只延长有效期，不改变套餐与各项容量上限；不会生成缴费流水，收款由财务侧另行记录。
+     *
+     * @throws BusinessException 机构不存在
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO renew(RenewDTO dto) {
@@ -388,6 +469,13 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
 
     // ==================== 升级套餐 ====================
 
+    /**
+     * 换套餐：用新套餐的限额覆盖机构当前的学生/教师名额、AI 额度与存储上限，到期时间不变。
+     *
+     * <p>不做「只能升级不能降级」的限制，降级后若当前用量已超新上限，下次新增账号或上传时才会被拦下。
+     *
+     * @throws BusinessException 机构不存在，或目标套餐不存在/已下架
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO upgradePackage(UpgradePackageDTO dto) {

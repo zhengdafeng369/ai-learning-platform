@@ -19,6 +19,11 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 学生每道题的答题明细，记录对错、得分和错误原因
  *
+ * <p>一次练习（exam_activity_id）+ 一个学生（student_code）对应若干行，每行一题。
+ * 注意 studentCode 是学生维度编码（字符串，对应学生编号/历史用户 ID 写法），不是 t_user 主键；
+ * 与 DTO 里的 studentId(Long) 不是同一口径，写入前必须完成转换。
+ * 继承 BaseEntity，带 tenant_id 与 deleted，跨表统计时需显式过滤。
+ *
  * @author ph
  * @since 2026-05-17
  */
@@ -63,9 +68,13 @@ public class StudentAnswer extends BaseEntity {
     @Schema(description = "学生答案（OCR识别文本）")
     private String studentAnswer;
 
+    /** 批改状态标识，practice 模块使用的取值如 ungraded（未批改）、blank（未作答） */
     private String gradeStatus;
+    /** 本题关联知识点（通常为逗号/分号分隔的知识点名称） */
     private String knowledgePoints;
+    /** 解题步骤，供学生查看过程讲解 */
     private String solutionSteps;
+    /** 批改评语/反馈 */
     private String feedback;
 
 

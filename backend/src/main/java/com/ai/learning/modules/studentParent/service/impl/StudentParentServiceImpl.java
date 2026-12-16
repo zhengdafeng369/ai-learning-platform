@@ -8,7 +8,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * <p>
- * 学生与家长关系表 服务实现类
+ * 学生与家长关系表 服务实现类：仅委托 MyBatis-Plus 通用 CRUD，无自定义逻辑，
+ * 因此不做事务包装与跨表校验。
  * </p>
  *
  * @author ph

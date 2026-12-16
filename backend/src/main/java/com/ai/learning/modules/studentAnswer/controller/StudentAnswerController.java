@@ -11,6 +11,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 学生逐题答题明细的维护接口（对错、得分、错误原因/类型）。
+ *
+ * <p>脚手架实现：add / update 未实现，只返回成功；detail / delete 按主键直连，未校验机构归属。
+ * 真实的阅卷结果写入与修改走 practice 模块（批改、手工改判、错题本），本控制器目前不参与业务流程。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/studentAnswer")
@@ -57,6 +63,9 @@ public class StudentAnswerController extends BaseController {
 
     /**
      * 删除
+     */
+    /**
+     * 删除答题明细（逻辑删除），不重算整卷得分与错题本，请勿用它做业务回退。
      */
     @PostMapping("/delete")
     @Operation(summary = "删除")

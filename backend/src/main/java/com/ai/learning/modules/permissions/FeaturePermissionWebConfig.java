@@ -13,6 +13,13 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.util.Map;
 
+/**
+ * 把功能权限校验挂到所有 /api/** 请求上：请求进入 Controller 前按「角色 + 接口路径 + 方法类型」判定。
+ *
+ * <p>判定放在拦截器而不是注解上，是为了让新增接口只要落在某个功能点的路径模式内就自动受控，
+ * 漏配的路径按放行处理。拒绝时直接写 403 与统一提示文案（生成同类题单独提示需购买/授权），
+ * 不走全局异常处理器，避免被当成 500。OPTIONS 预检与未匹配到映射的请求直接放行。
+ */
 @Configuration
 @RequiredArgsConstructor
 public class FeaturePermissionWebConfig implements WebMvcConfigurer {

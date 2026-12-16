@@ -4,9 +4,17 @@ import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
 import java.time.LocalDateTime;
 
+/**
+ * 机构（租户）主表 t_tenant 实体，是整套数据隔离的根：业务表都带 tenant_id 指向这里。
+ *
+ * <p>studentLimit / teacherLimit / apiCallLimit / storageLimit 是开通或改套餐时从 t_package
+ * 拷贝下来的快照，运行时只读这些字段判定额度，不再回查套餐；为 null 表示不限。
+ * status：1 正常、0 平台禁用、2 到期；deleted 为逻辑删除标记。
+ */
 @Data
 @TableName("t_tenant")
 public class Tenant {
+    /** 机构注册来源（平台代建、入驻申请通过、登录页自助注册等），取值见 auth 模块的 RegistrationSource */
     private String registrationSource;
 
 

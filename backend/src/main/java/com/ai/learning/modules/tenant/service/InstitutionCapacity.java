@@ -10,12 +10,24 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.ZoneId;
 
+/**
+ * 机构套餐容量（学生/教师名额、AI 月调用额度、存储空间）的运行时校验与统计。
+ *
+ * <p>限额来源是开通时拷贝到 t_tenant 的快照字段，任一项为 null 表示不限。校验前会
+ * {@code SELECT ... FOR UPDATE} 锁住机构行，保证并发开户/上传时不会超出名额；
+ * 因此名校验方法都要求调用方已经开启事务（传播级别 MANDATORY），没有事务会直接抛异常。
+ * 统计口径只算未删除、未停用（status≠2）且非独立用户（user_type 不以 INDEPENDENT 开头）的账号，
+ * AI 额度按自然月（Asia/Shanghai）累计。
+ */
 @Service
 @RequiredArgsConstructor
 public class InstitutionCapacity {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private final JdbcTemplate db;
 
+    /**
+     * 用量快照，供机构资料页展示；数值为 0 表示尚未使用。
+     */
     public record Usage(int students, int teachers, int calls, int storageMb) {}
 
     private record Limits(Integer students, Integer teachers, Integer calls, Integer storage) {}
@@ -29,6 +41,12 @@ public class InstitutionCapacity {
                 rs.getObject(3, Integer.class), rs.getObject(4, Integer.class)) : null, tenant);
     }
 
+    /**
+     * 新增学生/教师账号前校验名额；停用（status=2）或非学生/教师角色直接放行。
+     *
+     * @param tenant 所属机构，为空或非正数时不做限制
+     * @throws BusinessException 名额已用完
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public void requireSeat(Long tenant, String role, Integer status) {
         if (!"STUDENT".equals(role) && !"TEACHER".equals(role) || Integer.valueOf(2).equals(status)) return;
@@ -41,6 +59,12 @@ public class InstitutionCapacity {
             throw new BusinessException("STUDENT".equals(role) ? "机构学生名额已用完" : "机构教师名额已用完");
     }
 
+    /**
+     * 上传试卷图片前校验存储空间，按 t_practice_image.file_size 累计已用字节数。
+     *
+     * @param bytes 本次待写入的字节数
+     * @throws BusinessException 剩余空间不足
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public void requireUploadStorage(Long tenant, long bytes) {
         var limits = lock(tenant);
@@ -50,6 +74,9 @@ public class InstitutionCapacity {
         if (bytes > max - used) throw new BusinessException("机构试卷图片存储空间不足");
     }
 
+    /**
+     * 统计机构当前用量（只读、不加锁，允许与其他请求并发）；存储与 AI 次数按月度口径换算。
+     */
     public Usage usage(long tenant) {
         return new Usage(Math.toIntExact(seats(tenant, "STUDENT", false)),
                 Math.toIntExact(seats(tenant, "TEACHER", false)), Math.toIntExact(monthlyRequests(tenant, month(), false)),
@@ -72,6 +99,11 @@ public class InstitutionCapacity {
                 """ + (locked ? " FOR UPDATE" : ""), Long.class, tenant);
     }
 
+    /**
+     * 按练习 ID 反查所属机构并锁定该机构行，用于把同一机构的额度消耗串行化。
+     *
+     * @return 练习所属机构 ID；练习属于独立用户（不限额度）时返回 null，不加锁
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public Long lockForPractice(long practiceId) {
         Long tenant = db.query("""
@@ -83,6 +115,13 @@ public class InstitutionCapacity {
         return tenant;
     }
 
+    /**
+     * 占用一次本月 AI 调用额度（带计数累加，需在调用 AI 之前执行，失败即中止本次请求）。
+     *
+     * <p>该方法是独立事务（REQUIRED）：即使外层业务后续回滚，已消耗的额度也不会退回。
+     *
+     * @throws BusinessException 本月额度已用完
+     */
     @Transactional
     public void reserveAiRequest(Long tenant) {
         var limits = lock(tenant);

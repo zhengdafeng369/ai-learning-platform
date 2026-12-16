@@ -6,6 +6,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import java.time.LocalDateTime;
 
+/**
+ * 角色展示对象；id 以字符串序列化，避免前端长整型精度丢失。
+ */
 @Data
 @Schema(description = "角色视图对象")
 public class RoleVO {

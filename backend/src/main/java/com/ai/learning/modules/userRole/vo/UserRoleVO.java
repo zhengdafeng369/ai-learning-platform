@@ -6,6 +6,10 @@ package com.ai.learning.modules.userRole.vo;
   import lombok.Data;
   import java.time.LocalDateTime;
 
+  /**
+   * 用户-角色关联的响应对象；两个 ID 都以字符串序列化，避免前端长整型精度丢失。
+   * 当前未被业务引用。
+   */
   @Data
   @Schema(description = "VO")
   public class UserRoleVO {

@@ -11,6 +11,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 学生答题卡（试卷图片）上传记录的维护接口。
+ *
+ * <p>脚手架实现：add / update 未实现，只返回成功；detail / delete 按主键直连，未校验机构归属，
+ * 且不清理已上传的图片文件。真实的图片接收、切片与批改流程走 practice / ocr 相关接口，
+ * 本表只是上传留痕。并发更新 status 时注意「待批改→批改中」不是幂等的，应由批改方保证不重复处理。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/studentUpload")
@@ -57,6 +64,9 @@ public class StudentUploadController extends BaseController {
 
     /**
      * 删除
+     */
+    /**
+     * 删除上传记录（逻辑删除）；不会删除磁盘上的答题卡图片，也不回退批改结果。
      */
     @PostMapping("/delete")
     @Operation(summary = "删除")

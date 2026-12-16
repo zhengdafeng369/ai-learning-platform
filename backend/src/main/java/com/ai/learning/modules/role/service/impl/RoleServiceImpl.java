@@ -12,7 +12,7 @@ import com.ai.learning.framework.exception.BusinessException;
 
 /**
  * <p>
- *  服务实现类
+ *  服务实现类：通用 CRUD 交给 MyBatis-Plus，额外提供带引用检查的安全删除。
  * </p>
  *
  * @author ph
@@ -23,6 +23,11 @@ import com.ai.learning.framework.exception.BusinessException;
 public class RoleServiceImpl extends ServiceImpl<RoleMapper, Role> implements RoleService {
     private final JdbcTemplate jdbc;
 
+    /**
+     * 删除未被引用的角色：先对角色行加锁（防并发分配），再检查关联表与用户表引用，最后逻辑删除。
+     *
+     * @throws BusinessException 角色仍被用户关联
+     */
     @Override
     @Transactional
     public boolean deleteUnused(Long id) {

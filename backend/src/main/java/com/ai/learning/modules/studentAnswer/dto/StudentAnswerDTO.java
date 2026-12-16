@@ -5,6 +5,10 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 
+/**
+ * 答题明细的入参。注意这里的 studentId 是 Long，而实体存的是 studentCode(String)，
+ * 转换时需自行完成映射，MapStruct 不会自动转换类型。
+ */
 @Data
 @Schema(description = "学生每道题的答题明细，记录对错、得分和错误原因DTO")
 public class StudentAnswerDTO {

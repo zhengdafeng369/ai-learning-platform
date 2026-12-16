@@ -10,6 +10,12 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 平台侧的套餐（容量规格）维护接口，配置学生/教师名额、AI 月调用额度、存储上限与价格。
+ *
+ * <p>只维护套餐定义本身，不负责把套餐套用到机构：机构在开通、改套餐时会把当时的限额快照拷贝到
+ * t_tenant，因此事后修改套餐不会回写已开通机构的限额。删除为逻辑删除，仍需注意历史机构对套餐的引用。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/saas/package")
@@ -49,6 +55,10 @@ public class PackageController extends BaseController {
         return success();
     }
 
+    /**
+     * 逻辑删除套餐。已按该套餐开通的机构保留原本拷贝的限额，不会被连带修改；
+     * 之后新建/改套餐时若引用到已删除的套餐会被判为「套餐不存在或已下架」。
+     */
     @DeleteMapping("/{id}")
     @Operation(summary = "删除套餐")
     public Result<Void> delete(@PathVariable Long id) {

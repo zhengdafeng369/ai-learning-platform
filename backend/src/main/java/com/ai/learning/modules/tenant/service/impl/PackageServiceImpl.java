@@ -11,10 +11,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+/**
+ * 套餐（容量规格）服务实现：只做套餐自身的增删改查，容量校验与机构限额快照同步都在
+ * {@link com.ai.learning.modules.tenant.service.InstitutionCapacity} 与 TenantServiceImpl 里。
+ */
 @Service
 @RequiredArgsConstructor
 public class PackageServiceImpl extends ServiceImpl<PackageMapper, Package> implements PackageService {
 
+    /**
+     * 套餐分页：按排序号升序；名称模糊、状态精确，条件为空则不参与筛选。
+     */
     @Override
     public PageResult<Package> pageQuery(Integer pageNum, Integer pageSize, String packageName, Integer status) {
         LambdaQueryWrapper<Package> wrapper = new LambdaQueryWrapper<Package>()

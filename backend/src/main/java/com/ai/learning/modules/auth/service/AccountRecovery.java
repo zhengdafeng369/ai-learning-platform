@@ -22,6 +22,15 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 自助注册与账号安全相关流程：登录页注册、短信找回密码、已登录时换绑手机号。
+ *
+ * <p>注册只允许独立学生/独立教师，或凭机构邀请码注册为学生（可能直接落到机构名下）；
+ * 机构管理员与机构教师由机构侧或平台创建，不走这里。
+ * 所有短信类流程都用「手机号 + 用途 + 账号」派生的 scope 隔离验证码，验证码一次性；
+ * 涉及账号存在性的分支（找回密码发码）对外提示一致，避免探测手机号是否注册。
+ * 找回密码与换绑手机的更新语句带条件（当前密码哈希、账号状态、手机号），并发下只有一个请求能成功。
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -36,6 +45,11 @@ public class AccountRecovery {
     private final PasswordEncoder encoder;
     private final ThreadPoolExecutor delivery = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32));
+    /**
+     * 自助注册表单。role 只接受 INDEPENDENT_STUDENT / INDEPENDENT_TEACHER；
+     * 学生必须给 grade（12 个「学段+年级」组合值之一，旧写法由 GradeCatalog 归一）；
+     * 教师必须给 subject；传了身份证时，出生日期与性别若同时填写必须与身份证一致，否则以身份证为准。
+     */
     public record Registration(String userName, String phone, String password, String role, String smsCode, String inviteCode,
                                String email, String idCard, String subject, Byte gender, LocalDate birthday,
                                String grade, String address) {
@@ -50,6 +64,16 @@ public class AccountRecovery {
     }
     private record Account(long id, String hash, String phone, boolean phoneVerified) {}
 
+    /**
+     * 自助注册：校验资料与验证码后建账号，并同步补一条学生/教师档案。
+     *
+     * <p>副作用（同一事务）：写 t_user、核销短信验证码、回写 phone_verified_at、
+     * 写 t_student_info 或 t_teacher_info，带邀请码时还会登记学生推荐关系。
+     * 让同一个账号重复注册会因手机号/身份证唯一键失败，统一提示「无法使用所填资料注册」。
+     *
+     * @param ip 调用方 IP，用于限流
+     * @throws BusinessException 资料不合法、验证码无效、邀请码不可用、资料已被占用
+     */
     @Transactional
     public void register(Registration form, String ip) {
         limits.check("register-submit-ip", ip, 25, 600);
@@ -127,6 +151,14 @@ public class AccountRecovery {
         return trimmed;
     }
 
+    /**
+     * 找回密码第一步：发送验证码。
+     *
+     * <p>额度在请求线程内预先占用（防止被刷），真正的查账号与下发丢到有界线程池异步执行；
+     * 未注册、账号停用或手机号未验证的请求不会真的发短信，但接口返回一致，不暴露账号是否存在。
+     *
+     * @throws BusinessException 手机号格式不合法、短信服务暂停、校验服务繁忙（线程池已满）
+     */
     public void sendResetSms(String mobile, String ip) {
         String phone = LoginPhone.require(mobile);
         phones.reserve(phone, ip);
@@ -136,6 +168,15 @@ public class AccountRecovery {
         });
     }
 
+    /**
+     * 找回密码第二步：校验验证码并更新密码（未登录场景）。
+     *
+     * <p>要求账号存在且状态正常、密码符合强度规则；更新时比对当前密码哈希，避免并发下覆盖别人刚改的密码。
+     * 失败一律抛「验证码无效或已过期」，不区分账号不存在/验证码错/并发冲突。
+     *
+     * @param ip 调用方 IP，按 10 分钟 30 次限流
+     * @throws BusinessException 密码不合规、验证码无效、账号不可用
+     */
     @Transactional
     public void resetSms(String mobile, String code, String password, String ip) {
         phones.requireAvailable();
@@ -154,11 +195,19 @@ public class AccountRecovery {
         if (changed != 1) throw new BusinessException(BAD_CODE);
     }
 
+    /**
+     * 该账号是否已通过短信验证过手机号（用于判断能否走短信找回）。
+     */
     public boolean phoneVerified(long user) {
         Account account = findAccount("u.id = ?", user);
         return account != null && account.phoneVerified();
     }
 
+    /**
+     * 换绑手机第一步（已登录）：先用当前密码证明身份，再向新手机号发送验证码。
+     *
+     * @throws BusinessException 短信服务暂停、手机号不合法、当前密码不正确、操作过于频繁
+     */
     public void sendPhoneBinding(long user, String mobile, String password, String ip) {
         phones.requireAvailable();
         String phone = LoginPhone.require(mobile);
@@ -166,6 +215,14 @@ public class AccountRecovery {
         phones.send(phone, phoneBindingScope(account), ip);
     }
 
+    /**
+     * 换绑手机第二步（已登录）：核销验证码后把手机号换成新的，并刷新 phone_verified_at。
+     *
+     * <p>更新条件包含原手机号与当前密码哈希，验证码在提交前已被他人用掉或密码刚被改过都会失败；
+     * 新手机号已被其他账号占用时提示「该手机号已被使用」。
+     *
+     * @throws BusinessException 密码不正确、验证码无效、手机号已被占用
+     */
     @Transactional
     public void bindPhone(long user, String mobile, String password, String code, String ip) {
         phones.requireAvailable();

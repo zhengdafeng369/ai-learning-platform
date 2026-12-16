@@ -21,6 +21,11 @@ import java.util.List;
 /**
  * SaaS管理端 - 租户（机构）管理
  *
+ * <p>仅平台超级管理员使用。本控制器管理的是「机构」这一层数据：开通机构时会连同机构管理员账号
+ * 一起创建（角色 ADMIN），并把所选套餐的容量（学生/教师名额、AI 调用额度、存储上限）拷贝到租户记录；
+ * 删除为逻辑删除（deleted 标记），不会清理该机构下的用户与业务数据。
+ * 机构侧自助查看/修改自己的资料请走 InstitutionProfileController，不要复用这里的接口。
+ *
  * @author system
  * @since 2026-06-15
  */
@@ -97,8 +102,19 @@ public class TenantController extends BaseController {
         return success(vo);
     }
 
+    /**
+     * 批量开通机构的请求体：整批共用同一个套餐（容量规格），行内若显式带了不一致的 packageId 会被拒绝。
+     */
     public record InstitutionImport(Long packageId, java.util.List<TenantCreateDTO> institutions) {}
 
+    /**
+     * 批量新增机构及其管理员账号。
+     *
+     * <p>整批在同一个事务内执行，任意一行失败（手机号重复、编码或账号已存在、字段校验不通过）
+     * 都会回滚整批，异常信息会带上是 Excel 的第几行（表头占第 1 行）。单批上限 100 家。
+     *
+     * @param command 统一套餐与机构明细列表
+     */
     @PostMapping("/import")
     @Operation(summary = "批量新增机构及管理员")
     public Result<Void> importInstitutions(@RequestBody InstitutionImport command) {

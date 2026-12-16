@@ -11,6 +11,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 用户-角色关联的脚手架接口（代码生成后未落地）。
+ *
+ * <p>现状：add / update 未实现，只返回成功；detail / delete 直接按主键操作关联表。
+ * 没有权限校验，也没有租户隔离（t_user_role 不带 tenant_id），因此不要从这里改角色——
+ * 实际的角色分配与清理在 UserServiceImpl 的 saveWithRoles / updateWithRoles 中完成。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/userRole")

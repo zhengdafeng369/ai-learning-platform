@@ -17,6 +17,15 @@ import java.util.List;
 @Mapper
 public interface StudentAnswerMapper extends BaseMapper<StudentAnswer> {
 
+    /**
+     * 取某次练习（考试活动）下某个学生的全部答题明细。
+     *
+     * <p>故意忽略多租户拦截器（@InterceptorIgnore），因为批改流程里调用时可能尚未建立租户上下文；
+     * 因此调用方必须先校验该练习归属，否则会读到别的机构的数据。本查询也不过滤 deleted。
+     *
+     * @param practiceId  练习/考试活动 ID，对应 exam_activity_id
+     * @param studentCode 学生维度编码（不是用户 ID）
+     */
     // 练习归属由调用方校验，明细表沿用练习 ID 关联。
     @InterceptorIgnore(tenantLine = "true")
     @Select("SELECT * FROM t_student_answer WHERE exam_activity_id = #{practiceId} AND student_code = #{studentCode}")

@@ -32,6 +32,18 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+/**
+ * 用户服务实现。除了写 t_user，还负责账号的连带数据与会话安全前提：
+ *
+ * <ul>
+ *   <li>保存时统一做手机号/邮箱/身份证/密码校验，补 userNo，密码只在非 BCrypt 形态时加密（幂等）；</li>
+ *   <li>按 userType 解析租户：机构用户需通过 StaffAccess 确定目标机构并占名额，
+ *       独立用户保存后用自身 ID 回填 tenantId，SAAS_ADMIN 用 0 占位；</li>
+ *   <li>按角色补建或更新教师档案、学生档案，并维护 user_role 关联（角色 ID 先加锁校验）。</li>
+ * </ul>
+ *
+ * <p>写方法都在事务内，任一步失败不会留下「有账号无档案」的脏数据。
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -46,6 +58,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private final StudentInfoMapper studentInfoMapper;
     private final com.ai.learning.modules.teacherStudent.service.StaffAccess staffAccess;
 
+    /**
+     * 新增账号的完整流程：校验 → 补编号 → 加密 → 定租户 → 占名额 → 落库 → 同步教师/学生档案。
+     *
+     * <p>注册来源未指定时按操作者身份补为平台代建或机构代建。
+     *
+     * @throws BusinessException 密码/手机号/邮箱/身份证不合规、用户类型为空或未知、机构名额已满、落库失败
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean save(User entity) {
@@ -74,6 +93,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return true;
     }
 
+    /**
+     * 新增账号并写入角色关联；roleIds 为空表示只建账号不分配角色。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean saveWithRoles(User entity, List<Long> roleIds) {
@@ -82,9 +104,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return saved;
     }
 
+    /**
+     * 覆盖父类实现：仅为了在更新时把明文密码加密，避免各处 update 传明文导致登录失败。
+     */
     @Override
     public boolean updateById(User entity) { encodePasswordIfNeeded(entity); return super.updateById(entity); }
 
+    /**
+     * 更新账号并维护角色关联：机构用户改角色或从停用恢复时重新校验名额，
+     * roleIds 为 null 不动角色，非 null 则先删后建（空列表等于清空角色）。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Boolean updateWithRoles(User entity, List<Long> roleIds) {
@@ -104,6 +133,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return updated;
     }
 
+    /**
+     * 账号详情：附带角色 ID 与名称列表，教师/学生再补各自的扩展字段。
+     *
+     * @throws BusinessException 用户不存在
+     */
     @Override
     public UserVO getDetail(Long id) {
         User user = this.getById(id);
@@ -118,6 +152,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return detail;
     }
 
+    /**
+     * 修改密码：校验旧密码后重新加密。不校验新密码强度（由调用方/DTO 负责），
+     * 改密成功后旧 JWT 因会话指纹不匹配而失效（见 AuthSessions）。
+     *
+     * @throws BusinessException 用户不存在或旧密码错误
+     */
     @Override
     public void changePassword(Long userId, String oldPassword, String newPassword) {
         User user = this.getById(userId);
@@ -127,6 +167,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         this.updateById(user);
     }
 
+    /**
+     * 账号分页查询：用户名模糊、手机号精确；role=ADMIN 时兼容三种管理员写法；
+     * userType 支持 INSTITUTION / INDEPENDENT 分组（覆盖历史遗留的 user_type 取值）。
+     * 结果会批量补齐机构名称、教师扩展与学生扩展，避免逐条查询。
+     */
     @Override
     public PageResult<UserVO> pageQuery(UserQueryDTO query) {
         LambdaQueryWrapper<User> wrapper = new LambdaQueryWrapper<User>()

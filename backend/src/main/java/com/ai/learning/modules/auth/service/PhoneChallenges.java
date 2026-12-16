@@ -16,6 +16,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * 短信验证码的发送与核销，以及短信通道运行模式（真实发送 / 暂停 / 本地模拟）的开关。
+ *
+ * <p>验证码由阿里云号码认证服务生成和校验，本地只在 Redis 里保存一次性 nonce：
+ * 校验成功会用 Lua 脚本原子删除，因此同一个验证码不能用第二次；nonce 5 分钟过期。
+ * 发送前先按 IP、手机号分钟级、手机号日级和全站小时预算四道限流，任一超限即拒绝。
+ * 三种模式：LIVE 真实下发；DISABLED 所有验证码接口直接报「已暂停」；SIMULATED 仅在本地开发时
+ * 免短信放行（verify 返回 null，调用方据此跳过校验）。模式优先取数据库运行开关，其次取配置项。
+ */
 @Service
 @RequiredArgsConstructor
 public class PhoneChallenges {
@@ -34,6 +43,14 @@ public class PhoneChallenges {
     @Value("${auth.sms.local-switch:false}")
     private boolean localSwitch;
 
+    /**
+     * 只做发送前的额度预占与限流，不真正发短信。
+     *
+     * <p>限流规则：同 IP 10 分钟 8 次、同手机号 1 分钟 1 次、同手机号 24 小时 5 次、全站 1 小时 100 条。
+     *
+     * @throws BusinessException 短信服务已暂停或通道未配置
+     * @throws AuthLimits.LimitExceeded 触发任一限流
+     */
     public void reserve(String phone, String ip) {
         if (!canSend()) return;
         provider.requireConfigured();
@@ -43,11 +60,20 @@ public class PhoneChallenges {
         limits.check("sms-budget", "all", 100, 3600);
     }
 
+    /**
+     * 先限流再下发验证码；模拟模式下不做任何动作。
+     */
     public void send(String phone, String scope, String ip) {
         reserve(phone, ip);
         deliver(phone, scope);
     }
 
+    /**
+     * 真正调用短信通道下发，并把本次 nonce 写入 Redis（5 分钟）。scope 用于隔离用途
+     * （注册、找回密码、换绑手机），同一手机号不同用途的验证码互不覆盖。
+     *
+     * @throws BusinessException 短信服务已暂停或通道未配置/发送失败
+     */
     public void deliver(String phone, String scope) {
         if (!canSend()) return;
         String nonce = UUID.randomUUID().toString();
@@ -57,6 +83,9 @@ public class PhoneChallenges {
 
     public enum Mode { LIVE, DISABLED, SIMULATED }
 
+    /**
+     * 当前生效的短信模式：数据库运行开关优先（管理端可即时暂停），未设置时回退到配置项与本地开关文件。
+     */
     public Mode mode() {
         var configured = db.queryForList("SELECT enabled FROM t_sms_runtime_settings WHERE id=1", Boolean.class);
         if (!configured.isEmpty()) return Boolean.TRUE.equals(configured.get(0)) ? Mode.LIVE : Mode.DISABLED;
@@ -69,6 +98,12 @@ public class PhoneChallenges {
         return Files.isRegularFile(Path.of(".sms-local.enabled"));
     }
 
+    /**
+     * 管理端开关短信通道，落库到单行运行设置表（幂等 upsert），返回切换后的模式。
+     *
+     * @param userId 操作人，仅用于审计
+     * @throws BusinessException 开启时短信通道未配置
+     */
     public Mode setEnabled(boolean enabled, long userId) {
         if (enabled) provider.requireConfigured();
         db.update("""
@@ -78,18 +113,32 @@ public class PhoneChallenges {
         return enabled ? Mode.LIVE : Mode.DISABLED;
     }
 
+    /**
+     * 注册流程是否需要短信验证码（只有真实发送模式才需要）。
+     */
     public boolean registrationRequiresSms() {
         return mode() == Mode.LIVE;
     }
 
+    /**
+     * 注册场景校验验证码：需要短信时等同 {@link #verify}，否则跳过校验。
+     *
+     * @return 核验通过的时间戳，跳过校验时为 null（调用方据此决定是否回写 phone_verified_at）
+     */
     public Timestamp verifyRegistration(String phone, String scope, String code) {
         return registrationRequiresSms() ? verify(phone, scope, code) : null;
     }
 
+    /**
+     * 非模拟模式（真实或暂停状态）都要求走验证码，用于判断账号是否必须先验证手机号。
+     */
     public boolean requiresSms() {
         return mode() != Mode.SIMULATED;
     }
 
+    /**
+     * 校验短信服务当前可用，已暂停时抛异常，供需要短信的接口在入口处快速失败。
+     */
     public void requireAvailable() {
         requireAvailable(mode());
     }
@@ -106,6 +155,13 @@ public class PhoneChallenges {
         };
     }
 
+    /**
+     * 核销验证码：必须是 6 位数字，同一手机号+用途 5 分钟内最多错 5 次；核验通过后原子删除 nonce，
+     * 保证一次性。模拟模式直接返回 null 视为通过。
+     *
+     * @return 核验通过的时间戳；模拟模式返回 null
+     * @throws BusinessException 服务暂停、格式不对、验证码错误/已用过/已过期、尝试次数过多
+     */
     public Timestamp verify(String phone, String scope, String code) {
         Mode currentMode = mode();
         requireAvailable(currentMode);

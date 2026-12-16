@@ -14,6 +14,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 角色级功能权限（角色 + 功能点）的唯一判定入口，规则存于 t_role_feature_permission。
+ *
+ * <p>权限模型只有三个可授权角色（ADMIN / TEACHER / STUDENT，机构管理员别名 TENANT_ADMIN、
+ * INSTITUTION_ADMIN 统一归一到 ADMIN），每个功能点分「可查看 read / 可操作 write」两档；
+ * 没有配置记录时用默认值（多数功能默认全开，生成同类题与修改批改内容默认关闭）。
+ * 系统管理员（platform admin）不受机构侧限制，并可配置其他角色的权限。
+ * 注意：本类只管「功能是否开放」，不做行级数据过滤，租户隔离仍需业务查询自带 tenant_id 条件。
+ */
 @Service
 @RequiredArgsConstructor
 public class FeaturePermissions {
@@ -23,6 +32,10 @@ public class FeaturePermissions {
     private final BillingService billing;
     private final com.ai.learning.modules.billing.PackageUsage packageUsage;
 
+    /**
+     * 可授权的功能点枚举：label 为后台展示名，pages 为前端路由（用于算出隐藏/只读菜单），
+     * patterns 为需要该权限的接口路径（Ant 风格，供拦截器匹配）。
+     */
     public enum Feature {
         PAYROLL("工资管理", "/teacher/salary", "/api/course/schedule/payroll/**"),
         COURSE_RECORD("上课记录", "/course/record", "/api/course/schedule/history /api/course/schedule/records"),
@@ -64,9 +77,23 @@ public class FeaturePermissions {
         }
     }
 
+    /**
+     * 单个功能点的读写权限；read=false 表示菜单隐藏，read=true 且 write=false 表示只读。
+     */
     public record Rule(boolean read, boolean write) {}
+    /**
+     * 平台侧修改某个功能点权限的入参；read 与 write 必须同时给出，且不允许「不可看但可操作」。
+     */
     public record Update(Feature feature, Boolean read, Boolean write) {}
+    /**
+     * 权限配置列表项：功能点 + 展示名 + 涉及页面 + 当前规则，用于平台权限设置页。
+     */
     public record Item(Feature feature, String label, List<String> pages, Rule rule) {}
+    /**
+     * 当前登录用户的有效权限视图，前端据此渲染菜单与按钮：
+     * hiddenPages 需隐藏、readOnlyPages 需置灰；packageRequiredFeatures 表示套餐额度已用完、
+     * 需要引导购买的功能。
+     */
     public record Effective(String role, List<String> hiddenPages, List<String> readOnlyPages, boolean publishNotices, boolean similarExercise, boolean similarExerciseVisible, List<String> packageRequiredFeatures) {}
 
     private static final Rule DEFAULT = new Rule(true, true);
@@ -89,6 +116,13 @@ public class FeaturePermissions {
                 : grant.write() || billing.hasPurchasedStudentAccess(student, TenantContext.getTenantId());
     }
 
+    /**
+     * 当前登录用户的有效权限：先按角色取配置，再按平台/机构身份裁剪掉仅平台可用的功能，
+     * 最后换算成前端需要的隐藏页面、只读页面与开关位。
+     *
+     * <p>「生成同类题」还要叠加学生是否已购权益的判定；学生/教师还会带上本套餐中额度已耗尽的功能列表。
+     * 只读查询，不修改配置。
+     */
     public Effective current() {
         String role = role(TenantContext.getTenantName());
         var rules = rules(role);
@@ -108,6 +142,12 @@ public class FeaturePermissions {
                         : List.of());
     }
 
+    /**
+     * 平台侧查看某角色的全部可配置功能点及当前权限。
+     *
+     * @param requestedRole 目标角色，可为别名（TENANT_ADMIN / INSTITUTION_ADMIN）
+     * @throws BusinessException 非超级管理员，或角色不是三种可授权角色之一
+     */
     public List<Item> list(String requestedRole) {
         requirePlatform();
         String role = manageableRole(requestedRole);
@@ -118,6 +158,14 @@ public class FeaturePermissions {
                 .toList();
     }
 
+    /**
+     * 平台侧修改某角色某功能点的读写权限（按 role_code + feature_code upsert，幂等）。
+     *
+     * <p>会校验该功能点确实适用于该角色，且不接受「不可查看但可操作」的组合；
+     * 修改只影响之后发起的请求，已登录用户刷新 /api/permissions/me 即可生效（无缓存）。
+     *
+     * @throws BusinessException 非超级管理员、角色非法、功能点不适用于该角色、读写组合非法
+     */
     public void update(String requestedRole, Update change) {
         requirePlatform();
         String role = manageableRole(requestedRole);
@@ -129,6 +177,13 @@ public class FeaturePermissions {
                 """, role, change.feature().name(), change.read(), change.write(), billing.currentUser());
     }
 
+    /**
+     * 拦截器使用的判定方法：该角色能否访问某个接口路径。
+     *
+     * <p>未登录角色、未命中任何功能点、以及少数「登录即可访问」的路径（会员状态、公告浏览、
+     * 收到的充值记录等）一律放行；GET/HEAD 视为读操作，其余方法视为写操作。
+     * 修改批改内容、生成同类题还需额外条件（见 {@link #manualGradingAllowed} 与同类题权益判定）。
+     */
     public boolean allows(String authenticatedRole, String path, String method) {
         String role = role(authenticatedRole);
         if (!ROLES.contains(role)) return true;
@@ -141,6 +196,10 @@ public class FeaturePermissions {
         return isRead(method) ? rule.read() : rule.write();
     }
 
+    /**
+     * 能否手工修改批改结果：只有管理员/教师，且同时拥有「批改记录」与「修改批改内容」两个写权限。
+     * 学生永远为 false。
+     */
     public boolean manualGradingAllowed(String authenticatedRole) {
         String role = role(authenticatedRole);
         return ("ADMIN".equals(role) || "TEACHER".equals(role))

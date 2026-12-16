@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 学生-家长绑定关系的入参（不含 id，更新时按主键也需要另传）。
+ *
+ * <p>relationType 取 1~7（父/母/祖父母/外祖父母/其他监护人），isPrimary 标记主要联系人，
+ * bindStatus=0 表示已解绑，解绑时建议同时写 unbindTime 保留历史。
+ */
 @Data
 @Schema(description = "学生与家长关系表DTO")
 public class StudentParentDTO {

@@ -8,7 +8,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * <p>
- * 学生每道题的答题明细，记录对错、得分和错误原因 服务实现类
+ * 学生每道题的答题明细，记录对错、得分和错误原因 服务实现类：仅委托 MyBatis-Plus 通用 CRUD，
+ * 无判分与汇总逻辑。
  * </p>
  *
  * @author ph

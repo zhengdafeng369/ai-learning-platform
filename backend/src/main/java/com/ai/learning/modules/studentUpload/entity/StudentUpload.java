@@ -10,6 +10,10 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 学生答题卡上传记录
  *
+ * <p>记录「某学生在某次考试活动上传了哪些图片」以及批改进度：status 0 待批改 / 1 批改中 / 2 已批改，
+ * 失败原因写 errorLog 便于重试排查。图片本身不在库里，只存路径串（分号分隔）。
+ * 继承 BaseEntity，带 tenant_id 与 deleted：进度与日志回写必须按机构与未删除条件更新，避免跨机构串数据。
+ *
  * @author ph
  * @since 2026-05-17
  */

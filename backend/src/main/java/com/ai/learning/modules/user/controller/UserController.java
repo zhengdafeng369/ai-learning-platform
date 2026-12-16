@@ -47,6 +47,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+/**
+ * 用户账号维护接口，分两类用法：
+ * <ul>
+ *   <li>个人自助：当前登录人改自己的个人资料、头像手机绑定状态、修改密码，账号取自登录态；</li>
+ *   <li>平台管理：新增/修改/删除/分页/详情/角色下拉，全部要求平台超级管理员（其它角色调用直接报错）。</li>
+ * </ul>
+ *
+ * <p>注意：本控制器不提供机构内成员管理（那是 student / teacher 模块），也不做租户隔离过滤，
+ * 依赖查询条件与平台管理员身份本身。修改密码成功后会吊销当前 token，需要重新登录。
+ */
 @Slf4j
 @RestController
 @RequiredArgsConstructor
@@ -61,6 +71,10 @@ public class UserController extends BaseController {
     private final BillingService account;
     private final com.ai.learning.modules.tenant.mapper.TenantMapper tenantMapper;
     private final AuthSessions sessions;
+    /**
+     * 个人资料编辑表单。email/address 任何人都可改；gender/birthday/idCard 只有机构管理员可补填，
+     * 且三者必须与身份证号互相一致。
+     */
     public record Profile(@Email @Size(max = 100) String email,
                           @Size(max = 255) String address, Byte gender, LocalDate birthday,
                           @Size(max = 18) String idCard) {
@@ -71,25 +85,47 @@ public class UserController extends BaseController {
 
     private final com.ai.learning.modules.auth.service.AccountRecovery recovery;
 
+    /**
+     * 换绑手机号请求体：password 用于证明是本人，code 为新手机号收到的验证码。
+     */
     public record PhoneBinding(String phone, String password, String code) {}
 
+    /**
+     * 当前账号的手机号是否已经通过短信验证（决定前端是否允许走短信找回密码）。
+     */
     @GetMapping("/login-phone")
     public Result<Boolean> loginPhoneStatus() {
         return success(recovery.phoneVerified(account.currentUser()));
     }
 
+    /**
+     * 换绑手机第一步：校验当前密码后，向新手机号发送验证码。
+     *
+     * @throws BusinessException 密码不正确、手机号非法、短信服务不可用或触发限流
+     */
     @PostMapping("/login-phone/code")
     public Result<Void> loginPhoneCode(@RequestBody PhoneBinding data, HttpServletRequest request) {
         recovery.sendPhoneBinding(account.currentUser(), data.phone(), data.password(), request.getRemoteAddr());
         return success();
     }
 
+    /**
+     * 换绑手机第二步：校验验证码并替换手机号（验证码一次性，新号被他账号占用会失败）。
+     */
     @PostMapping("/login-phone")
     public Result<Void> verifyLoginPhone(@RequestBody PhoneBinding data, HttpServletRequest request) {
         recovery.bindPhone(account.currentUser(), data.phone(), data.password(), data.code(), request.getRemoteAddr());
         return success();
     }
 
+    /**
+     * 修改当前登录人的个人资料：邮箱与地址任何人都可改，传空字符串表示清空。
+     *
+     * <p>性别/生日/身份证只允许机构管理员在本入口补填（学生、教师的身份资料由建档流程维护），
+     * 且三者需与身份证号一致；身份证号本身只在本次显式提交时更新，历史脏值不用于推断身份。
+     *
+     * @throws BusinessException 账号不存在、非机构管理员补填身份资料、性别/生日非法或与身份证不一致
+     */
     @PutMapping("/profile")
     public Result<Void> updateProfile(@Valid @RequestBody Profile profile) {
         User user = userService.getById(account.currentUser());

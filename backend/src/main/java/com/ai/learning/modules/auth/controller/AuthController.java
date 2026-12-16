@@ -19,6 +19,15 @@ import javax.servlet.http.HttpServletRequest;
 import java.util.List;
 import com.ai.learning.modules.auth.service.LoginPhone;
 
+/**
+ * 认证相关公开入口：登录、注册、短信验证码、找回密码/换绑手机、登出、机构下拉选项。
+ *
+ * <p>除登出外都不依赖登录态。登录成功返回 JWT（前端后续以 {@code Authorization: Bearer} 提交），
+ * 服务端同时在 Redis 里登记会话，登出只吊销当前这一个 token，不影响同一账号的其他设备。
+ * 所有入口都按 IP / 账号做了频次限制（见 {@link AuthLimits}），超限抛「操作过于频繁」。
+ * 密码错误与账号不存在统一返回「手机号或密码不正确」，避免被用来探测手机号是否注册。
+ * 本控制器不负责业务数据，登录后的租户隔离由 TenantContext 过滤器完成。
+ */
 @Slf4j
 @RestController
 @RequestMapping("/api/auth")
@@ -33,6 +42,16 @@ public class AuthController {
     private final com.ai.learning.modules.billing.CooperationRegistration registrations;
     private final com.ai.learning.modules.auth.service.PhoneChallenges phones;
 
+    /**
+     * 手机号 + 密码登录。
+     *
+     * <p>限流三层：同 IP 5 分钟 60 次、同 IP+手机号 5 分钟 10 次。带入驻申请回执（applicationReceipt）时，
+     * 服务端会用该申请对应的管理员账号覆盖手机号并锁定用户 ID，仅用于审批通过后首次登录。
+     * 密码长度 >255 或为空时直接按「手机号或密码不正确」拒绝，避免无效哈希运算。
+     *
+     * @return 登录结果，含 JWT、角色、所属机构
+     * @throws BusinessException 手机号格式不合法、凭据错误、账号停用、所属机构不存在或被禁用
+     */
     @PostMapping("/login")
     public Result<LoginVO> login(@RequestBody LoginDTO dto, HttpServletRequest request) {
         String ip = request.getRemoteAddr();
@@ -53,19 +72,36 @@ public class AuthController {
         return Result.success(authService.login(dto));
     }
 
+    /**
+     * 注册是否需要短信验证码：短信处于真实发送（LIVE）状态时为 true，前端据此决定是否展示验证码输入框。
+     */
     @GetMapping("/registration-sms-required")
     public Result<Boolean> registrationSmsRequired() {
         return Result.success(phones.registrationRequiresSms());
     }
 
+    /**
+     * 自助注册（独立学生 / 独立教师，或用机构邀请码注册为学生）。
+     *
+     * <p>同一事务内完成：校验邀请码、校验密码/邮箱/身份证、校验年级（必须是 12 个组合年级之一）、
+     * 校验短信验证码，然后建账号并按角色补一条学生或教师档案。短信验证码只能用一次。
+     *
+     * @throws BusinessException 资料不合法、验证码无效、手机号或身份证已被占用
+     */
     @PostMapping("/register")
     public Result<Void> register(@RequestBody AccountRecovery.Registration data, HttpServletRequest request) {
         recovery.register(data, request.getRemoteAddr());
         return Result.success();
     }
 
+    /**
+     * 学生邀请码预览：只返回机构名称与加入方式，不返回机构内部数据，供注册页展示「将加入哪个机构」。
+     */
     public record StudentInvitePreview(String institution, String mode) {}
 
+    /**
+     * 机构邀请码预览（公开）。按 IP 限流，邀请码无效时抛业务异常。
+     */
     @GetMapping("/student-invite")
     public Result<StudentInvitePreview> studentInvite(@RequestParam String code, HttpServletRequest request) {
         limits.check("invite-preview-ip", request.getRemoteAddr(), 30, 60);
@@ -73,8 +109,20 @@ public class AuthController {
         return Result.success(new StudentInvitePreview(invite.institution(), invite.mode()));
     }
 
+    /**
+     * 短信验证码请求体；purpose 决定用途（register/institution 走注册验证码，reset 走找回密码），
+     * code 与 password 只在找回密码确认时使用。
+     */
     public record SmsRequest(String phone, String code, String password, String purpose) {}
 
+    /**
+     * 发送短信验证码。
+     *
+     * <p>按 IP、手机号分钟级/日级、全站预算分别限流；找回密码场景为避免暴露手机号是否注册，
+     * 未注册或未验证手机号的请求不会真的下发短信，但返回结果一致。
+     *
+     * @throws BusinessException 用途不支持、手机号格式不合法、发送过于频繁或短信服务已暂停
+     */
     @PostMapping("/sms/code")
     public Result<Void> smsCode(@RequestBody SmsRequest data, HttpServletRequest request) {
         String ip = request.getRemoteAddr();
@@ -85,12 +133,23 @@ public class AuthController {
         return Result.success();
     }
 
+    /**
+     * 用短信验证码重置密码（未登录场景）。
+     *
+     * <p>会校验验证码、密码强度与账号状态，更新语句额外比对当前密码哈希，密码在提交期间被改过则失败；
+     * 验证码校验次数有上限，失败统一提示「验证码无效或已过期」。
+     */
     @PostMapping("/password-reset/sms")
     public Result<Void> passwordResetSms(@RequestBody SmsRequest data, HttpServletRequest request) {
         recovery.resetSms(data.phone(), data.code(), data.password(), request.getRemoteAddr());
         return Result.success();
     }
 
+    /**
+     * 登出：吊销请求头里携带的这个 token 对应的服务端会话。
+     *
+     * <p>未带 Bearer 头时直接返回成功（幂等），便于前端无论如何都能清本地状态。
+     */
     @PostMapping("/logout")
     public Result<Void> logout(HttpServletRequest request) {
         String token = request.getHeader("Authorization");

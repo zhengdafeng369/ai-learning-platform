@@ -3,6 +3,12 @@ package com.ai.learning.modules.user.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
+/**
+ * 用户列表查询条件：用户名模糊、手机号精确；role 传 ADMIN 时会同时匹配三种管理员写法，
+ * userType 传 INSTITUTION / INDEPENDENT 时按分组匹配（兼容历史取值）。
+ *
+ * <p>仅平台超级管理员的用户管理页使用，查询本身不带租户条件，会跨机构返回数据。
+ */
 @Data
 @Schema(description = "用户查询条件")
 public class UserQueryDTO {

@@ -10,6 +10,14 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 
+/**
+ * 基于 Redis 的固定窗口频次限制，登录、注册、发短信、改密、换绑手机共用。
+ *
+ * <p>{@link #check} 是「尝试计数」：窗口内每调用一次加 1，超过 limit 即抛 {@link LimitExceeded}；
+ * {@link #countSuccessful} 是「成功配额」：只有真正成功才保留占位，业务抛异常会释放额度，
+ * 因此不会被失败重试白白耗尽。key 一律对副本体做 SHA-256 指纹，避免手机号明文落 Redis。
+ * 依赖 Redis 可用；Redis 异常时 {@link #countSuccessful} 会转成业务异常而不是放行。
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -32,6 +40,9 @@ public class AuthLimits {
 
     private final StringRedisTemplate redis;
 
+    /**
+     * 限流异常，由全局异常处理器统一转成 HTTP 429 并原样透出 message。
+     */
     public static final class LimitExceeded extends RuntimeException {
         public LimitExceeded() {
             this("操作过于频繁，请稍后再试");
@@ -42,12 +53,26 @@ public class AuthLimits {
         }
     }
 
+    /**
+     * 计数式限流：窗口 seconds 内允许 limit 次，第一次计数时设置过期，窗口结束后自然清零。
+     *
+     * @param action  规则名，参与 key 组成（如 login-ip）
+     * @param subject 限流对象（IP、手机号、账号等）
+     * @throws LimitExceeded 超出次数
+     */
     public void check(String action, String subject, int limit, int seconds) {
         String key = "auth:limit:" + action + ":" + AuthSessions.fingerprint(subject);
         Long count = redis.execute(INCREMENT, List.of(key), Integer.toString(seconds));
         if (count == null || count > limit) throw new LimitExceeded();
     }
 
+    /**
+     * 成功配额式限流：先用有序集合预占一个名额再执行 operation，operation 失败则释放该名额。
+     *
+     * @param message 超限时抛给前端的提示语
+     * @throws LimitExceeded 窗口内成功次数已达上限
+     * @throws com.ai.learning.framework.exception.BusinessException Redis 不可用、无法确认配额时
+     */
     public <T> T countSuccessful(String action, String subject, int limit, int seconds,
                                  String message, Supplier<T> operation) {
         String key = "auth:success-limit:" + action + ":" + AuthSessions.fingerprint(subject);

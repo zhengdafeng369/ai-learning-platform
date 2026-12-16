@@ -7,6 +7,9 @@ import javax.validation.constraints.NotNull;
 
 /**
  * 租户状态操作DTO（启用/禁用/续费/升级套餐）
+ *
+ * <p>历史遗留的「一个入参打多个操作」写法，当前服务端已拆成 enable / disable / renew /
+ * upgradePackage 四个接口与各自 DTO，本类保留但不再被引用。
  */
 @Data
 @Schema(description = "租户状态操作请求")

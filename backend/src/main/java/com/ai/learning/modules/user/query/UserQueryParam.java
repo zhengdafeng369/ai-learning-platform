@@ -3,6 +3,11 @@ package com.ai.learning.modules.user.query;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
+/**
+ * 用户分页查询参数的历史定义，当前未被引用，实际使用 UserQueryDTO。
+ *
+ * <p>userType 的注释按数字编号描述，与库表里实际存储的字符串类型不一致，勿据此做判断。
+ */
 @Data
 @Schema(description = "用户分页查询参数")
 public class UserQueryParam {

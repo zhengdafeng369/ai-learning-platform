@@ -8,6 +8,9 @@ import java.time.LocalDateTime;
 
 /**
  * 租户详情响应DTO（返回给前端的数据）
+ *
+ * <p>字段与 {@link com.ai.learning.modules.tenant.vo.TenantVO} 基本重复，属历史遗留的早期定义，
+ * 当前对外返回统一使用 vo.TenantVO，新增字段请改那一份。
  */
 @Data
 @Schema(description = "租户详情响应")

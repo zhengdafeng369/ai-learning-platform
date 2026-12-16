@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 答题卡上传记录的入参。
+ *
+ * <p>answerFilePaths 是「分号分隔的图片路径串」而非数组，解析时按 ';' 切分并去空；
+ * status 取值 0 待批改 / 1 批改中 / 2 已批改，只应由批改流程推进。
+ */
 @Data
 @Schema(description = "学生答题卡上传记录DTO")
 public class StudentUploadDTO {

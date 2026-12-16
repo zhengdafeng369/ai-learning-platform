@@ -6,6 +6,10 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 学生-家长绑定关系的查询对象，字段与实体一一对应，未使用的查询入口请勿直接暴露给前端
+ * （会带出全部绑定关系，缺少租户过滤）。
+ */
 @Data
 @Schema(description = "学生与家长关系表查询对象")
 public class StudentParentQuery extends BaseQuery {

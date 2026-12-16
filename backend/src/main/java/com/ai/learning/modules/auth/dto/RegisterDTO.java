@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDate;
 
+/**
+ * 注册参数的历史定义（角色编码 + 账号 + 密码 + 基本资料）。
+ *
+ * <p>当前对外注册走 {@link com.ai.learning.modules.auth.service.AccountRecovery.Registration}，
+ * 本类仅配合 AuthConvert 做实体转换，新增注册字段请改 Registration，不要只加在这里。
+ */
 @Data
 public class RegisterDTO {
 

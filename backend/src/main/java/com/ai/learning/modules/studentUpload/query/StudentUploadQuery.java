@@ -6,6 +6,9 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 答题卡上传记录的查询对象，字段与实体一致；尚无对应的列表接口，接入时需补租户与学生范围过滤。
+ */
 @Data
 @Schema(description = "学生答题卡上传记录查询对象")
 public class StudentUploadQuery extends BaseQuery {

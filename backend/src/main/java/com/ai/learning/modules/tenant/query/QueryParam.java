@@ -6,6 +6,12 @@ import lombok.Data;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.NotNull;
 
+/**
+ * 租户分页查询条件的早期版本，仅支持页码、租户名称、联系人与状态。
+ *
+ * <p>当前平台侧机构列表使用字段更全的 {@link com.ai.learning.modules.tenant.dto.TenantQueryDTO}，
+ * 本类保留仅为兼容既有引用，新增查询条件请优先加到 TenantQueryDTO。
+ */
 @Data
 @Schema(description = "租户分页查询参数")
 public class QueryParam {

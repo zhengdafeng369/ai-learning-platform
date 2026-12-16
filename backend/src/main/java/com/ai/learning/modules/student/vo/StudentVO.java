@@ -6,6 +6,12 @@ import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import java.time.LocalDateTime;
 
+/**
+ * 学生信息响应对象；id 以字符串序列化避免前端精度丢失。
+ *
+ * <p>idCard、birthday、address 属于敏感字段，只有机构管理员/平台管理员能拿到值，
+ * 教师视角下这些字段为 null（由服务端按可见范围填充）。
+ */
 @Data
 public class StudentVO {
     private String registrationSource;

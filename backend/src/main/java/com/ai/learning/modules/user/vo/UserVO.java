@@ -9,6 +9,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 用户信息响应对象，同时用于用户详情、列表与「当前登录人」接口。
+ *
+ * <p>id 用字符串序列化，避免前端 JS 精度丢失；idCard 原样返回，脱敏（如 /api/user/info 只留后 4 位）
+ * 由控制器按场景决定，不要指望本 VO 自动脱敏。
+ * 教师扩展（subject/baseSalary/...）与学生扩展（grade/address/joinTime）字段只对相应角色有值。
+ */
 @Data
 public class UserVO {
     private String registrationSource;

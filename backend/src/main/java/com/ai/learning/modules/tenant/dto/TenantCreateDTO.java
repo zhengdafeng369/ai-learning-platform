@@ -10,6 +10,10 @@ import java.time.LocalDateTime;
 
 /**
  * 租户新增DTO
+ *
+ * <p>一次请求同时开通机构与其管理员账号：contactPhone 既是机构联系电话也是管理员登录手机号（唯一），
+ * adminUserName 为空时取 contactName，adminPassword 会按注册密码规则校验后加密存储。
+ * 各项容量上限不在此传入，统一由 packageId 对应套餐决定。
  */
 @Data
 @Schema(description = "租户新增请求")

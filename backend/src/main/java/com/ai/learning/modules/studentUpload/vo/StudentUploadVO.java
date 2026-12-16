@@ -4,6 +4,9 @@ package com.ai.learning.modules.studentUpload.vo;
   import lombok.Data;
   import java.time.LocalDateTime;
 
+  /**
+   * 答题卡上传记录的响应对象；当前未被业务引用，沿用实体的分号分隔路径格式。
+   */
   @Data
   @Schema(description = "学生答题卡上传记录VO")
   public class StudentUploadVO {

@@ -7,6 +7,12 @@ import lombok.Data;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
+/**
+ * 早期的用户查询对象，继承 BaseQuery 的分页参数。
+ *
+ * <p>字段多于实体（username/nickname/realName/orgId 等在 t_user 上并无对应列），当前未被引用；
+ * 新增列表查询请使用 {@link com.ai.learning.modules.user.dto.UserQueryDTO}，不要在本类上加条件。
+ */
 @Data
 @Schema(description = "用户基础表查询对象")
 public class UserQuery extends BaseQuery {

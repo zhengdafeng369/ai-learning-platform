@@ -25,6 +25,14 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/**
+ * 认证服务实现：账号落库与登录发 token。
+ *
+ * <p>角色归一在这里完成：入库只保留 ADMIN / TEACHER / STUDENT 三种角色，机构归属与独立用户
+ * 通过 userType（INSTITUTION / INDEPENDENT_TEACHER / INDEPENDENT_STUDENT）区分。
+ * 独立用户没有真实机构，tenantId 用自身 ID 占位，因此后续所有按 tenant_id 的隔离对独立用户同样生效。
+ * 登录时会校验所属机构状态、写登录轨迹并登记 Redis 会话（改密或停用后旧 token 立即失效）。
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -111,6 +119,16 @@ public class AuthServiceImpl implements AuthService {
                 user.getUserName(), user.getId(), user.getTenantId(), user.getUserType());
     }
 
+    /**
+     * 登录：手机号 + 密码校验通过后签发 JWT 并登记会话。
+     *
+     * <p>调用方（AuthController）已完成 IP 限流与手机号格式校验，本方法会再校验一次手机号格式。
+     * 账号不存在时用一个固定的假哈希做一次等价耗时的比对，避免通过响应时间判断手机号是否注册。
+     * 副作用：更新最近登录时间/IP/登录次数、写 Redis 会话、记录登录日志。非独立用户登录时若机构被禁用则拒绝。
+     *
+     * @return token 与账号上下文；tenantName 对无机构的平台账号返回「系统管理」
+     * @throws BusinessException 凭据错误、账号停用、所属机构不存在或被禁用
+     */
     @Override
     public LoginVO login(LoginDTO dto) {
 
@@ -183,11 +201,17 @@ public class AuthServiceImpl implements AuthService {
         return attributes instanceof ServletRequestAttributes servlet ? servlet.getRequest().getRemoteAddr() : null;
     }
 
+    /**
+     * 登出：仅吊销当前 token 对应的会话记录，不影响同账号在其他终端上的登录。
+     */
     @Override
     public void logout(String token) {
         sessions.revoke(token);
     }
 
+    /**
+     * 注册页的机构下拉数据：只查状态正常的机构，且只回填 ID 与名称（不暴露地址、联系方式等）。
+     */
     @Override
     public List<TenantOptionVO> getActiveTenantList() {
         List<Tenant> tenants = tenantMapper.selectList(

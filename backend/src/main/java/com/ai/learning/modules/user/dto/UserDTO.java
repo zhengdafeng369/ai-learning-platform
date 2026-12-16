@@ -8,6 +8,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 平台管理员新增/编辑用户的入参：账号基础信息 + 角色 ID 列表，教师可带一份扩展信息。
+ *
+ * <p>更新时 tenantId 会被服务层清空（不允许通过改用户跨机构搬人）；password 允许不填，
+ * 填了才加密覆盖。role 与 roleIds 是两套机制：role 决定数据归属与权限判定，roleIds 只是附加的角色关联。
+ */
 @Data
 @Schema(description = "用户基础表DTO")
 public class UserDTO {

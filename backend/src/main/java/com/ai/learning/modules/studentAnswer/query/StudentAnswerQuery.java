@@ -7,6 +7,9 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 答题明细的查询对象，字段与实体基本对应；尚无对应的列表接口，接入时需补租户与可见范围过滤。
+ */
 @Data
 @Schema(description = "学生每道题的答题明细，记录对错、得分和错误原因查询对象")
 public class StudentAnswerQuery extends BaseQuery {

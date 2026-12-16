@@ -8,7 +8,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * <p>
- *  服务实现类
+ *  服务实现类：委托 MyBatis-Plus 的通用 CRUD，无自定义逻辑。
+ *  关联的建立与重建由 UserServiceImpl 负责（先删后插），这里不提供事务包装。
  * </p>
  *
  * @author ph

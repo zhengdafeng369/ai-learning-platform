@@ -13,6 +13,10 @@ import com.ai.learning.framework.base.BaseEntity;
 /**
  * 学生与家长关系表
  *
+ * <p>一行代表「某个家长与某个学生」的一次绑定：studentId / parentId 都是 t_user 的主键
+ * （家长账号 role=PARENT），继承 BaseEntity 因此带 tenant_id 与 deleted，查询必须按机构过滤。
+ * 解绑请改 bindStatus=0 并写 unbindTime，保留历史绑定记录；直接删除会丢失绑定轨迹。
+ *
  * @author ph
  * @since 2026-05-12
  */

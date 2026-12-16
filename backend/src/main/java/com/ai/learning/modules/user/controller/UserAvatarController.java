@@ -23,6 +23,13 @@ import java.io.UncheckedIOException;
 import java.util.Base64;
 import java.util.Set;
 
+/**
+ * 当前登录用户的头像读写，头像以 PNG 二进制存放在 t_user_avatar（一人一行），以 data URL 返回给前端。
+ *
+ * <p>只操作「自己」的头像，用户 ID 取自登录态；未上传过时返回内置默认头像。
+ * 上传会强制转成 PNG 并限制为 32~256 像素的图片，非 JPEG/PNG 或超限会被拒绝。
+ * 响应统一 no-store，避免换头像后前端拿到缓存。
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/user/profile/avatar")
@@ -32,6 +39,9 @@ public class UserAvatarController {
     private final BillingService account;
     private final JdbcTemplate db;
 
+    /**
+     * 读取当前用户的头像，返回 data:image/png;base64 字符串；没有则返回默认头像。
+     */
     @GetMapping
     public ResponseEntity<Result<String>> read() {
         byte[] png = db.query("SELECT avatar_png FROM t_user_avatar WHERE user_id=?",
@@ -40,6 +50,11 @@ public class UserAvatarController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Result.success(avatar));
     }
 
+    /**
+     * 上传并保存头像（覆盖旧图，一人一行 upsert），返回新的 data URL。
+     *
+     * @throws BusinessException 图片格式/尺寸不合规或 PNG 编码失败
+     */
     @PutMapping(consumes = "multipart/form-data")
     public Result<String> save(@RequestParam MultipartFile file) {
         long user = account.currentUser();

@@ -6,6 +6,9 @@ package com.ai.learning.modules.studentAnswer.vo;
   import java.math.BigDecimal;
   import java.time.LocalDateTime;
 
+  /**
+   * 答题明细的响应对象；当前未被业务引用，字段口径与 DTO 的 studentId 不同（实体用 studentCode）。
+   */
   @Data
   @Schema(description = "学生每道题的答题明细，记录对错、得分和错误原因VO")
   public class StudentAnswerVO {
