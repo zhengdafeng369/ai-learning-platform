@@ -83,6 +83,17 @@ public class LearningHistory {
                   AND
                   """ + MISTAKE + ")\n";
 
+    /**
+     * 生成学生（或机构/平台范围）的练习统计报告：练习份数、已判分与判对题数、知识点掌握度、最近试卷。
+     * <p>
+     * 只读，不写库、不做权限判断（调用方需先用 PracticeAccess 判权）。统计口径复用 {@link #ANSWERS} + {@link #SCOPE}，
+     * 只计 finish_time 非空的已完成练习；掌握度按知识点「熟练/基本/部分/未掌握」折算 0–100 后取平均，
+     * 无法识别的等级不计入；最近试卷最多 12 条。
+     *
+     * @param tenant  机构 ID，可为 null（平台视角下为匹配 NULL 的机构）
+     * @param student 学生 ID（同时用于 student_code 与 user_id 两种历史归属口径）
+     * @return 报告；无数据时各计数为 0、列表为空
+     */
     public Report report(Long tenant, Long student) {
         var scores = new HashMap<PointKey, int[]>();
         int[] counts = new int[2];
@@ -121,6 +132,20 @@ public class LearningHistory {
         return new Report(papers == null ? 0 : papers, counts[0], counts[1], mastery, recent);
     }
 
+    /**
+     * 错题集分页查询：按判错口径 {@link #MISTAKE} 取错题明细，支持学科、试卷、题目、标题、题型、知识点与日期过滤。
+     * <p>
+     * 只读，不写库。判错口径与作业分析/复习任务一致，但此处额外排除空白作答（「未做」不算错题），
+     * 该处差异是刻意为之，修改前需同步评估错题集与复习排期的展示口径。
+     *
+     * @param tenant           机构 ID，平台总览时忽略
+     * @param student          学生 ID，为 null 时按机构维度统计
+     * @param platformOverview 平台总览，true 时不限制机构
+     * @param page             页码，从 1 开始
+     * @param size             每页条数
+     * @param filters          过滤条件（标题子串、题型、知识点关键字、完成日期区间、试卷/题目 ID、学科编码）
+     * @return 总条数与当前页错题明细；缺少必要范围（非平台总览且学生与机构都为空）时返回空结果
+     */
     public Mistakes mistakes(Long tenant, Long student, boolean platformOverview, int page, int size, MistakeFilters filters) {
         if (!platformOverview && student == null && (tenant == null || tenant <= 0)) {
             return new Mistakes(0, List.of());

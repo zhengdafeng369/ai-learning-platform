@@ -62,6 +62,14 @@ public class RoleController {
         return Result.success(roleService.deleteUnused(id));
     }
 
+    /**
+     * 角色详情：按 ID 取出角色字典记录。
+     * <p>
+     * 只读，不写库；角色不存在时返回成功结果但数据为 null。此处不做平台管理员校验与租户隔离（t_role 无 tenant_id）。
+     *
+     * @param id 角色 ID
+     * @return 角色视图，不存在时为 null
+     */
     @GetMapping("/detail")
     @Operation(summary = "角色详情")
     public Result<RoleVO> detail(@RequestParam Long id) {

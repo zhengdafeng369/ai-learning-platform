@@ -42,6 +42,14 @@ public class SimilarWrittenReview {
     @Value("${similar-exercise.vision-model:qwen3-vl-plus}")
     private String visionModel;
 
+    /**
+     * 查出这批练习中哪些已经生成过手写相似题批改记录。
+     * <p>
+     * 只读，不写库。调用方据此阻止原练习重跑或再次人工批改（两者互斥）。
+     *
+     * @param ids 练习 ID 列表，空列表直接返回空集，不做查询
+     * @return 已生成手写相似题记录的练习 ID 集合
+     */
     public java.util.Set<Long> generatedRecords(List<Long> ids) {
         if (ids.isEmpty()) return java.util.Set.of();
         String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
@@ -54,6 +62,14 @@ public class SimilarWrittenReview {
     private record Grade(Boolean readable, Integer score, String transcription, String feedback, Boolean constructionVisible, Integer visibleCompassArcs, Boolean drawnRayVisible) {}
     private record Attempt(String exercise, long practiceId, long questionId, String subject, String title, int questionNo) {}
 
+    /**
+     * 查询某条手写相似题批改记录来自哪道原题（来源试卷、题目、标题与题号）。
+     * <p>
+     * 只读，不写库、不做权限判断（调用方需先判权）。
+     *
+     * @param gradedPracticeId 手写相似题生成的批改记录（练习）ID
+     * @return 来源信息；不是手写相似题记录时返回 null
+     */
     public Source source(long gradedPracticeId) {
         return db.query("""
                 SELECT source_practice_id, source_question_id, source_title, source_question_no
@@ -62,6 +78,21 @@ public class SimilarWrittenReview {
                 gradedPracticeId);
     }
 
+    /**
+     * 提交解答题手写照片并完成批改，生成一条独立的批改记录。
+     * <p>
+     * 代价与副作用：一次提交即一次视觉模型调用（计费、占用机构 AI 额度，并受 4 次 / 300 秒 / 用户 的限流约束），
+     * 前端不要自动重试；成功后写库新建 t_practice、t_question、t_student_answer 与 t_similar_written_review，
+     * 并让原练习不能再重跑。并发保护：MySQL {@code GET_LOCK} 锁住该题，取锁失败提示正在批改；
+     * 事务内再对 t_similar_exercise 加 {@code FOR UPDATE} 复核，已出过回执则直接返回，避免重复扣费。
+     * 调用方（含批改服务）必须按「提交后不可重复调用」使用，不要循环批量调用。
+     *
+     * @param id    同类题 ID
+     * @param files 解题过程照片，1–3 张
+     * @return 新生成批改记录的练习 ID
+     * @throws BusinessException 非学生账号；题目不存在或不属于当前学生/机构；非解答题；照片数量不合法；
+     *                           触发限流；照片不可辨认或模型结果不完整；正在批改中
+     */
     public Receipt grade(UUID id, List<MultipartFile> files) {
         var account = access.current();
         if (!"STUDENT".equals(account.role())) throw new BusinessException("仅学生可提交解答题");

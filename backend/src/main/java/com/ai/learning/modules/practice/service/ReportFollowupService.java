@@ -62,6 +62,20 @@ public class ReportFollowupService {
         return target(share.tenant(), share.student(), share.period(), share.week(), share.subject(), share.name());
     }
 
+    /**
+     * 由机构、学生、周期参数构造回执归属与周期标识。
+     * <p>
+     * 纯参数归一，不写库。周期编码未知取值一律按周报处理，周期标识直接复用学情报告的 periodKey 口径，
+     * 保证回执与报告指向同一周期；学科为空时表示全科。
+     *
+     * @param tenantId    机构 ID，可为 null（后续写库时按学生账号所属机构回填）
+     * @param studentId   学生 ID
+     * @param period      周期类型 week/month/quarter
+     * @param anchor      周期锚点日期（该周期内任意一天）
+     * @param subject     学科编码，null 视为全科
+     * @param studentName 学生姓名，仅用于展示
+     * @return 回执归属
+     */
     public Target target(Long tenantId, Long studentId, String period, LocalDate anchor, String subject,
                          String studentName) {
         String key = WeeklyStudyReport.periodKey(period(period), anchor);

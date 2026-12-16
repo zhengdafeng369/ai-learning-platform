@@ -16,16 +16,25 @@ import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+/**
+ * AI 成本记账：把一次 AI 任务及其内部每次模型调用写入成本表，供超管核算用量与费用。
+ *
+ * <p>核心约定：记账使用独立事务（PROPAGATION_REQUIRES_NEW），且记账异常被吞掉只记 error 日志。
+ * 因此主业务回滚不会抹掉已真实发生的模型费用，记账失败也不会让业务请求失败。
+ * 任务执行期间任务 ID 写入 MDC（key = {@code aiCostOperation}），期间的所有模型调用自动归到同一任务。</p>
+ *
+ * <p>不记录题干、答案与提示词正文，只记题位编号与来源，避免成本日志变成内容库。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class AiCostOperations {
+    /** MDC 中保存当前任务 ID 的 key。 */
     private static final String OPERATION = "aiCostOperation";
     private final JdbcTemplate db;
     private final PlatformTransactionManager transactions;
     private final ObjectMapper json;
 
-    /** 费用独立入账，业务回滚或模型输出未通过校验时仍保留已发生的调用。 */
     /**
      * 包住一次 AI 任务：先登记任务记录，再执行，最后按执行结果回写状态。
      * <p>
@@ -79,7 +88,12 @@ public class AiCostOperations {
 
     public record AssemblySlot(int id, String source) {}
 
-    /** 只保存题位编号和来源，预览题干和答案不写入成本日志。 */
+    /**
+     * 记录组卷每个题位的来源（AI 生成 / 题库复用等）。
+     *
+     * <p>只保存题位编号和来源，预览题干与答案不写入成本日志；组卷工作线程会继承请求 MDC，
+     * 因此并行批次与重试都归入同一次组卷任务。</p>
+     */
     public void assemblySlots(List<AssemblySlot> slots) {
         String operation = MDC.get(OPERATION);
         if (operation != null)
@@ -87,7 +101,6 @@ public class AiCostOperations {
                     "UPDATE t_ai_cost_operation SET assembly_slots=? WHERE id=?", json.valueToTree(slots).toString(), operation));
     }
 
-    /** 组卷工作线程继承请求 MDC，从而让并行批次和重试归入同一次组卷。 */
     /**
      * 记录一次模型（或 OCR 接口）调用的 token 用量。
      * <p>

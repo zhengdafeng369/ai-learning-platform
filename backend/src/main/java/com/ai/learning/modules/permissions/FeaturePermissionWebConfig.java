@@ -26,6 +26,14 @@ public class FeaturePermissionWebConfig implements WebMvcConfigurer {
     private final FeaturePermissions permissions;
     private final ObjectMapper json;
 
+    /**
+     * 给所有 {@code /api/**} 请求挂上功能权限拦截器。
+     * <p>
+     * 无副作用的配置动作：未匹配到映射或 OPTIONS 预检直接放行；判定拒绝时直接写 403 与统一文案
+     * （生成同类题的路径单独提示需授权/购买），不走全局异常处理器。
+     *
+     * @param registry 拦截器注册表
+     */
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new HandlerInterceptor() {

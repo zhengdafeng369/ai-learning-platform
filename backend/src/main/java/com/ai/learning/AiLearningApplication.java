@@ -11,7 +11,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * {@code JwtUtil}/{@code AesUtil} 会直接抛错终止启动，这是有意为之的安全约束，不要改成静默降级。
  */
 @SpringBootApplication
-
 public class AiLearningApplication {
 
     public static void main(String[] args) {

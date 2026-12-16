@@ -55,6 +55,21 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
 
 
     // ========================== 新方法：创建练习并保存图片详情 ==========================
+    /**
+     * 创建练习主表记录，并把试卷图与答题卡图作为明细批量落库。
+     * <p>
+     * 副作用：事务内写库插入 t_practice 一行与若干 t_practice_image 明细（图片按传入顺序统一编号排序）；
+     * 练习状态初始为 0（待处理），图片路径只存在明细表，主表不再冗余路径字段。
+     * 不校验权限，调用方需先用 PracticeAccess 判权，并在同一事务内登记批改占位。
+     *
+     * @param userId      上传者用户 ID
+     * @param title       练习标题
+     * @param subject     学科编码
+     * @param studentCode 学生编码（用于作答关联）
+     * @param paperImages 试卷图片明细，可为 null
+     * @param answerImages 答题卡图片明细，可为 null
+     * @return 新建练习的 ID
+     */
     @Override
     @Transactional
     public Long createPracticeWithImages(Long userId, String title, String subject,
@@ -229,11 +244,30 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
         return vo;
     }
 
+    /**
+     * 查询某道题在原卷上的切图路径，供题目详情展示。
+     * <p>
+     * 只读，不写库；不校验权限。
+     *
+     * @param practiceId 练习 ID
+     * @param questionId 题目 ID
+     * @return 切图路径；未生成切图时返回 null
+     */
     @Override
     public String getQuestionCropPath(Long practiceId, Long questionId) {
         return questionMapper.selectPracticeCrop(practiceId, questionId);
     }
 
+    /**
+     * 按序号取某道题的题图（几何图形）路径。
+     * <p>
+     * 只读，不写库；不校验权限。题图路径以 JSON 形式存在题目上，这里解析后按下标取值。
+     *
+     * @param practiceId 练习 ID
+     * @param questionId 题目 ID
+     * @param index      题图序号，从 0 开始
+     * @return 题图路径；序号越界或该题没有题图时返回 null
+     */
     @Override
     public String getQuestionFigurePath(Long practiceId, Long questionId, int index) {
         var paths = gradingFields.steps(questionMapper.selectPracticeFigures(practiceId, questionId));

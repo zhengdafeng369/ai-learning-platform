@@ -60,18 +60,50 @@ public final class MistakeReviewRules {
     private static final Set<String> ACTIONS = Set.of(SELF_TEST, VARIANT, ACCEPTANCE, MONTHLY_RECAP);
     private static final Set<String> RESULTS = Set.of(SMOOTH, STUCK, WRONG);
 
+    /**
+     * 校验错题复习状态是否属于固定枚举（pending/reviewing/fixed/dormant）。
+     * <p>
+     * 纯函数，无副作用；用于把外部传入的状态串归一化前的守门判断。
+     *
+     * @param state 待校验状态
+     * @return true 表示合法；null 或未知取值返回 false
+     */
     public static boolean knownState(String state) {
         return state != null && STATES.contains(state);
     }
 
+    /**
+     * 校验复习阶段是否属于固定枚举（W1 早/中/晚、W2、W3、W4、月末回归）。
+     * <p>
+     * 纯函数，无副作用。阶段决定排期，写入前必须经过本校验，避免自定义阶段破坏周计划。
+     *
+     * @param stage 待校验阶段
+     * @return true 表示合法；null 或未知取值返回 false
+     */
     public static boolean knownStage(String stage) {
         return stage != null && STAGES.contains(stage);
     }
 
+    /**
+     * 校验复习形式是否属于固定枚举（原题自测、同类变式、W4 验收、月末回归）。
+     * <p>
+     * 纯函数，无副作用。
+     *
+     * @param action 待校验复习形式
+     * @return true 表示合法；null 或未知取值返回 false
+     */
     public static boolean knownAction(String action) {
         return action != null && ACTIONS.contains(action);
     }
 
+    /**
+     * 校验本次复习结果是否属于固定枚举（顺利 / 卡住 / 答错）。
+     * <p>
+     * 纯函数，无副作用；结果与「是否答对」共同决定是否按复发处理。
+     *
+     * @param result 待校验结果
+     * @return true 表示合法；null 或未知取值返回 false
+     */
     public static boolean knownResult(String result) {
         return result != null && RESULTS.contains(result);
     }
@@ -253,6 +285,15 @@ public final class MistakeReviewRules {
         }
     }
 
+    /**
+     * 把 {@code YYYY-MM} 解析为自然月区间（上海时区口径，左闭右开：月首到下月一号）。
+     * <p>
+     * 纯函数，无副作用，不校验合法性（合法性请先用 {@link #validMonth}）。
+     *
+     * @param month 月份字符串，null 或空白时取当前自然月
+     * @return 规范化后的月份字符串与区间起止日
+     * @throws DateTimeParseException 格式不是 YYYY-MM 时抛出
+     */
     public static MonthRange monthRange(String month) {
         YearMonth parsed = month == null || month.isBlank() ? YearMonth.now(ZONE) : YearMonth.parse(month.strip());
         return new MonthRange(parsed.toString(), parsed.atDay(1), parsed.plusMonths(1).atDay(1));

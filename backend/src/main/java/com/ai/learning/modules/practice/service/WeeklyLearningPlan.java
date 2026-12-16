@@ -60,6 +60,22 @@ public class WeeklyLearningPlan {
                              int historicalCount, int historicalCorrect, List<WeeklyStudyReport.Evidence> evidence) {}
     private record Advice(int candidate, String action, String success) {}
 
+    /**
+     * 生成或读取未来一周 1–3 条可执行学习任务。
+     * <p>
+     * 代价与副作用：generate = true 且缓存未命中时，会调用外部文本模型（计费）、占用机构 AI 额度并写 Redis 缓存；
+     * 同缓存键的并发请求由 Redis 短锁（45 秒）互斥，抢锁失败返回 source = pending。
+     * generate = false 时只读缓存或走本地兜底，绝不调用模型、不写库。
+     * <p>
+     * 结果来源：ai（模型结果）、fallback（本地兜底或模型不可用后 5 分钟内复用兜底）、
+     * pending（同键正在生成）、insufficient（候选不足，任务为空）。
+     *
+     * @param report   周报告统计（本类不做统计，只取候选与错因证据）
+     * @param tenant   机构 ID，参与缓存键，null 视为个人
+     * @param generate 是否允许调用模型生成
+     * @return 计划与来源标记
+     * @throws com.ai.learning.framework.exception.BusinessException 学科未开放，或 AI 额度/限流校验不通过时原样抛出
+     */
     public Plan plan(WeeklyStudyReport.Report report, Long tenant, boolean generate) {
         List<Candidate> candidates = candidates(report);
         if (candidates.isEmpty()) return new Plan("insufficient", List.of());

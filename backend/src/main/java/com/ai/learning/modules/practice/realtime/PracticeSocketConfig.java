@@ -21,6 +21,14 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 public class PracticeSocketConfig implements WebSocketConfigurer {
     private final PracticeStatusSocket socket;
 
+    /**
+     * 把批改状态处理器注册到 {@code /api/practice/events/stream}，并限定跨域白名单。
+     * <p>
+     * 无业务副作用：只做路由与跨域配置；鉴权由处理器在收到首帧 token 时完成，
+     * 跨域名单沿用 SecurityConfig.ALLOWED_ORIGINS，不要在此放宽为 *。
+     *
+     * @param registry WebSocket 处理器注册表
+     */
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(socket, "/api/practice/events/stream").setAllowedOrigins(SecurityConfig.ALLOWED_ORIGINS);

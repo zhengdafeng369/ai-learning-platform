@@ -28,6 +28,17 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * AI 运行配置管理（仅平台超级管理员可访问，路径前缀 /api/saas/ai-runtime）。
+ *
+ * <p>管理三件事：① 开放式学科白名单（决定哪些「学段+学科」可上传批改）；
+ * ② 短信开关；③ OCR 链路（百度/阿里云/火山）与诊断。配置落 t_ai_runtime_settings 单行记录，
+ * 用 {@code revision} 做乐观锁：客户端提交的 revision 与库中不一致时返回 409，避免多人覆盖。</p>
+ *
+ * <p>切换 OCR 链路前必须先通过目标链路的连通性测试（{@code t_ai_provider_probe} 中
+ * {@code route_xxx} 的记录需在 10 分钟内且 available），否则返回 412；
+ * 诊断调用会带 Java 端 traceId 与令牌访问 OCR 服务，日志只记 route/status/耗时，不打印令牌。</p>
+ */
 @lombok.extern.slf4j.Slf4j
 @RestController
 @RequestMapping("/api/saas/ai-runtime")
@@ -43,12 +54,29 @@ public class AiRuntimeController {
 
     public record SubjectSwitch(String subject, boolean enabled) {}
 
+    /**
+     * 读取已开放的「学段+学科」白名单，决定哪些学科允许上传批改。
+     * <p>
+     * 仅平台超级管理员可调用；只读，不写库。
+     *
+     * @return 当前开放的学科编码列表
+     * @throws ResponseStatusException 非超级管理员返回 403
+     */
     @GetMapping("/subjects")
     public Result<java.util.List<String>> subjects() {
         requirePlatformAdmin();
         return Result.success(subjects.enabled());
     }
 
+    /**
+     * 开关某个学科的上传批改入口。
+     * <p>
+     * 仅平台超级管理员可调用；副作用：写库更新学科白名单，下一次批改请求立即生效。
+     *
+     * @param change 学科编码与目标开关状态
+     * @return 空结果
+     * @throws ResponseStatusException 非超级管理员返回 403；学科编码不可识别时由下层抛业务异常
+     */
     @PutMapping("/subjects")
     public Result<Void> updateSubject(@RequestBody SubjectSwitch change) {
         requirePlatformAdmin();
@@ -61,12 +89,29 @@ public class AiRuntimeController {
 
     public record SmsSwitch(Boolean enabled) {}
 
+    /**
+     * 查询短信验证码通道的当前模式（是否启用、走哪条通道）。
+     * <p>
+     * 仅平台超级管理员可调用；只读，不写库。
+     *
+     * @return 短信通道模式
+     * @throws ResponseStatusException 非超级管理员返回 403
+     */
     @GetMapping("/sms")
     public Result<com.ai.learning.modules.auth.service.PhoneChallenges.Mode> sms() {
         requirePlatformAdmin();
         return Result.success(phones.mode());
     }
 
+    /**
+     * 开关短信验证码通道，并记录操作人。
+     * <p>
+     * 仅平台超级管理员可调用；副作用：写库更新短信开关，影响注册/登录的验证码下发。
+     *
+     * @param change 目标开关状态，null 视为未选择
+     * @return 变更后的短信通道模式
+     * @throws ResponseStatusException 非超级管理员返回 403；未选择开关状态返回 400
+     */
     @PutMapping("/sms")
     public Result<com.ai.learning.modules.auth.service.PhoneChallenges.Mode> sms(@RequestBody SmsSwitch change) {
         long user = requirePlatformAdmin();
@@ -87,12 +132,33 @@ public class AiRuntimeController {
                            Boolean answerMatchAi, Boolean visionFallback, Boolean baiduAnchorFallback,
                            Boolean baiduHandwritingCheck, Long revision, LocalDateTime updatedAt) {}
 
+    /**
+     * 读取 AI 运行配置单行记录（OCR 链路、答案匹配开关、revision 与更新时间）。
+     * <p>
+     * 仅平台超级管理员可调用；只读，不写库。paperProvider/handwritingProvider/figureMode 目前同源，
+     * 由 paper_provider 一支推出。
+     *
+     * @return 当前配置，含用于乐观锁的 revision
+     * @throws ResponseStatusException 非超级管理员返回 403
+     */
     @GetMapping
     public Result<Settings> get() {
         requirePlatformAdmin();
         return Result.success(read());
     }
 
+    /**
+     * 保存 AI 运行配置，用 revision 做乐观锁。
+     * <p>
+     * 仅平台超级管理员可调用。副作用：写库更新 t_ai_runtime_settings 单行记录并将 revision 加 1，
+     * 切换 OCR 链路后立即影响后续批改。
+     *
+     * @param settings 目标配置，paperProvider 必须是 baidu/aliyun/volcengine，answerMatchAi 与 revision 不可为空
+     * @return 保存后的配置（revision 已递增）
+     * @throws ResponseStatusException 非超级管理员返回 403；参数缺失或链路非法返回 400；
+     *                                 revision 与库中不一致（含并发被抢先）返回 409；
+     *                                 切换链路但 10 分钟内没有可用探测记录返回 412
+     */
     @PutMapping
     @Transactional
     public Result<Settings> update(@RequestBody Settings settings) {
@@ -121,6 +187,16 @@ public class AiRuntimeController {
         return Result.success(read());
     }
 
+    /**
+     * 读取 OCR 服务的价格目录，用于成本核算。
+     * <p>
+     * 仅平台超级管理员可调用；会向 OCR 服务发起一次外部 GET 请求（不带令牌访问业务接口），
+     * 不写库、不计入探测记录。
+     *
+     * @return OCR 服务返回的价格 JSON
+     * @throws ResponseStatusException 非超级管理员返回 403；未配置诊断令牌返回 503；
+     *                                 上游拒绝鉴权、非 200 或不可达返回 502
+     */
     @GetMapping("/prices")
     public Result<JsonNode> prices() {
         requirePlatformAdmin();
@@ -129,6 +205,14 @@ public class AiRuntimeController {
 
     public record Probe(String operation, boolean available, Instant checkedAt, Integer elapsedMs, String message) {}
 
+    /**
+     * 列出各 OCR 接口最近一次连通性探测结果（t_ai_provider_probe）。
+     * <p>
+     * 仅平台超级管理员可调用；只读，不触发外部请求。切换链路前的 10 分钟有效性判定即基于这批记录。
+     *
+     * @return 按 operation 排序的探测结果
+     * @throws ResponseStatusException 非超级管理员返回 403
+     */
     @GetMapping("/probes")
     public Result<List<Probe>> probes() {
         requirePlatformAdmin();
@@ -139,6 +223,17 @@ public class AiRuntimeController {
                 rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getObject(4, Integer.class), rs.getString(5))));
     }
 
+    /**
+     * 触发一次指定 OCR 接口的连通性探测，并写入探测记录。
+     * <p>
+     * 仅平台超级管理员可调用。副作用：向 OCR 服务发起外部请求（route_* 探测超时更长）；
+     * 结果 upsert 到 t_ai_provider_probe，且只在本次 checked_at 不早于库中记录时才覆盖，
+     * 失败时还会写一条面向超级管理员的系统告警（同一标题 6 小时内只发一次）。不占用业务额度。
+     *
+     * @param operation 探测目标，必须属于固定白名单（识别/切割/文档分析/route_* 等）
+     * @return 本次探测结果；上游失败时返回 available=false 及失败原因，而非抛出上游错误
+     * @throws ResponseStatusException 非超级管理员返回 403；operation 不在白名单返回 400
+     */
     @PostMapping("/test/{operation}")
     public Result<Probe> test(@PathVariable String operation) {
         requirePlatformAdmin();
@@ -231,6 +326,14 @@ public class AiRuntimeController {
         }
     }
 
+    /**
+     * 把本控制器的 {@code ResponseStatusException} 转成统一响应体，保留原 HTTP 状态码。
+     * <p>
+     * 只用于本控制器：避免这些行级状态码（403/409/412/502/503）被全局异常处理器折成 500。
+     *
+     * @param error 业务状态异常，reason 作为 message 返回
+     * @return 状态码与异常一致的统一失败响应
+     */
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Result<?>> handleSettingsError(ResponseStatusException error) {
         int status = error.getStatus().value();

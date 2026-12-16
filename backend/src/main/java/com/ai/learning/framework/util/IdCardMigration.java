@@ -28,6 +28,14 @@ public class IdCardMigration implements ApplicationRunner {
         this.db = db;
     }
 
+    /**
+     * 应用启动后执行一次全量迁移：按 id 游标分批把历史 ECB 密文身份证重加密为 v2 格式。
+     * <p>
+     * 副作用：会写库更新 {@code t_user.id_card}，并对每个批次做条件更新；无法解密的历史记录只计数跳过，
+     * 不中断任务。迁移完成后应关闭 {@code aes.migrate-legacy}，否则每次启动都会全表扫描一遍。
+     *
+     * @param args 启动参数，本任务不使用
+     */
     @Override
     public void run(ApplicationArguments args) {
         long after = 0;

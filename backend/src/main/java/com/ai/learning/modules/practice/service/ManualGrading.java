@@ -75,6 +75,17 @@ public class ManualGrading {
     private static final List<String> REASON_TAGS = List.of("计算错误", "概念不清", "步骤缺失", "审题错误", "未作答");
     private static final Pattern REASON_TAG = Pattern.compile("^【([^】]{2,6})】");
 
+    /**
+     * 判断当前账号能否对该练习执行人工判分。
+     * <p>
+     * 只读，不写库。需同时满足：数据范围可读（PracticeAccess）；操作者是平台账号、机构管理员或负责该学生的教师；
+     * 非平台账号需具备人工判分功能权限；该练习尚未生成手写相似题记录（与重跑互斥）；
+     * 练习状态为已完成（2），或失败（3）但属于可复核失败（整卷无法判定/识别服务不可用）。
+     *
+     * @param actor    当前账号上下文
+     * @param practice 练习实体，可为 null
+     * @return true 表示可判分
+     */
     public boolean canGrade(PracticeAccess.Account actor, Practice practice) {
         if (practice == null || !access.canRead(actor, practice)) return false;
         boolean reviewer = actor.platform() || actor.institutionAdmin()
@@ -90,12 +101,32 @@ public class ManualGrading {
                         (ResultSetExtractor<Boolean>) java.sql.ResultSet::next, practice.getId()));
     }
 
+    /**
+     * 列出该练习的分页图（人工判分页使用的题目切图），按图片类型与序号排序。
+     * <p>
+     * 只读，不写库。
+     *
+     * @param actor      当前账号上下文
+     * @param practiceId 练习 ID
+     * @return 分页图列表，无图时为空列表
+     * @throws BusinessException 无判分权限或练习尚未批改完成
+     */
     public List<Page> pages(PracticeAccess.Account actor, long practiceId) {
         requireGradingAccess(actor, practiceId);
         return storedPages(practiceId);
     }
 
     // 原图沿用批改结果的读取权限，供各状态的记录预览。
+    /**
+     * 列出该练习的原图页，权限按「可读该练习」放宽，供各状态的记录预览使用。
+     * <p>
+     * 只读，不写库。与 {@link #pages} 的区别是不要求可判分，也不要求练习已批改完成。
+     *
+     * @param actor      当前账号上下文
+     * @param practiceId 练习 ID
+     * @return 原图页列表，无图时为空列表
+     * @throws BusinessException 无权读取该练习
+     */
     public List<Page> originalPages(PracticeAccess.Account actor, long practiceId) {
         if (!canReadOriginals(actor, practiceId)) throw new BusinessException("无权查看该练习");
         return storedPages(practiceId);
@@ -108,11 +139,32 @@ public class ManualGrading {
                 """, (rs, row) -> new Page(rs.getString("id"), rs.getInt("image_type"), rs.getInt("sort_order")), practiceId);
     }
 
+    /**
+     * 取单张分页图的存储路径（读取图片用）。
+     * <p>
+     * 只读，不写库；查询同时绑定练习 ID 与图片 ID，避免跨记录读取。
+     *
+     * @param actor      当前账号上下文
+     * @param practiceId 练习 ID
+     * @param imageId    图片 ID
+     * @return 文件路径；图片不存在时返回 null
+     * @throws BusinessException 无判分权限或练习尚未批改完成
+     */
     public String pagePath(PracticeAccess.Account actor, long practiceId, long imageId) {
         requireGradingAccess(actor, practiceId);
         return storedPagePath(practiceId, imageId);
     }
 
+    /**
+     * 取单张原图的存储路径，供记录预览展示（不要求可判分）。
+     * <p>
+     * 只读，不写库。
+     *
+     * @param actor      当前账号上下文
+     * @param practiceId 练习 ID
+     * @param imageId    图片 ID
+     * @return 文件路径；无权读取或图片不存在时返回 null
+     */
     public String originalPagePath(PracticeAccess.Account actor, long practiceId, long imageId) {
         return canReadOriginals(actor, practiceId) ? storedPagePath(practiceId, imageId) : null;
     }
@@ -128,6 +180,30 @@ public class ManualGrading {
                 """, rs -> rs.next() ? rs.getString("file_path") : null, practiceId, imageId);
     }
 
+    /**
+     * 提交一道题的人工判分结果，并重算整卷统计。
+     * <p>
+     * 事务内先对练习行与作答行加 {@code FOR UPDATE}，避免与重跑/删除/重复提交并发；
+     * 支持两种用法：① 判分（给出作答与分数，可附带教师编辑后的题干/标准答案/解题步骤/知识点）；
+     * ② 改判（给出 verdict = correct/wrong/blank/ungraded 并同步复杂度、错因、反馈）。
+     * 错因统一走固定标签【计算错误/概念不清/步骤缺失/审题错误/未作答】，无法归类时保留原文，
+     * 以保证学情报告能统一归类。
+     * <p>
+     * 副作用：写库更新 t_student_answer（作答、判定、得分、错因、反馈、解题步骤、知识点），
+     * 可覆盖 t_question 的题干/标准答案/解题步骤/分值/题型并清理复用索引与 OCR 缓存，
+     * 记录 t_practice_manual_grade 与 t_practice_grading_source 审核来源，重算并回写 t_practice 的
+     * correct/wrong/blank 计数（判分过程中 student_score 置空，失败状态在全部判完时置为已完成），
+     * 最后调用套餐结算确认占用（改报告与错题集口径）。
+     *
+     * @param actor      当前账号上下文
+     * @param practiceId 练习 ID
+     * @param questionId 题目 ID
+     * @param submission 教师提交的作答、得分、是否空白、修改依据，以及可选的试卷编辑与改判参数
+     * @return 重算后的整卷统计（待判/正确/错误/空白题数）
+     * @throws BusinessException 无判分权限；判定取值非法；复杂度、反馈或错因超限；练习状态已变化；
+     *                           该题已复核或不可判分；分数越界、超过题目满分或与空白状态矛盾；
+     *                           修改依据为空；编辑后的题干/答案/选项/知识点不合法
+     */
     @Transactional
     public Totals submit(PracticeAccess.Account actor, long practiceId, long questionId, Submission submission) {
         requireGradingAccess(actor, practiceId);

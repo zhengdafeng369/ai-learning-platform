@@ -9,6 +9,16 @@ import com.baomidou.mybatisplus.generator.engine.FreemarkerTemplateEngine;
 
 import java.util.Collections;
 
+/**
+ * MyBatis-Plus 代码生成器（开发期工具，不参与运行时）。
+ *
+ * <p>用法：修改下面的 {@code moduleName} 与 {@code tableNames} 后直接运行 {@link #main(String[])}，
+ * 会在同包下生成 entity / mapper / service / controller 等骨架。注释里的其他模块与表名是保留的
+ * 切换模板，不是历史死代码，不要批量删除。</p>
+ *
+ * <p>注意：生成结果只包含字段映射骨架，业务校验（租户隔离、年级归一、软删除条件）必须手工补，
+ * 不要把生成代码直接用于生产接口。</p>
+ */
 public class CodeGenerator {
 
     public static void main(String[] args) {

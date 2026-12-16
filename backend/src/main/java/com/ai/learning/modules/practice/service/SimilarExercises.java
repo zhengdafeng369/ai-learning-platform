@@ -46,6 +46,23 @@ public class SimilarExercises {
     public record Result(boolean correct, String submitted, String answer, String explanation, List<String> steps, String correctOption) {}
     private record Stored(String exercise, String submitted) {}
 
+    /**
+     * 为原练习中的某道题生成一道同类题，并登记到 t_similar_exercise。
+     * <p>
+     * 题源优先级：已校验题库 → 参数化模板 → AI 生成。走到 AI 时会调用外部模型、占用机构 AI 额度，
+     * 结果在库中标记为未核验（source = AI，仅模板/题库来源视为可信）；此外还受 5 次 / 300 秒 / 用户的限流约束，
+     * 且每次都会经套餐占用与成本记录，前端不要循环批量调用。
+     * <p>
+     * 前置条件：仅 STUDENT 角色；原练习需已批改完成且该题有批改结果、题干非空、已关联知识点、学科在开放列表内。
+     * 副作用：写库新增同类题记录（含题目 JSON 与来源），并消耗一次套餐功能额度。
+     *
+     * @param practiceId 原练习 ID
+     * @param questionId 原题目 ID
+     * @return 同类题题面（题干、提示、图形、选项、是否书面题与来源试卷信息）
+     * @throws BusinessException 非学生账号；无权查看原练习；原练习未完成；原题不存在或题干缺失；
+     *                           原题未关联知识点；学科未开放；生成结果与原题或已练习题重复；已生成过该变式；
+     *                           题型不支持或触发限流
+     */
     public Prompt generate(long practiceId, long questionId) {
         var account = requireStudent();
         var practice = practices.getById(practiceId);
@@ -165,6 +182,21 @@ public class SimilarExercises {
         });
     }
 
+    /**
+     * 提交同类题的书面答案并返回判分结果。
+     * <p>
+     * 并发与幂等：读取该题时加 {@code FOR UPDATE}，锁定后再写入，避免连点造成覆盖；
+     * 只有首次提交才落库，重复提交返回第一次的答案与原判分结果（不覆盖）。
+     * <p>
+     * 副作用：首次提交时写库更新 t_similar_exercise.submitted_answer；不调用外部模型、不消耗额度。
+     * 解答题（书面题）不走本方法，需上传照片走手写批改。
+     *
+     * @param id     同类题 ID
+     * @param answer 学生答案，1–80 字；选择题须为 A–D 单字母
+     * @return 是否正确、提交内容、标准答案、解析、解题步骤与正确选项
+     * @throws BusinessException 非学生账号；答案为空或超长；题目不存在或无权访问；该题为解答题；
+     *                           选项答案不是 A–D 或无法解析
+     */
     @Transactional
     public Result submit(UUID id, String answer) {
         var account = requireStudent();

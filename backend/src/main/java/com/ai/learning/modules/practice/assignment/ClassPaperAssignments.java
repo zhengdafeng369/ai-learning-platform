@@ -385,6 +385,16 @@ public class ClassPaperAssignments {
                 .orElseThrow(() -> new BusinessException("试卷不存在或未发布给你"));
     }
 
+    /**
+     * 回写交卷对应的练习 ID（首次交卷版本，等价于 previousPracticeId = null 的重载）。
+     * <p>
+     * 副作用：更新 t_class_paper_submission 的 practice_id 与 submitted_at（已有时间不覆盖）；
+     * 仅接受原本未交卷的行。
+     *
+     * @param id         作业 ID
+     * @param practiceId 本次交卷生成的练习 ID
+     * @throws BusinessException 当前账号不是本机构学生，或该行已被并发更新（影响行数不为 1）
+     */
     public void markSubmitted(long id, long practiceId) {
         markSubmitted(id, practiceId, null);
     }

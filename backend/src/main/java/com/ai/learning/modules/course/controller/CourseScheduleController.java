@@ -147,6 +147,21 @@ public class CourseScheduleController extends BaseController {
         return success();
     }
 
+    /**
+     * 分页查询课程计划（排课计划视图）。
+     * <p>
+     * 只读；班级、日期区间、教师与状态均为可选过滤条件，权限与租户可见范围由 Service 收窄。
+     *
+     * @param pageNum     页码，从 1 开始，缺省 1
+     * @param pageSize    每页条数，缺省 10
+     * @param classId     班级 ID，为空表示不限
+     * @param startDate   计划起始日，为空表示不限
+     * @param endDate     计划截止日，为空表示不限
+     * @param teacherName 教师姓名关键字，为空表示不限
+     * @param teacherId   教师 ID，为空表示不限
+     * @param status      计划状态，为空表示不限
+     * @return 课程计划分页结果
+     */
     @GetMapping("/plan-page")
     @Operation(summary = "分页查询课程计划")
     public Result<PageResult<CourseScheduleVO>> planPage(
@@ -167,6 +182,19 @@ public class CourseScheduleController extends BaseController {
         return success(scheduleService.planTeacherOptions());
     }
 
+    /**
+     * 分页查询排课记录（学生姓名、教师姓名、星期与状态过滤）。
+     * <p>
+     * 只读；不写库。可见范围由 Service 按当前账号的租户与角色收窄，越权不会返回数据。
+     *
+     * @param pageNum     页码，从 1 开始，缺省 1
+     * @param pageSize    每页条数，缺省 10
+     * @param studentName 学生姓名关键字，为空表示不限
+     * @param teacherName 教师姓名关键字，为空表示不限
+     * @param weekDay     星期（1–7），为空表示不限
+     * @param status      排课状态，为空表示不限
+     * @return 排课分页结果
+     */
     @GetMapping("/page")
     @Operation(summary = "分页查询排课")
     public Result<PageResult<CourseScheduleVO>> page(

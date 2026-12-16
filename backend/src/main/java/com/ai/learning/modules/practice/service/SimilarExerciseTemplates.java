@@ -96,6 +96,19 @@ public final class SimilarExerciseTemplates {
         return new Exercise(exercise.stem(), "请选择一个答案", exercise.answer(), exercise.explanation(), exercise.shape(), choices, false);
     }
 
+    /**
+     * 按题型与四个整型参数确定性地构造一道模板题（题干、提示、答案、解析与可选图形）。
+     * <p>
+     * 纯函数，无副作用，不访问数据库与模型。生成的题只能用于「同类题」场景，不能当作已校验题库题源。
+     *
+     * @param kind 题型编码，必须是本类已支持的 kind（如 TRIANGLE_SIDES、LINEAR）
+     * @param a    第一个参数，取值 1–30
+     * @param b    第二个参数，取值 1–30
+     * @param c    第三个参数，取值 1–30
+     * @param d    第四个参数，取值 1–30
+     * @return 不含选项、非书面题的模板题实例
+     * @throws IllegalArgumentException 参数越界、题型未支持，或该题型的参数组合不成立（如两条边未由短到长）
+     */
     public static Exercise build(String kind, int a, int b, int c, int d) {
         if (a < 1 || a > 30 || b < 1 || b > 30 || c < 1 || c > 30 || d < 1 || d > 30)
             throw new IllegalArgumentException("出题参数超出范围");
@@ -259,6 +272,17 @@ public final class SimilarExerciseTemplates {
                 .replaceAll("\\s+", " ");
     }
 
+    /**
+     * 判断学生提交的答案与标准答案是否等价（用于填空题/解答题按值比对）。
+     * <p>
+     * 纯函数、无副作用。坐标形式要求两个整数，允许全角括号/逗号、unicode 负号与多余空白；
+     * 数值形式按平方后的精确值比较，因此支持分数、小数与根式（如 √3、3/4、1.5）互判。
+     *
+     * @param submitted 学生提交的原文
+     * @param answer    标准答案（形如 {@code (-1,2)} 或数值/根式/分数）
+     * @return true 表示等价
+     * @throws IllegalArgumentException 提交内容无法按坐标或数值解析时抛出，调用方应转成业务提示
+     */
     public static boolean matches(String submitted, String answer) {
         if (answer.startsWith("(")) {
             String value = submitted.strip().replace('（','(').replace('）',')').replace('，',',')

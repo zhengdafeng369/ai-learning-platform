@@ -186,6 +186,19 @@ class CooperationController {
     private final BillingService billing;
     private final AuthLimits limits;
 
+    /**
+     * 机构入驻申请的公开入口（免登录）。
+     * <p>
+     * 限流：同一 IP 10 分钟 60 次尝试、1 小时最多 8 份成功申请、同一手机号 24 小时最多 4 份成功申请，
+     * 超出即返回业务异常提示稍后再试。
+     * <p>
+     * 副作用：写库新增 t_cooperation_application（密码只存 BCrypt 哈希，并记录短信验证通过时间），
+     * 返回申请回执供后续查询；同一手机号已有待审申请时抛出业务异常。
+     *
+     * @param application 申请表单（机构名称、联系手机/邮箱、管理员账号与密码、合作意向、短信验证码）
+     * @param request     当前请求，仅用于取客户端 IP 做限流
+     * @return 申请回执
+     */
     @PostMapping("/api/tenant/register")
     public Result<Receipt> register(@Valid @RequestBody CooperationRegistration.Application application, HttpServletRequest request) {
         limits.check("cooperation-register-attempt-ip", request.getRemoteAddr(), 60, 600);
@@ -200,6 +213,15 @@ class CooperationController {
     public record Receipt(UUID receipt) {}
     public record ApplicantStatus(String status) {}
 
+    /**
+     * 按回执查询申请审核状态（免登录，供机构轮询）。
+     * <p>
+     * 限流：同一 IP 10 分钟 30 次。只读，不写库；回执不存在时返回失败结果而非抛异常。
+     *
+     * @param request 只含回执的请求体
+     * @param servlet 当前请求，仅用于取客户端 IP 做限流
+     * @return 申请状态（PENDING/APPROVED/REJECTED）
+     */
     @PostMapping("/api/tenant/register/status")
     public Result<ApplicantStatus> status(@RequestBody Receipt request, HttpServletRequest servlet) {
         limits.check("cooperation-status-ip", servlet.getRemoteAddr(), 30, 600);
@@ -208,33 +230,103 @@ class CooperationController {
         return Result.success(new ApplicantStatus(state));
     }
 
+    /**
+     * 待审核的机构入驻申请列表（最多 100 条）。
+     * <p>
+     * 仅超级管理员可调用；只读，不写库。
+     *
+     * @return 待处理申请
+     * @throws BusinessException 非超级管理员
+     */
     @GetMapping("/api/saas/cooperation/applications")
     public Result<List<CooperationRegistration.Row>> queue() { return Result.success(registrations.queue()); }
 
+    /**
+     * 审核机构入驻申请（通过或拒绝）。
+     * <p>
+     * 仅超级管理员可调用，审批动作不可逆且只处理 PENDING 申请。通过时校验合作模式与条款
+     * （LEGACY/GENERAL/DEEP；GENERAL 需平台已发布套餐），创建机构与管理员账号、初始化合作数据，
+     * 并把申请里的手机验证时间同步到管理员账号；DEEP 模式免订阅费、按学生月数结算。
+     * <p>
+     * 副作用：写库开通机构与账号、初始化合作数据、回写申请状态/机构 ID/审核人/审核时间并清空密码哈希。
+     *
+     * @param id     申请回执
+     * @param review 审核结果与开通参数（模式、套餐、条款）
+     * @return 空结果
+     * @throws BusinessException 非超级管理员；未选择审核结果；申请不存在或已审核；条款或套餐不合法；
+     *                           管理员手机号已被占用
+     */
     @PutMapping("/api/saas/cooperation/applications/{id}")
     public Result<Void> review(@PathVariable UUID id,@RequestBody CooperationRegistration.Review review) {
         registrations.review(id,review,billing.currentUser());
         return Result.success();
     }
 
+    /**
+     * 变更机构的合作模式与条款（LEGACY/GENERAL/DEEP）。
+     * <p>
+     * 仅超级管理员可调用。副作用：写库更新机构合作配置；DEEP 模式免订阅费、按学生月数结算，
+     * 模式与条款口径由 CooperationService 统一校验，变更后返点与结算规则随之生效。
+     *
+     * @param id     机构 ID
+     * @param change 目标模式与合作条款
+     * @return 空结果
+     * @throws BusinessException 非超级管理员或条款校验不通过
+     */
     @PutMapping("/api/saas/cooperation/institutions/{id}")
     public Result<Void> change(@PathVariable Long id,@RequestBody CooperationService.Change change) {
         cooperation.change(id, change);
         return Result.success();
     }
 
+    /**
+     * 待结算的机构合作返点列表。
+     * <p>
+     * 仅超级管理员可调用；只读，不写库。返点的产生与比例由机构合作条款决定，审批与结算权限只开放给超级管理员。
+     *
+     * @return 待结算返点（订单、机构、实付与返点金额）
+     * @throws BusinessException 非超级管理员
+     */
     @GetMapping("/api/saas/cooperation/rebates")
     public Result<List<CooperationService.PlatformRebate>> rebates() { return Result.success(cooperation.pendingRebates()); }
 
+    /**
+     * 确认结算一条返点记录。
+     * <p>
+     * 仅超级管理员可调用（返点结算与审批不开放给机构侧）。副作用：写库把该返点置为已结算并记录操作人与时间，
+     * 结算不可重复执行。
+     *
+     * @param id 返点记录 ID
+     * @return 空结果
+     * @throws BusinessException 非超级管理员，或返点记录不存在/已结算
+     */
     @PutMapping("/api/saas/cooperation/rebates/{id}")
     public Result<Void> settleRebate(@PathVariable UUID id) {
         cooperation.settleRebate(id, billing.currentUser());
         return Result.success();
     }
 
+    /**
+     * 机构合作总览：当前合作设置、学生开通记录与返点流水。
+     * <p>
+     * 仅超级管理员可调用；只读，不写库。
+     *
+     * @return 合作总览
+     * @throws BusinessException 非超级管理员
+     */
     @GetMapping("/api/billing/cooperation")
     public Result<CooperationService.Overview> overview() { return Result.success(cooperation.overview()); }
 
+    /**
+     * 为指定学生开通若干个月的合作权益。
+     * <p>
+     * 仅超级管理员可调用；限流：同一操作人 60 秒内最多 60 次。
+     * 副作用：写库新增学生权益记录并延长可用期，影响该生后续按学生月数结算与返点计算。
+     *
+     * @param grant 学生 ID 与开通月数
+     * @return 空结果
+     * @throws BusinessException 非超级管理员、触发限流或参数不合法
+     */
     @PostMapping("/api/billing/cooperation/grants")
     public Result<Void> grant(@RequestBody CooperationService.Grant grant) {
         limits.check("cooperation-grants",billing.currentUser().toString(),60,60);

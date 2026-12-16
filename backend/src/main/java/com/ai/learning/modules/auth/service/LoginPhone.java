@@ -11,6 +11,13 @@ public final class LoginPhone {
 
     private LoginPhone() {}
 
+    /**
+     * 校验大陆手机号格式并返回便于入库的形态。
+     *
+     * @param value 原始输入，null 视为空串
+     * @return 去掉首尾空白后的 11 位手机号
+     * @throws BusinessException 不符合 {@link #REGEX}（1 开头、第二位 3–9、共 11 位）时抛出
+     */
     public static String require(String value) {
         String phone = value == null ? "" : value.strip();
         if (!FORMAT.matcher(phone).matches()) throw new BusinessException("请输入有效的 11 位手机号");

@@ -57,6 +57,17 @@ public class TeacherQuestionReview {
         return id;
     }
 
+    /**
+     * 读取待审核草稿的校验信息：题型、难度、建议主考点、建议关联考点、学科与是否已确认。
+     * <p>
+     * 只读，不调用模型：题目本身由上游生成（AI 组卷/拍照识题已计费并受限流约束，不可在此循环批量调用）。
+     * 知识点建议在同一学科、同机构或公共（tenant_id 为 NULL/0）范围内按别名匹配，匹配不唯一时留空由教师手选。
+     *
+     * @param id 草稿 ID（教师确认前生成的 reviewId）
+     * @return 供确认页预填的草稿信息
+     * @throws BusinessException 非教师账号，或草稿不存在、不属于当前机构/教师
+     * @throws IllegalStateException 登记的校验来源 JSON 无法读取（数据损坏，不转成业务异常）
+     */
     public Draft draft(UUID id) {
         var teacher = teacher();
         var pending = row(id, teacher, false);
@@ -76,6 +87,17 @@ public class TeacherQuestionReview {
         }
     }
 
+    /**
+     * 按关键字检索可选知识点，供教师确认时选择主考点与关联考点。
+     * <p>
+     * 只读，不写库、不调用模型。范围限定为同学科且属于本机构或公共的知识点（tenant_id 为 NULL/0），
+     * 未删除；按名称子串匹配，最多返回 30 条。
+     *
+     * @param search  知识点名称关键字，null 视为空串（返回该学科前 30 条）
+     * @param subject 学科编码，缺省按高中数学处理
+     * @return 匹配到的知识点（含所属学科）
+     * @throws BusinessException 非教师账号，或关键字超过 100 字
+     */
     public List<Knowledge> search(String search, String subject) {
         var teacher = teacher();
         String term = search == null ? "" : search.strip();
@@ -88,6 +110,24 @@ public class TeacherQuestionReview {
                 """, (rs, n) -> new Knowledge(rs.getString(1), rs.getString(2), rs.getString(3)), teacher.tenant(), SubjectRules.discipline(subjectOrMath(subject)), term);
     }
 
+    /**
+     * 教师确认草稿，把 AI 生成题正式校验入库。
+     * <p>
+     * 事务内以 {@code FOR UPDATE} 锁定草稿行，先校验难度（1–3）、主考点、关联考点（最多 5 个、不可重复且不与主考点相同）、
+     * 知识点是否仍可用（同学科、同机构或公共），再校验题干/答案/解析长度、题型、选择题四个互异选项且答案与选项一致，
+     * 含「如图/下表」等图表依赖的题干一律拒绝。校验通过后写入题目蓝图并置 verified_at，
+     * 此后该题才会出现在组卷与相似题检索中。
+     * <p>
+     * 副作用：写库更新 t_teacher_question_review（题目 JSON、知识点、题型、难度、题干哈希与确认时间）；
+     * 不调用外部模型、不消耗 AI 额度。已确认的草稿重复调用直接返回原 ID（幂等）。
+     *
+     * @param id      草稿 ID
+     * @param command 教师确认后的题干、答案、解析、选项、题型、难度与知识点
+     * @return 已确认的草稿 ID
+     * @throws BusinessException 非教师账号；草稿不存在或不属于当前机构/教师；难度、知识点、题干、选项等校验不通过；
+     *                           本机构已存在相同题干（唯一键冲突）
+     * @throws IllegalStateException 登记的校验来源 JSON 无法读取
+     */
     @Transactional
     public String confirm(UUID id, Confirmation command) {
         var teacher = teacher();

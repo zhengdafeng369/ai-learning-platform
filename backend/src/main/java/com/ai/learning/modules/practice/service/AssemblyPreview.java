@@ -67,6 +67,20 @@ public class AssemblyPreview {
     }
     private record Reference(Source source, int type, Integer difficulty, String stem, String primary, List<String> topics) {}
 
+    /**
+     * 按请求的题位逐题选题，返回可直接落组卷草稿的题目清单。
+     * <p>
+     * 题源优先级：已校验组卷题 → 参数化模板 → AI 生成。只有走到 AI 兜底时才调用外部模型，
+     * 该步会占用机构 AI 额度（capacity.reserveAiRequest）并受流式/超时预算约束，因此前端不要频繁重试。
+     * 补齐失败的题位以 origin = MISSING 返回并带 issue 原因，不会让整个预览失败。
+     * <p>
+     * 副作用：预览本身不写组卷草稿、不写题库；但 AI 生成的题会登记一条待审核记录（reviewId），
+     * 必须先经 TeacherQuestionReview 确认才能入库；同时会记录 AI 成本明细并占用/结算套餐功能额度（ASSEMBLY）。
+     *
+     * @param request 题位清单（题型/难度/主考点/关联考点）、排除题干、已用题源、修订号与学科
+     * @return 与题位一一对应的选题结果
+     * @throws BusinessException 非教师账号；请求为空、题位超量或字段非法；学科未开放；套餐额度不足或限流
+     */
     public List<Item> preview(Request request) {
         var account = access.current();
         if (!"TEACHER".equals(account.role())) throw new BusinessException("仅教师可使用组卷预览");
