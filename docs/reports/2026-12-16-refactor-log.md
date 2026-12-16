@@ -375,3 +375,20 @@
 超时后走「用系统相机拍照」或相册兜底，避免个别机型卡在「正在打开后置摄像头…」。
 
 验证后已清理临时账号（`t_user` / `t_student_info` / `t_user_role` 均归零）。
+
+## 扫描器相机超时兜底（2026-12-16 完成）
+
+上一轮回归发现：无头环境/个别机型里 `getUserMedia` 既不 resolve 也不 reject，界面一直停在
+「正在打开后置摄像头…」，只能靠用户手动返回。
+
+改动：
+1. 新增 `components/documentScanner/withTimeout.ts`：限时 Promise，超时抛 `name` 可指定的错误；
+   超时后才返回的结果会被丢弃，并通过 `discard` 回收（用于停止迟到的媒体流，避免摄像头指示灯常亮）。
+2. `useDocumentScanner.ts`：`getUserMedia` 与 `video.play()` 都套上 `CAMERA_OPEN_TIMEOUT_MS = 8000`，
+   新增 `CameraTimeout` 文案「相机启动超时…请点重试，或先拍照再裁边和校正」。
+
+验证：
+- `withTimeout.spec.ts` 4 例：正常透传、挂起超时、迟到结果回收、原错误优先。
+- `vue-tsc -b --force` 0 错误；`vitest run` **59 passed**（原 55 + 新增 4）。
+- 浏览器实测（临时注册学生 13500001010，已清理）：点「拍照扫描」后 2 秒仍是「正在打开后置摄像头…」，
+  8 秒后自动切换为超时提示并出现「重试 / 相册」入口。

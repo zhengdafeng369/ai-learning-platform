@@ -13,6 +13,10 @@ import { detectInkBounds } from './inkBounds'
 import { detectPaperEdges } from './paperEdges'
 import { createPaperStability, defaultCorners, detectPaper, distance, validPaper, visibleCameraCrop, type Corners } from './paperGeometry'
 import { captureCanvas, cleanPaperLighting, jpegFile, scannedPageWarnings, straightenPaper, rotateScan } from './scanImage'
+import { withTimeout } from './withTimeout'
+
+/** 打开相机（getUserMedia + 首帧播放）的兜底超时，避免个别机型长期停在「正在打开…」。 */
+const CAMERA_OPEN_TIMEOUT_MS = 8000
 
 /**
  * 扫描过程诊断采样：键是指标名，值是可直接序列化的读数。
@@ -351,10 +355,16 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
       return
     }
     try {
-      const device = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2160 }, height: { ideal: 2880 } },
-        audio: false,
-      })
+      // 部分机型/权限弹窗未响应时 getUserMedia 会一直挂起，超时后按「相机启动失败」兜底。
+      const device = await withTimeout(
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 2160 }, height: { ideal: 2880 } },
+          audio: false,
+        }),
+        CAMERA_OPEN_TIMEOUT_MS,
+        'CameraTimeout',
+        late => late.getTracks().forEach(track => track.stop()),
+      )
       if (token !== generation) { device.getTracks().forEach(track => track.stop()); return }
       stream = device
       const track = device.getVideoTracks()[0]
@@ -377,7 +387,7 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
       const element = video.value
       if (!element) throw new Error('摄像头预览不可用')
       element.srcObject = device
-      await element.play()
+      await withTimeout(element.play(), CAMERA_OPEN_TIMEOUT_MS, 'CameraTimeout')
       if (token !== generation) return
       updateCameraRatio(element)
       cameraReady.value = true
@@ -395,6 +405,7 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
         NotReadableError: '浏览器已找到摄像头，但无法读取画面。请关闭正在使用相机的应用或其他标签页后重试。',
         OverconstrainedError: '当前浏览器无法按所选参数启动相机。请切换到 Safari 后重试。',
         SecurityError: '当前浏览器限制了网页相机。请在 Safari 中直接打开五彩石的 HTTPS 地址。',
+        CameraTimeout: '相机启动超时。可能是系统相机被其他应用占用，或权限弹窗没有响应。请点重试，或先拍照再裁边和校正。',
       }
       error.value = messages[reason] ?? '无法启动相机预览。请在 Safari 中直接打开 HTTPS 地址，并检查网站的相机权限。'
     }
