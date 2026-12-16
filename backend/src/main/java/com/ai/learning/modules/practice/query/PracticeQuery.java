@@ -6,6 +6,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 练习列表查询入参，分页与排序继承 BaseQuery，其余字段按等值条件过滤。
+ *
+ * <p>查询始终叠加租户与 deleted = 0 条件；按学生筛选用 studentCode（学生维度）或 userId（上传者维度），
+ * 两者不能互相替代，混用会导致越权或漏查。</p>
+ */
 @Data
 @Schema(description = "用户练习表，存储用户上传的试卷和答题卡信息查询对象")
 public class PracticeQuery extends BaseQuery {

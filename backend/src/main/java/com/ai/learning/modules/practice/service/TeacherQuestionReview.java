@@ -18,6 +18,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * 教师审核 AI 生成题：先登记为「待审核草稿」，教师确认后才变成题库中可用（verified）的题目。
+ *
+ * <p>状态与可见性：草稿在 t_teacher_question_review 中以 verified_at 为空表示待审核，
+ * 组卷与相似题检索只看 verified 记录，因此在确认前这些题对题库完全不可见。
+ * 确认动作会校验题型、选项、难度与知识点，并写入题目蓝图；同一草稿重复确认会被拒绝。</p>
+ *
+ * <p>隔离约束：所有读写都带 tenant_id（由教师账号解析），一个机构确认的题不会流入其它机构；
+ * 知识点检索同样限制在同学科范围内，避免跨学科挂载。
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j

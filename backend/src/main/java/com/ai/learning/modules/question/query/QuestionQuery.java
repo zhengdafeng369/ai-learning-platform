@@ -7,6 +7,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 题目分页/条件查询入参，继承 BaseQuery 的分页与排序参数。
+ *
+ * <p>注意：这里的 examActivityId 在练习场景中实际存放的是练习 ID（题目与练习按 exam_activity_id 关联），
+ * 复用该字段是为了不改表结构，传入练习之外的 ID 会查不到数据。查询同样受租户与软删除条件约束。</p>
+ */
 @Data
 @Schema(description = "题目表，每个题目关联一个知识点（后续可扩展多知识点）查询对象")
 public class QuestionQuery extends BaseQuery {

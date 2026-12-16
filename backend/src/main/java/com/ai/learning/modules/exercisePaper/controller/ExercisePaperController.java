@@ -11,6 +11,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/**
+ * 练习卷（自动组出的练习/测试卷）维护接口，路由前缀 /exercisePaper。
+ *
+ * <p>现状：add/update 为占位实现，校验参数后直接返回成功，不落库；真正的练习卷生成由组卷服务完成。
+ * detail/delete 走 MyBatis-Plus 通用方法，受租户拦截器与逻辑删除约束，跨租户 ID 查不到数据。</p>
+ */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/exercisePaper")

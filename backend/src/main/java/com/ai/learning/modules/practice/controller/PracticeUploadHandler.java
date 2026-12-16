@@ -50,6 +50,21 @@ class PracticeUploadHandler {
     private final PackageUsage packageUsage;
     private final SubjectAvailability subjects;
 
+    /**
+     * 校验、落盘并登记一次练习上传，返回练习 ID。
+     *
+     * <p>顺序有业务含义，改动前请确认：① 整批文件先做格式/尺寸/解码校验（避免只存了半批）；
+     * ② 预占机构存储容量与 AI 请求额度、套餐批改额度，再锁机构与作业行（与重跑保持同一加锁顺序，防死锁）；
+     * ③ 作业交卷场景用作业的标题与学科覆盖请求值，防止学生篡改；④ 落盘后再写库，并注册事务回滚钩子清理文件。
+     * 文件系统不在事务内，任何异常都会在 catch 中回收已写入的页。</p>
+     *
+     * <p>其他约束：考试时间不能晚于当前时间（Asia/Shanghai）；独立账号（INDEPENDENT 前缀）不归属机构容量；
+     * 学科需在开放列表内（SubjectAvailability）。本方法依赖调用方已开启事务，单独调用不会回滚。</p>
+     *
+     * @return 新练习 ID 的字符串形式
+     * @throws IOException 文件写入失败（此时已落盘文件会被清理）
+     * @throws com.ai.learning.framework.exception.BusinessException 校验不通过、无交卷权限、学科未开放或容量不足
+     */
     String upload(PracticeUploadDTO dto, HttpServletRequest request) throws IOException {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         Long userId = (Long) authentication.getPrincipal();

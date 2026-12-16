@@ -14,6 +14,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 教师组卷预览：按请求的槽位（题位：题型、难度、主考点、关联考点）逐题挑选，返回可直接落草稿的题目清单。
+ *
+ * <p>选题顺序与代价：优先人工审核过的组卷题（AssemblyVerifiedBank），其次参数化模板，最后才调用 AI 兜底
+ * （AssemblyAiQuestions，受限流与 4 分钟预算约束，且会消耗套餐与机构 AI 额度）。补齐失败的槽位
+ * 以 origin = MISSING 返回并附带 issue 原因，不会让整个预览失败。</p>
+ *
+ * <p>边界：预览本身只读，不写组卷草稿、不写题库；AI 生成的题目只有 origin = AI 且带 reviewId，
+ * 必须先经 TeacherQuestionReview 确认才能真正入库。租户与学科口径取自当前账号，跨机构不会互相取题。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class AssemblyPreview {

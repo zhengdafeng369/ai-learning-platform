@@ -12,6 +12,13 @@ import org.springframework.stereotype.Service;
 import java.util.HashSet;
 import java.util.List;
 
+/**
+ * 同类题的最后兜底：题库与模板都找不到时调用文本模型现场生成一道同考点新题。
+ *
+ * <p>重要边界：这里产出的题只做结构校验（字段长度、选项数量与唯一性、考点集合一致），
+ * 不经过人工审核，因此写入时必须保持 verified = false，绝不能当作「已校验题库」的题源。
+ * 每次调用都会产生模型费用，上层需先做题库命中与去重再调用。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -25,6 +32,21 @@ class SimilarQuestionAi {
     private record Proposal(String stem, String answer, String explanation, List<String> choices, List<String> topics) {}
 
     /** 通用 AI 兜底只验证结构，不能作为已校验题库的题源。 */
+    /**
+     * 基于原题生成一道同考点、同题型、同难度的新题。
+     *
+     * <p>校验要求：题干/答案/解析非空且有长度上限，题干不得出现「如图」「下表」这类引用外部材料的表述，
+     * 返回的考点集合必须与原考点集合完全一致；选择题必须四个互异选项且答案在选项内，
+     * 填空/解答题不得带选项。任一不满足都视为失败，不做修正重试。</p>
+     *
+     * @param original   原题题干，内部截断到 2400 字后作为输入
+     * @param topics     必须覆盖的考点标签
+     * @param format     期望题型，决定 choices 的校验方式
+     * @param difficulty 难度，原样透传给模型
+     * @param subject    学段学科编码，用于取学科提示词
+     * @return 通过结构校验的题目，written 由 format 决定
+     * @throws BusinessException 上游调用失败（消息含 HTTP 状态）或内容校验未通过
+     */
     SimilarExerciseTemplates.Exercise generate(String original, List<String> topics,
                                                SimilarQuestionBank.Format format, Integer difficulty, String subject) {
         try {

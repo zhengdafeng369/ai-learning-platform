@@ -15,6 +15,15 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+/**
+ * 学生相似题的主流程：根据原错题生成一道同类题、提交书面答案并判分。
+ *
+ * <p>题源优先级：已校验题库 → 参数化模板 → AI 生成（AI 会调用外部模型并消耗额度，且结果标记为未核验）。
+ * 前置条件：原练习必须已有批改结果、该题存在且题干可读，否则抛业务异常。</p>
+ *
+ * <p>隔离与并发：仅 STUDENT 角色可用；读写 t_similar_exercise 时按 student_id + tenant_id 过滤，
+ * submit 对该行加 FOR UPDATE 后写入，避免重复点击造成并发覆盖。答案长度上限 80 字，空白答案直接拒绝。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j

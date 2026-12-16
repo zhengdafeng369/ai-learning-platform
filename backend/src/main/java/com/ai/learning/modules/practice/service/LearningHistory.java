@@ -14,6 +14,17 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 
+/**
+ * 学习历史与错题集的只读查询服务：练习统计报告、知识点掌握度汇总、错题明细（含筛选与分页）。
+ *
+ * <p>公共 SQL 片段：{@code SCOPE} / {@code ANSWERS} / {@code MISTAKE} / {@code STILL_MISTAKE} 是「练习归属」、
+ * 「作答关联」与「判错口径」的唯一来源，被 PracticeReview、MistakeReviewService、MistakeReconcileService、
+ * ClassPaperAssignments 直接拼接复用 —— 修改这些片段会同时影响错题集、复习任务与班级报告的口径，
+ * 必须整体评估后再改。</p>
+ *
+ * <p>隔离约束：所有查询都以 tenant_id + student_code（兼容历史 user_id/user_no 关系）限定范围，
+ * 且只统计 finish_time 非空的已完成练习；本类不写库、不做权限判断，调用方需先用 PracticeAccess 判权。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class LearningHistory {

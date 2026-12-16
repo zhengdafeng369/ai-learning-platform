@@ -24,6 +24,16 @@ final class PracticeFailureText {
     private PracticeFailureText() {
     }
 
+    /**
+     * 把库里的 errorMsg 映射成可对外的提示语。
+     *
+     * <p>只有 status = 3（批改失败）才返回内容，其余状态统一返回 null；errorMsg 中的堆栈、服务商原文、
+     * 账号欠费等内部信息绝不直接外泄，只做「原文案白名单」或按前缀改写。新增失败原因时必须
+     * 在此登记，否则用户只会看到笼统提示。</p>
+     *
+     * @param practice 练习实体，不能为 null
+     * @return 可展示的失败原因，或 null（非失败状态）
+     */
     static String visible(Practice practice) {
         if (!Byte.valueOf((byte) 3).equals(practice.getStatus())) return null;
         String reason = practice.getErrorMsg();

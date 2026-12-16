@@ -35,6 +35,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
  * 家长报告只读分享：教师签发短期链接，家长免登录查看同一份报告，
  * 并可下载服务端渲染的 PDF。分享内容由 Token 内的学生与周期决定，
  * 不接受链接侧的越权参数。
+ *
+ * <p>安全约束：链接有效期 1–90 天（默认 7 天），学生与租户全部从 Token 解析，查询参数不可覆盖；
+ * 6 位访问码是弱凭据，因此按来源地址限流（每分钟 20 次）并配合 ReportShareAccess 的失败计数与冷却，
+ * 命中限流返回 429。报告数据统一走 WeeklyStudyReport，PDF 与网页同源同口径，
+ * 不要在 PDF 分支里单独计算统计。</p>
  */
 @RestController
 @RequiredArgsConstructor
@@ -204,6 +209,10 @@ public class ReportShareController {
         return payload;
     }
 
+    /**
+     * 生成一个未被占用的 6 位数字访问码，最多重试 12 次，全部冲突则抛 IllegalStateException。
+     * 并发下仍可能撞码，唯一性最终依赖库表约束与调用方的插入重试。
+     */
     private String newCode() {
         for (int i = 0; i < 12; i++) {
             String candidate = String.format("%06d", CODE_RANDOM.nextInt(1_000_000));
@@ -230,6 +239,11 @@ public class ReportShareController {
 
     private record ShareTarget(Long student, Long tenant, String period, LocalDate week, String subject, String name) {}
 
+    /**
+     * 生成 PDF 用的 HTML 片段：A4 版式，内容与网页报告同口径（正确率 = 正确题数 / (已批改 + 未作答)），
+     * 只挑最重要的三处薄弱点展开。所有外部文本都经 {@link #escape(String)} 转义，
+     * 新增拼接内容时必须同样转义，否则会引入 HTML 注入。
+     */
     private String html(ShareTarget target, WeeklyStudyReport.Report report) {
         String periodName = switch (target.period) {
             case "month" -> "月报";

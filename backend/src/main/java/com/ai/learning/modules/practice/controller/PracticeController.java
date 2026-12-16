@@ -30,6 +30,17 @@ import java.util.List;
 import java.time.LocalDate;
 import org.springframework.format.annotation.DateTimeFormat;
 
+/**
+ * 练习主入口：上传、列表、结果、复习、错题、周报与批改控制的 HTTP 门面（路由前缀 /api/practice）。
+ *
+ * <p>职责边界：本类只做参数编排、权限校验与响应组装，业务规则在 PracticeAccess（数据可见范围）、
+ * PracticeOperations（批改任务与重跑）、ManualGrading（人工批改）、MistakeReviewService（复习状态机）等服务中；
+ * 文件读写分别委托给 PracticeUploadHandler（上传落盘）、PracticeCropFiles（切片读取）与 FileStorageService。</p>
+ *
+ * <p>权限模型：所有接口先取 {@code access.current()} 判断账号形态（平台 / 机构管理员 / 教师 / 学生），
+ * 未通过 canReadStudent / canRead / canManage 校验时统一返回「无权…」而不是抛 4xx，
+ * 新增接口必须沿用同样的校验，不能只依赖租户拦截器。租户条件在列表查询中显式拼装（平台可跨租户）。</p>
+ */
 @Slf4j
 @RestController
 @RequestMapping("/api/practice")
@@ -50,6 +61,9 @@ public class PracticeController {
     private final PracticeResultAssembler results;
     private final PracticeCropFiles crops;
 
+    /**
+     * 返回当前部署已开放的学科代码，前端据此渲染可选学科，避免展示无法批改的学科。
+     */
     @GetMapping("/open-subjects")
     public Result<java.util.List<String>> openSubjects() {
         return Result.success(subjects.enabled());
@@ -66,6 +80,19 @@ public class PracticeController {
         return Result.success(uploads.upload(dto, request));
     }
 
+    /**
+     * 练习记录分页查询。
+     *
+     * <p>可见范围：平台账号不加租户条件；非平台账号限定自己的租户，租户为空时只匹配 tenant_id 为空的存量数据。
+     * 学生/教师按 studentCode 集合过滤，同时兼容历史数据（user_id 对应存在 user_no 的学生行）。
+     * pageSize 会被收敛到 1~100，pageNum 最小为 1；from/to 为自然日闭区间，to 内部加一天转成左闭右开。</p>
+     *
+     * @param studentId 目标学生，为空表示当前登录人；越权时返回失败而不是空列表
+     * @param discipline 学科大类，经 SubjectRules 展开成学科代码集合
+     * @param schoolStage 学段，同样展开成学科代码集合
+     * @return 附加 studentName、manageable、similarWritten、onlineReference、脱敏后的 errorMsg 的分页结果；
+     *         其中 onlineReference 只有平台账号才有值
+     */
     @GetMapping("/records")
     public Result<PageResult<PracticeVO>> getRecords(
             @RequestParam(defaultValue = "1") Integer pageNum,
@@ -121,11 +148,20 @@ public class PracticeController {
         }));
     }
 
+    /**
+     * 当前账号可查看/管理的学生列表，用于学生切换下拉；结果由 PracticeAccess 按角色裁剪。
+     */
     @GetMapping("/managed-students")
     public Result<List<PracticeAccess.Student>> managedStudents() {
         return Result.success(access.managedStudents(access.current()));
     }
 
+    /**
+     * 学习历史报告：按学生汇总历次练习的正确率与知识点走势。
+     *
+     * <p>studentId 为空表示本人；越权直接返回失败。租户取 access.studentTenant(...)，
+     * 保证教师查看跨租户学生时仍按其真实租户统计。</p>
+     */
     @GetMapping("/learning-report")
     public Result<LearningHistory.Report> learningReport(@RequestParam(required = false) Long studentId) {
         var account = access.current();
@@ -134,6 +170,13 @@ public class PracticeController {
         return Result.success(history.report(access.studentTenant(account, target), target));
     }
 
+    /**
+     * 周学习报告（只读聚合，不落库）。
+     *
+     * @param week   目标周的任意一天，为空取本周
+     * @param period 统计粒度，默认 week，其它取值由 WeeklyStudyReport 解释
+     * @param subject 学科过滤，为空表示全科
+     */
     @GetMapping("/weekly-study")
     public Result<com.ai.learning.modules.practice.service.WeeklyStudyReport.Report> weeklyStudy(
             @RequestParam(required = false) Long studentId,
@@ -146,6 +189,10 @@ public class PracticeController {
         return Result.success(weeklyStudy.report(access.studentTenant(account, target), target, week, subject, period));
     }
 
+    /**
+     * 读取已保存的周学习计划（不触发生成，generate = false）。
+     * 若该周尚无计划，返回的是按当前报告推导的只读视图，不会写库。
+     */
     @GetMapping("/weekly-study/plan")
     public Result<com.ai.learning.modules.practice.service.WeeklyLearningPlan.Plan> readWeeklyPlan(
             @RequestParam(required = false) Long studentId,
@@ -158,6 +205,11 @@ public class PracticeController {
         return Result.success(weeklyPlan.plan(weeklyStudy.report(tenant, target, week, subject), tenant, false));
     }
 
+    /**
+     * 生成或重算周学习计划（generate = true），会调用外部模型并落库。
+     *
+     * <p>属于有成本的操作：不要在前端轮询里调用；重复调用会覆盖同一周的计划内容。</p>
+     */
     @PostMapping("/weekly-study/plan")
     public Result<com.ai.learning.modules.practice.service.WeeklyLearningPlan.Plan> weeklyPlan(
             @RequestParam(required = false) Long studentId,
@@ -172,17 +224,29 @@ public class PracticeController {
 
     private final com.ai.learning.modules.practice.service.PracticeReview review;
 
+    /**
+     * 取当前登录人的复习进度（练习巩固的作答尝试流水，按学生维度）。
+     */
     @GetMapping("/review/progress")
     public Result<java.util.Map<String, java.util.List<com.ai.learning.modules.practice.service.PracticeReview.StudyAttempt>>> studyProgress() {
         return Result.success(review.studyProgress(access.current()));
     }
 
+    /**
+     * 记录一次复习/巩固的作答尝试（写库），供进度与错题状态联动。
+     */
     @PostMapping("/review/progress")
     public Result<com.ai.learning.modules.practice.service.PracticeReview.StudyAttempt> saveStudyProgress(
             @RequestBody com.ai.learning.modules.practice.service.PracticeReview.StudyCheck check) {
         return Result.success(review.saveStudyAttempt(access.current(), check));
     }
 
+    /**
+     * 待复习任务列表。
+     *
+     * @param status 任务筛选，默认 due（到期未复习），其它取值由 PracticeReview 定义
+     * @param page   页码，从 1 开始
+     */
     @GetMapping("/review")
     public Result<com.ai.learning.modules.practice.service.PracticeReview.Tasks> reviewTasks(
             @RequestParam(defaultValue = "due") String status,
@@ -190,6 +254,12 @@ public class PracticeController {
         return Result.success(review.list(access.current(), status, page));
     }
 
+    /**
+     * 提交一道题的重做结果，服务端据此推进该题的复习阶段。
+     *
+     * <p>副作用：写复习事件、可能更新错题状态；权限由 PracticeReview 内部按当前账号校验，
+     * 不属于本人数据时抛业务异常。</p>
+     */
     @PostMapping("/review/{practiceId}/{questionId}")
     public Result<Void> submitReview(@PathVariable long practiceId, @PathVariable long questionId,
             @RequestBody com.ai.learning.modules.practice.service.PracticeReview.Check check) {
@@ -197,6 +267,17 @@ public class PracticeController {
         return Result.success();
     }
 
+    /**
+     * 错题列表（派生数据 + 多条件筛选）。
+     *
+     * <p>三个视角：platformOverview（平台账号且未指定学生）跨租户统计全平台；
+     * wholeInstitution（机构管理员且未指定学生）统计本机构；其余情况必须指定本人或有权查看的学生。
+     * 前后两个日期同时存在且 from 晚于 to 时返回失败。</p>
+     *
+     * @param type 题型过滤，取值与题目表 type 一致
+     * @param knowledgePoint 知识点名称过滤
+     * @param practiceId/questionId 定位单题，用于从结果页跳回错题
+     */
     @GetMapping("/mistakes")
     public Result<LearningHistory.Mistakes> mistakes(@RequestParam(required = false) Long studentId,
             @RequestParam(defaultValue = "1") int pageNum, @RequestParam(defaultValue = "10") int pageSize,
@@ -219,6 +300,13 @@ public class PracticeController {
                 Math.max(1, pageNum), Math.max(1, Math.min(100, pageSize)), filters));
     }
 
+    /**
+     * 练习批改结果详情。
+     *
+     * <p>先按当前账号校验可读性（不存在或越权都返回「无权查看该练习」），再由 PracticeResultAssembler 补齐
+     * 原题展示内容、人工修改标记、相似题来源、可批改/可重跑标记、脱敏失败原因；
+     * OCR 诊断信息只对平台与机构管理员下发，识别反馈信息只对有管理权限的账号下发。</p>
+     */
     @GetMapping("/result/{practiceId}")
     public Result<ExamResultVO> getResult(@PathVariable Long practiceId) {
         Practice practice = practiceService.getById(practiceId);
@@ -228,12 +316,23 @@ public class PracticeController {
         return Result.success(results.assemble(practiceId, practice));
     }
 
+    /**
+     * 读取单题切片图（或第 figureIndex 张配图）。
+     *
+     * @param figureIndex 为空时返回题目主切片，非空时返回对应配图
+     * @return 图片流；无权访问、练习未结束（status 非 2/3）或文件缺失统一返回 404，不区分原因
+     */
     @GetMapping("/{practiceId}/questions/{questionId}/crop")
     public ResponseEntity<Resource> getQuestionCrop(@PathVariable Long practiceId, @PathVariable Long questionId,
             @RequestParam(required = false) Integer figureIndex) {
         return crops.crop(practiceId, questionId, figureIndex);
     }
 
+    /**
+     * 列出手工批改可用的原图页（人工批改入口）。
+     *
+     * <p>需要人工批改权限，权限不足由 ManualGrading 抛业务异常；会记录访问日志以便审计。</p>
+     */
     @GetMapping("/{practiceId}/original-images")
     public Result<List<ManualGrading.Page>> originalImages(@PathVariable long practiceId) {
         var actor = access.current();
@@ -242,6 +341,9 @@ public class PracticeController {
         return Result.success(pages);
     }
 
+    /**
+     * 读取指定原图页的图片流；路径由 ManualGrading 校验归属后给出，未授权会抛业务异常。
+     */
     @GetMapping("/{practiceId}/original-images/{imageId}")
     public ResponseEntity<Resource> originalImage(@PathVariable long practiceId, @PathVariable long imageId) {
         var actor = access.current();
@@ -251,25 +353,45 @@ public class PracticeController {
         return response;
     }
 
+    /**
+     * 列出手工批改工作台的页列表（含每页可批改的题目），权限校验在 ManualGrading 内完成。
+     */
     @GetMapping("/{practiceId}/manual-grading/pages")
     public Result<List<ManualGrading.Page>> gradingPages(@PathVariable long practiceId) {
         return Result.success(manualGrading.pages(access.current(), practiceId));
     }
 
+    /**
+     * 读取手工批改工作台指定页的图片流，路径经 ManualGrading 归属校验后返回。
+     */
     @GetMapping("/{practiceId}/manual-grading/pages/{imageId}")
     public ResponseEntity<Resource> gradingPage(@PathVariable long practiceId, @PathVariable long imageId) {
         String path = manualGrading.pagePath(access.current(), practiceId, imageId);
         return fileStorageService.originalImage(path);
     }
 
+    /**
+     * 提交单题的人工批改结果（得分/判定可在请求体里逐字段覆盖）。
+     *
+     * <p>副作用：写库更新该题得分并重算整卷总分，返回累计结果；已生成相似题或超出可批改范围时
+     * ManualGrading 会拒绝，前端应据此提示而不是重试。</p>
+     */
     @PostMapping("/{practiceId}/manual-grading/{questionId}")
     public Result<ManualGrading.Totals> submitManualGrade(@PathVariable long practiceId, @PathVariable long questionId,
             @RequestBody ManualGrading.Submission submission) {
         return Result.success(manualGrading.submit(access.current(), practiceId, questionId, submission));
     }
 
+    /** 重跑请求体：questionId 为空表示整卷重跑，非空表示只重跑该题（要求切片可用）。 */
     public record RerunRequest(Long questionId) {}
 
+    /**
+     * 触发批改重跑（入队异步执行，立即返回）。
+     *
+     * <p>幂等与限制由 PracticeOperations.enqueue 控制：无权限、练习尚未结束、单题切片不可用、
+     * 或已有任务在排队时返回失败。重复提交不会产生第二条任务，但成功返回也不代表已开始批改，
+     * 进度需通过 status 轮询或 WebSocket 获知。</p>
+     */
     @PostMapping("/{id}/rerun")
     public Result<Void> rerun(@PathVariable Long id, @RequestBody(required = false) RerunRequest request) {
         Long questionId = request == null ? null : request.questionId();
@@ -280,8 +402,15 @@ public class PracticeController {
         return accepted ? Result.success() : Result.fail("无权重跑此练习，或练习尚未结束、单题切片不可用");
     }
 
+    /** 识别反馈请求体：version 必须是结果页当前展示的识别版本号。 */
     public record RecognitionFeedbackRequest(Integer version) {}
 
+    /**
+     * 对某一识别版本提交「识别有误」的反馈，触发重新识别。
+     *
+     * <p>需要同时具备读权限与管理权限。版本号小于 1、该版本已反馈过、正在处理中或已达反馈次数上限时返回失败，
+     * 这些情况前端应刷新结果而不是重复提交（服务端按版本去重，重复调用不会重复消费算力）。</p>
+     */
     @PostMapping("/{id}/question/{questionId}/recognition-feedback")
     public Result<Void> recognitionFeedback(@PathVariable long id, @PathVariable long questionId,
                                             @RequestBody RecognitionFeedbackRequest request) {
@@ -297,6 +426,10 @@ public class PracticeController {
         return Result.success();
     }
 
+    /**
+     * 停止正在进行的批改任务（不删除练习与已产出结果）。
+     * 无权限或任务不在批改中时返回失败。
+     */
     @PostMapping("/{id}/cancel")
     public Result<Void> cancel(@PathVariable Long id) {
         var account = access.current();
@@ -305,6 +438,12 @@ public class PracticeController {
         return cancelled ? Result.success() : Result.fail("无权停止，或任务不在批改中");
     }
 
+    /**
+     * 删除练习（逻辑删除，并清理关联图片/题目）。
+     *
+     * <p>批改中的练习不允许删除；无权限或状态不允许时返回失败。删除是不可逆的业务操作，
+     * 前端需二次确认。</p>
+     */
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable Long id) {
         var account = access.current();

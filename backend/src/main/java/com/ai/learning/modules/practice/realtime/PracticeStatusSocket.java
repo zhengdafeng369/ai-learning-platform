@@ -19,6 +19,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * 练习批改进度推送端点：前端连上 /api/practice/events/stream 后先发一帧 {token, studentId}，
+ * 服务端每 5 秒比对该账号可见练习的快照（id/status/update_time/finish_time/rerun_question_id），
+ * 有变化就推 {"type":"changed"}，首次推 {"type":"ready"}，前端收到后自行拉取 /records 或 /result 刷新。
+ *
+ * <p>鉴权与生命周期约束：握手阶段不校验身份，首帧 token 必须通过 JWT、会话有效性、套餐可看历史、
+ * 接口权限与 canReadStudent 五项校验，任一失败或 5 秒内未发首帧即关闭连接；已连上的连接每 15 秒复检一次，
+ * 权限/会话失效会立即断开。同一连接只接受一帧 token（重复发送按违规关闭），因此 token 过期需要重连而不是续发。</p>
+ *
+ * <p>并发说明：连接表是 ConcurrentHashMap，每个连接的读写都在其对象锁内完成；
+ * 快照按 (账号, 学生, 是否过滤) 去重，同范围的多个连接只查一次库。快照只取最近 100 条，
+ * 超出范围的老练习变化不会触发推送，前端仍需兜底轮询。此处只广播「有变化」，不携带业务数据。</p>
+ */
 @Component
 @RequiredArgsConstructor
 @Slf4j
@@ -50,12 +63,22 @@ public class PracticeStatusSocket extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * 建立连接时登记会话并限制单帧大小（4KB，防止大 payload 打满内存），此时尚未鉴权。
+     */
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         session.setTextMessageSizeLimit(4096);
         connections.put(session.getId(), new Connection(session));
     }
 
+    /**
+     * 处理首帧鉴权消息：解析 token 与可选 studentId，完成五项校验后绑定连接身份。
+     *
+     * <p>失败语义：token 非法、重复发送、越权读学生、权限或套餐不满足 → 以 POLICY_VIOLATION 关闭；
+     * 数据库异常 → SERVER_ERROR 关闭。studentId 为空表示按登录人自身范围推送，
+     * 非空则只看该学生（requires canReadStudent）。</p>
+     */
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws IOException {
         Connection connection = connections.get(session.getId());
@@ -96,6 +119,12 @@ public class PracticeStatusSocket extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * 每 5 秒扫描全部连接：清理未鉴权的僵尸连接、复检 token 与权限、比对快照并推送变化通知。
+     *
+     * <p>定时任务在单线程调度器上串行执行（fixedDelay），因此快照查询次数直接决定推送延迟；
+     * 连接内的异常只关闭该连接，不影响其它客户端。</p>
+     */
     @Scheduled(fixedDelay = 5000)
     public void publishChanges() {
         var snapshots = new HashMap<Scope, List<String>>();
@@ -160,6 +189,9 @@ public class PracticeStatusSocket extends TextWebSocketHandler {
                         + ":" + rs.getString(4) + ":" + rs.getString(5));
     }
 
+    /**
+     * 断开后移除连接，避免快照扫描继续访问已关闭会话。
+     */
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         connections.remove(session.getId());

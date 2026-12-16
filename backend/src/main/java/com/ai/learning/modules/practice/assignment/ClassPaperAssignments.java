@@ -20,6 +20,18 @@ import com.ai.learning.modules.practice.service.PracticeAccess;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 班级试卷与练习作业服务：教师保存组卷草稿、发布到班级、把收藏题分配给指定学生，
+ * 学生查看被分配的试卷并按交卷状态回写练习 ID。
+ *
+ * <p>角色与租户：所有方法先调用 {@link #actor(String)}，要求 TenantContext 中的角色名与期望角色一致
+ * （TEACHER / STUDENT）且租户有效，随后每条 SQL 都显式带 tenant_id 与 teacher_id/student_id。
+ * 也就是说这里不依赖租户拦截器，新增 SQL 必须自己带上租户条件，否则会跨机构泄露。</p>
+ *
+ * <p>数据结构：草稿存在 t_class_paper_assignment.draft 的 JSON 中，题目在 blueprint.rows（题位：类型、分值）
+ * 与 blueprint.items（第 i 项对应第 i 个题位）中成对出现，发布时严格校验数量与顺序；
+ * 交卷状态通过 t_class_paper_submission.practice_id 关联到批改记录。</p>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -36,6 +48,12 @@ public class ClassPaperAssignments {
     public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure) {}
 
     record Actor(long id, long tenant) {}
+    /**
+     * 解析当前登录教师/学生与其租户，并校验租户上下文里的角色名与 role 一致。
+     *
+     * @param role 期望角色，取值为 "TEACHER" 或 "STUDENT"
+     * @throws BusinessException 角色不匹配或租户无效（例如管理员、未登录、跨角色调用）
+     */
     Actor actor(String role) {
         Long tenant = TenantContext.getTenantId();
         if (!role.equals(TenantContext.getTenantName()) || tenant == null || tenant <= 0) {
@@ -44,6 +62,9 @@ public class ClassPaperAssignments {
         return new Actor((Long) SecurityContextHolder.getContext().getAuthentication().getPrincipal(), tenant);
     }
 
+    /**
+     * 当前教师可发布的班级列表：仅返回其担任班主任或助教（role_type 为 HEAD_TEACHER/ASSISTANT_TEACHER）且有效的班级。
+     */
     public List<ClassOption> classes() {
         Actor teacher = actor("TEACHER");
         return db.query("""
@@ -55,6 +76,9 @@ public class ClassPaperAssignments {
             """, (rs, n) -> new ClassOption(rs.getString(1), rs.getString(2)), teacher.tenant, teacher.id);
     }
 
+    /**
+     * 当前教师创建的作业列表（含未发布草稿，此时 practiceId/practiceStatus 为 null），按更新时间倒序。
+     */
     public List<Summary> teacherPapers() {
         Actor teacher = actor("TEACHER");
         return db.query("""
@@ -64,6 +88,12 @@ public class ClassPaperAssignments {
             """, this::summary, teacher.tenant, teacher.id);
     }
 
+    /**
+     * 当前学生收到的作业列表（只含已发布的），附带交卷练习的批改状态。
+     *
+     * <p>practicePartial = true 表示练习已完成（status = 2）但存在失败页或未判分题，
+     * 前端需提示「部分题待核」；practiceId 为空表示尚未交卷。</p>
+     */
     public List<Summary> studentPapers() {
         Actor student = actor("STUDENT");
         return db.query("""
@@ -88,6 +118,14 @@ public class ClassPaperAssignments {
     public record ClassReport(String assignmentId, String className, String title, long assigned, long submitted,
                               long completed, long failed, long correct, long wrong, long partial, JsonNode questionTypes, JsonNode commonMistakes) {}
 
+    /**
+     * 班级作业统计报告：应交/已交/完成/失败/部分完成人数与按题型、按题号的高频错误。
+     *
+     * <p>仅平台账号与机构管理员可调用；className 按子串匹配（LOCATE，空串表示不限），最多返回最近 100 份已发布作业。
+     * 「错误」口径直接复用 LearningHistory.MISTAKE 片段，改口径时需同步错题统计，避免两处数据不一致。</p>
+     *
+     * @param className 班级名称关键字，null/空白表示全部班级
+     */
     public List<ClassReport> reports(String className) {
         var account = access.current();
         if (!account.platform() && !account.institutionAdmin()) throw new BusinessException("无权查看班级报告");
@@ -146,6 +184,9 @@ public class ClassPaperAssignments {
                 className == null || className.isBlank() ? "" : className.strip());
     }
 
+    /**
+     * 读取当前教师的未发布草稿；已发布或不属于该教师时抛业务异常（不返回空）。
+     */
     public Draft draft(long id) {
         return readDraft(id, actor("TEACHER"), false);
     }
@@ -158,6 +199,12 @@ public class ClassPaperAssignments {
             .stream().findFirst().orElseThrow(() -> new BusinessException("草稿不存在或已发布"));
     }
 
+    /**
+     * 新建（id 为 null）或更新组卷草稿，返回作业 ID 字符串。
+     *
+     * <p>校验：标题 1–120 字、草稿必须是 JSON 对象且序列化后不超过 1MB、学科需可识别；已发布的作业不能改。
+     * 更新使用带 published_at IS NULL 的条件更新，影响行数不为 1 即视为并发发布，抛业务异常要求重新打开。</p>
+     */
     public String save(Long id, Draft draft) {
         Actor teacher = actor("TEACHER");
         String title = draft.title() == null ? "" : draft.title().strip();
@@ -210,6 +257,10 @@ public class ClassPaperAssignments {
     }
 
     /** 可分配给班级名单或教师已绑定的学生，所有查询都限定在当前机构。 */
+    /**
+     * 当前教师可分配练习的学生 = 其直接管理的学生 ∪ 其任教班级内的在读学生（按 ID 去重）。
+     * 用于收藏题分配的学生选择列表。
+     */
     public List<PracticeAccess.Student> assignableStudents() {
         Actor teacher = actor("TEACHER");
         var students = new java.util.LinkedHashMap<String, PracticeAccess.Student>();
@@ -227,6 +278,9 @@ public class ClassPaperAssignments {
         return List.copyOf(students.values());
     }
 
+    /**
+     * 把一条收藏题作为练习分配给单个学生，等价于只含一个收件人的批量版本。
+     */
     @Transactional
     public String assignFavorite(long favoriteId, long studentId, String title, LocalDateTime due) {
         return assignFavorite(favoriteId, List.of(studentId), title, due);
@@ -280,6 +334,9 @@ public class ClassPaperAssignments {
         return LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
     }
 
+    /**
+     * 查看某份作业的交卷情况（学生、姓名、交卷时间），仅作业创建教师可读。
+     */
     public List<Submission> submissions(long id) {
         Actor teacher = actor("TEACHER");
         return db.query("""
@@ -291,6 +348,12 @@ public class ClassPaperAssignments {
                 id, teacher.tenant, teacher.id);
     }
 
+    /**
+     * 学生取自己收到的已发布试卷题目（题干、选项、题型、分值、可打印题图）。
+     *
+     * <p>返回体已刻意裁剪：不含标准答案，shape 中的 steps 等过程信息也被移除；
+     * 试卷未发布给该学生时抛业务异常。</p>
+     */
     public List<Question> studentQuestions(long id) {
         Actor student = actor("STUDENT");
         return db.query("""
@@ -326,6 +389,13 @@ public class ClassPaperAssignments {
         markSubmitted(id, practiceId, null);
     }
 
+    /**
+     * 回写交卷对应的练习 ID，并把条件限定在原值上（practice_id IS NULL 或等于上一次的值）。
+     *
+     * <p>用于保证同一次交卷只登记一次：影响行数不为 1 说明已被并发更新，抛业务异常让上传流程回滚。
+     *
+     * @param previousPracticeId 允许被覆盖的旧练习 ID（重跑场景），null 表示只接受未交卷的行
+     */
     public void markSubmitted(long id, long practiceId, Long previousPracticeId) {
         Actor student = actor("STUDENT");
         if (db.update("""
@@ -336,6 +406,9 @@ public class ClassPaperAssignments {
                 student.tenant, student.id, id, practiceId);
     }
 
+    /**
+     * 解析草稿 JSON，失败时抛 IllegalStateException（属于数据损坏，不转成业务异常）。
+     */
     JsonNode parse(String raw) {
         try {
             return json.readTree(raw);

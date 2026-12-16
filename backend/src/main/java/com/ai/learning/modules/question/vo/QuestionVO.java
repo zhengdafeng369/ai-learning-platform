@@ -6,6 +6,13 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 题目展示对象：既承载题干/答案等基本信息，也携带识别状态与学生作答结果，供练习详情与批改页直接渲染。
+ *
+ * <p>说明：correctAnswer 对应实体的 answer 字段（对前端更名）；deleted/createTime/updateTime 属于实体透传字段，
+ * 前端不应依赖其做业务判断。recognition* 系列描述 OCR 识别进度，为 true/pending 时页面需展示占位而非空题。
+ * gradingIssues 仅在有批改异常时下发，无异常时为 null 并从 JSON 中省略。</p>
+ */
 @Data
 @Schema(description = "题目表，每个题目关联一个知识点（后续可扩展多知识点）VO")
 public class QuestionVO {

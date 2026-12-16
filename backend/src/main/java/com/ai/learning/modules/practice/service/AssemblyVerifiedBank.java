@@ -12,6 +12,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 组卷优先使用的「已校验题库」检索：只读同机构人工审核通过的组卷题（t_teacher_question_review.verified_at 非空）
+ * 与标记为 verified 的模板/AI 同类题，按主考点 + 关联考点 + 题型 + 难度匹配。
+ *
+ * <p>边界：不读任何学生作答数据，也不跨机构共享；仓库里没有可用题时返回 null 由上层继续兜底。
+ * 题干与已用题目按指纹去重，避免同一道题在一份卷子里重复出现。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -22,6 +29,16 @@ class AssemblyVerifiedBank {
     private record Candidate(SimilarExerciseTemplates.Exercise exercise, SimilarQuestionBank.Topics topics) {}
 
     /** 只读同机构已校验的题干和答案，组卷预览不读取学生作答，也不跨机构共享。 */
+    /**
+     * 为单个题位找一道已校验的题。
+     *
+     * <p>匹配条件：机构 + 学科 + 题型 + 精确难度，知识点名需命中题位主考点的别名集合，
+     * 且题目的关联考点能覆盖题位的全部关联考点；命中后再做格式校验与题干指纹去重。</p>
+     *
+     * @param account        当前账号，租户为空/非法时直接返回 null（不降级为跨机构查询）
+     * @param excludedStems  本卷已用题干，按表格化指纹去重
+     * @return 可用的题目，没有合适题目时返回 null
+     */
     SimilarExerciseTemplates.Exercise find(PracticeAccess.Account account, AssemblyPreview.Slot slot,
                                           int difficulty, Set<String> excludedStems, String subject) {
         if (account.tenant() == null || account.tenant() <= 0) return null;

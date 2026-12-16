@@ -18,6 +18,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * 相似题的手写（解答题）批改：把学生拍的照片交给视觉模型，生成一条独立的新批改记录，
+ * 并保留「来自哪道原题」的来源指向（t_similar_written_review）。
+ *
+ * <p>代价与限制：一次提交即一次视觉模型调用（受 similar-exercise.vision-model 配置与机构 AI 额度约束、
+ * 并有限流），因此前端不要自动重试；仅 STUDENT 角色可提交。生成的批改记录会阻止原练习再次重跑，
+ * 调用方需据此提示用户。写库通过 TransactionTemplate 显式控制事务边界。
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j

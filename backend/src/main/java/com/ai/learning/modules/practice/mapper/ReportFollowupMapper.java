@@ -9,6 +9,14 @@ import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
 
+/**
+ * 家长报告回执 Mapper。
+ *
+ * <p>三个 upsert 都依赖表上 (student_id, period_key, subject) 的唯一键做 ON DUPLICATE KEY UPDATE，
+ * 属于「写覆盖」语义：传参里未包含的列不会被清空，但 tenant_id、ip_hash、update_time 每次都会被刷新。
+ * tenant_id 由入参显式写入而非依赖租户拦截器，调用方必须填好 row.tenantId，否则会写成空值。
+ * 该表无逻辑删除列，也无租户拦截器兜底，所有按学生的查询需调用方自行确认学生归属。</p>
+ */
 @Mapper
 public interface ReportFollowupMapper extends BaseMapper<ReportFollowup> {
 
@@ -62,6 +70,12 @@ public interface ReportFollowupMapper extends BaseMapper<ReportFollowup> {
             """)
     int upsertReview(ReportFollowup row);
 
+    /**
+     * 按唯一键精确取一行回执，用于组装「上一次约定/回顾」的对照数据。
+     *
+     * @param subject 学科筛选取值，全科用空串（不是 null），否则命中不了唯一键
+     * @return 不存在的周期返回 null，调用方需判空
+     */
     @Select("""
             SELECT * FROM t_report_followup
             WHERE student_id = #{studentId} AND period_key = #{periodKey} AND subject = #{subject}

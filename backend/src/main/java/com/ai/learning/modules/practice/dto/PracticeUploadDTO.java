@@ -11,6 +11,10 @@ import java.util.List;
 
 /**
  * 练习上传请求体
+ *
+ * <p>用于 multipart/form-data 一次性提交试卷图与答题卡图：paperFiles 必填（至少一页），
+ * answerFiles 可选。assignmentId 非空表示这次练习属于某个班级作业，后续会回写作业完成情况；
+ * 文件本身不在此处落库，由 controller 交给上传处理器决定存储路径。</p>
  */
 @Data
 public class PracticeUploadDTO {

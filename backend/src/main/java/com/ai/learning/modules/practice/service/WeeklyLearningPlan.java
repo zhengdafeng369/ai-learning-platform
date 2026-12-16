@@ -18,6 +18,16 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 周学习计划生成与读取：把周报告的统计结果交给文本模型，产出未来一周 1–3 条可执行任务。
+ *
+ * <p>成本与缓存：生成会调用外部模型（计费）并占用机构 AI 额度，结果按「学生 + 周 + 学科 + 报告内容摘要」
+ * 缓存在 Redis 中，同一份报告重复请求不会重复调用模型；读取模式（generate = false）只返回已有计划或推导视图，
+ * 绝不写库、不调模型。提示词中明确禁止对学生下结论、与其他学生比较或编造知识点，
+ * 修改提示词等于改变产品口径，需谨慎。</p>
+ *
+ * <p>依赖：学科需在开放列表内；统计口径全部来自 WeeklyStudyReport，本类不做任何统计计算。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j

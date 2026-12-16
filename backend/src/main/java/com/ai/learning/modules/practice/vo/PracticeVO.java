@@ -6,6 +6,13 @@ package com.ai.learning.modules.practice.vo;
   import lombok.Data;
   import java.time.LocalDateTime;
 
+  /**
+   * 练习列表/详情展示对象，在学生端与教师端通用。
+   *
+   * <p>派生字段含义：manageable 表示当前登录者是否有权批改该练习（教师/管理员口径），
+   * similarWritten 表示是否已生成手写相似题，onlineReference 仅在有在线参考卷时下发（否则从 JSON 省略）。
+   * id 用字符串序列化，前端不要按数字解析。批改中（status = 1）时分数类字段可能为空。</p>
+   */
   @Data
   @Schema(description = "用户练习表，存储用户上传的试卷和答题卡信息VO")
   public class PracticeVO {

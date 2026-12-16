@@ -29,6 +29,17 @@ class PracticeCropFiles {
     @Value("${practice.crop-root:${PRACTICE_CROP_ROOT:../ocr-service/outputs/crops}}")
     private String cropRoot;
 
+    /**
+     * 读取切片图片。安全约束：只允许访问 cropRoot 目录内的 .png/.jpg/.jpeg 普通文件，
+     * 相对路径按「批次目录/文件名」最后两级解析，并在 toRealPath 后再次校验是否仍在根目录下，
+     * 防止路径穿越；任何异常都转成 404，不向调用方暴露文件系统信息。
+     *
+     * <p>可读条件：当前账号可读该练习，且练习已结束（status 为 2 或 3）并有 finishTime，
+     * 批改中不返回图片以保证前后端看到的是同一版切片。响应带 no-store，不做客户端缓存。</p>
+     *
+     * @param figureIndex 为 null 取题目主切片，非 null 取第 figureIndex 张配图
+     * @return 200 + 图片流，或 404（无权、未结束、路径非法、文件不存在）
+     */
     ResponseEntity<Resource> crop(Long practiceId, Long questionId, Integer figureIndex) {
         Practice practice = practiceService.getById(practiceId);
         if (!access.canRead(access.current(), practice)

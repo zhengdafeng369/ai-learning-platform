@@ -7,6 +7,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
+/**
+ * 参数化模板题生成器：按题目种类（kind）与序号（index）确定性地生成题干、选项与答案，
+ * 不依赖数据库、Spring 与模型，因此可在任何线程安全调用。
+ *
+ * <p>边界：模板题面向「同类题」场景，只覆盖有限题型（三角形、幂运算、统计比较、平行四边形证明等），
+ * 生成结果不含标准答案之外的讲解推导，也不能作为题库的已校验题源；
+ * 需要讲评时应调用 AI 或已审核题库。删除/重排 kind 会改变历史题目的对应关系，需保持兼容。
+ */
 public final class SimilarExerciseTemplates {
     private SimilarExerciseTemplates() {}
 

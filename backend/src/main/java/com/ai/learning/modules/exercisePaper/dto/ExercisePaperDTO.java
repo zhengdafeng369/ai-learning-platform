@@ -6,6 +6,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 练习卷新增/编辑入参。
+ *
+ * <p>不含 id、租户、时间戳与 deleted，这些由服务端写入；score 与 completedTime 属于作答后回填字段，
+ * 由批改链路更新，前端不应在创建时提交。</p>
+ */
 @Data
 @Schema(description = "系统生成的练习题或测试卷，可针对学生薄弱点自动出题DTO")
 public class ExercisePaperDTO {

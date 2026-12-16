@@ -24,6 +24,19 @@ class PracticeResultAssembler {
     private final ManualGrading manualGrading;
     private final SimilarWrittenReview writtenReview;
 
+    /**
+     * 在基础批改结果上补齐前端展示所需的派生字段，并做按角色的信息降级。
+     *
+     * <p>字段语义：manageable 表示当前账号可管理该练习（已生成相似题时为 false）；
+     * canManualGrade 表示可进入人工批改；rerunFailed 表示 status = 3 可重跑；
+     * gradingFailure 是脱敏后的失败原因（所有角色可见）；ocrDiagnostic 只对平台与机构管理员下发；
+     * reflection 类的 gradingIssues 只在平台账号且存在待核题时生成；识别反馈字段只对有管理权限的账号填充。</p>
+     *
+     * <p>副作用：只读若干查询，不写库、不触发批改；practice 为 null 时返回基础结果或 null（由 practiceService 决定）。</p>
+     *
+     * @param practiceId 练习 ID
+     * @param practice   已由调用方做好权限校验的练习实体，避免重复查询
+     */
     ExamResultVO assemble(Long practiceId, Practice practice) {
         ExamResultVO result = practiceService.getResultDetail(practiceId);
         if (result != null) {

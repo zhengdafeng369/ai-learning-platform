@@ -21,6 +21,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * 组卷时的 AI 兜底出题：题库与模板都补不到题位时，按题位批量调用文本模型原创。
+ *
+ * <p>并发与预算：内部固定 4 线程 + 24 容量队列，每次组卷最多 5 题一批并行提交，
+ * 总预算 4 分钟，超时只保留已完成批次（缺失题位由上层标记为 MISSING，不抛异常）。
+ * 入口限流 assembly-ai-preview（8 次 / 60 秒），超限直接返回空结果而不是阻塞。
+ * 队列满时丢弃剩余批次；线程间显式传递并清理 MDC，避免日志串请求。</p>
+ *
+ * <p>生成结果只做结构与口径校验（题干不得引用图片、选项必须四个互异且含答案等），
+ * 通过后仍需人工审核才能进入题库，本类不写库。</p>
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -37,6 +48,18 @@ class AssemblyAiQuestions {
 
     record Candidate(int id, String stem, String answer, String explanation, List<String> choices) {}
 
+    /**
+     * 为给定题位生成题目。
+     *
+     * <p>副作用：会调用外部模型（计费）并写日志；结果不回写 excluded 之外的任何状态。
+     * 第一轮未补齐的题位会在预算内再试一次，仍失败则保持缺席。</p>
+     *
+     * @param user     当前账号 ID，仅用于限流维度
+     * @param slots    待补题位，id 必须唯一
+     * @param excluded 已被占用的题干（用于去重），会被就地追加新生成题干
+     * @param subject  学段学科编码，用于取学科提示词并回填题目学科
+     * @return 题位 id → 题目；未生成的题位不在 Map 中（可能为限流、超时或校验未通过）
+     */
     Map<Integer, SimilarExerciseTemplates.Exercise> generate(String user, List<AssemblyPreview.Slot> slots, Set<String> excluded, String subject) {
         try {
             limits.check("assembly-ai-preview", user, 8, 60);

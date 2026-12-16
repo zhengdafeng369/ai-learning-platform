@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 
+/**
+ * 题目新增/编辑入参。
+ *
+ * <p>只包含可编辑的业务字段：租户、软删除标记、创建更新时间一律由服务端写入，禁止由请求带入。
+ * examActivityId 与 QuestionQuery 一致，练习场景下传入的是练习 ID。</p>
+ */
 @Data
 @Schema(description = "题目表，每个题目关联一个知识点（后续可扩展多知识点）DTO")
 public class QuestionDTO {

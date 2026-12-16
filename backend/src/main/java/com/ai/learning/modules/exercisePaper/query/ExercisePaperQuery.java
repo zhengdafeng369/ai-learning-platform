@@ -7,6 +7,12 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+/**
+ * 练习卷查询入参，分页与排序参数继承自 BaseQuery。
+ *
+ * <p>这里的字段都作为等值过滤条件使用；studentId 同时承载学生与班级两种语义，
+ * 查询班级共用卷时必须传班级 ID，否则会按学生维度漏查。</p>
+ */
 @Data
 @Schema(description = "系统生成的练习题或测试卷，可针对学生薄弱点自动出题查询对象")
 public class ExercisePaperQuery extends BaseQuery {

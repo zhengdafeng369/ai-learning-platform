@@ -34,6 +34,10 @@ import java.util.List;
  * 用户练习表，存储用户上传的试卷和答题卡信息 服务实现类
  * </p>
  *
+ * <p>实现要点：练习与题目按 exam_activity_id = practice.id 关联；本类负责练习主表与图片明细的落库、
+ * 删除时的物理文件清理（提交后异步删，避免误删未提交数据），以及把题目 + 作答拼装成 ExamResultVO。
+ * 权限校验不在这里做，调用方需先用 PracticeAccess 判权。</p>
+ *
  * @author ph
  * @since 2026-05-19
  */
@@ -112,6 +116,18 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
 
 
     // ========================== 获取批改结果详情 ==========================
+    /**
+     * 取批改结果详情。
+     *
+     * <p>返回条件：练习处于已完成（2）、失败（3）、处理中（1），或存在待确认的识别反馈；
+     * 否则返回 null（尚未开始时前端应展示上传状态）。处理中也返回已产出的部分结果以便展示进度。
+     *
+     * <p>统计口径：总分优先用库里的 total_score，缺失且各题都有分值时才按题累加；
+     * 正确率 = 判对题数 / 已判定题数（correct/wrong/blank 或历史 is_correct 非空），
+     * 未判定的题不计入分母，分母为 0 时返回 null 而不是 0。题干类文本统一做乱码修复。</p>
+     *
+     * @return 结果视图，练习不存在或尚未开始批改时返回 null
+     */
     @Override
     public ExamResultVO getResultDetail(Long practiceId) {
         Practice practice = getById(practiceId);
@@ -225,6 +241,13 @@ public class PracticeServiceImpl extends ServiceImpl<PracticeMapper, Practice> i
     }
 
     // ========================== 删除练习（级联删除图片及物理文件） ==========================
+    /**
+     * 删除练习与图片记录，并在事务提交后删除磁盘文件。
+     *
+     * <p>注意：物理删除文件放在 afterCommit 中执行，事务回滚时不会误删；文件删除失败只记 warn，
+     * 不会让业务失败（可能残留孤儿文件）。仅删除图片与练习主表，题目/作答等派生数据由
+     * PracticeOperations.delete 负责，单独调用本方法会留下孤儿数据。</p>
+     */
     @Override
     @Transactional
     public void deletePracticeWithImages(Long practiceId) {

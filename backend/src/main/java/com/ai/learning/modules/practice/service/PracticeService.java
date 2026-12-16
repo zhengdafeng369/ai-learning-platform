@@ -18,10 +18,28 @@ public interface PracticeService extends IService<Practice> {
 
 //    void startMarking(Long practiceId, String studentCode);
 
+    /**
+     * 取练习的批改结果详情（题目、得分、知识点掌握情况），用于结果页与报告。
+     *
+     * @param practiceId 练习 ID，必须属于当前租户/当前用户，越权 ID 应返回空或业务异常
+     * @return 结果视图；练习尚未批改完成时不保证含题目明细
+     */
     ExamResultVO getResultDetail(Long practiceId);
 
+    /**
+     * 取单题的切片图路径，供前端展示原题图片。
+     *
+     * @param practiceId 练习 ID
+     * @param questionId 题目 ID
+     * @return 相对路径，题目不属该练习时返回 null
+     */
     String getQuestionCropPath(Long practiceId, Long questionId);
 
+    /**
+     * 取单题第 index 张配图的路径。
+     *
+     * @param index 配图序号，从 0 开始，超出范围返回 null
+     */
     String getQuestionFigurePath(Long practiceId, Long questionId, int index);
 
     /**

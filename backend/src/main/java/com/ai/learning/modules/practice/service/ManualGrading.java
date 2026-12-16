@@ -28,6 +28,17 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.regex.Pattern;
 
+/**
+ * 人工批改：为教师提供原图页与分页视图，并在教师提交判定后覆盖单题得分、重算整卷结果。
+ *
+ * <p>写操作与影响：submit 会在事务内更新该题的作答记录与判定状态、同步题目分值/题干（可覆盖 OCR 结果）、
+ * 重算练习得分与总分，并记录人工审核来源（t_practice_grading_source），因此会改变报告与错题集的口径。
+ * 权限同时受 PracticeAccess（数据范围）与 FeaturePermissions（功能权限）约束；
+ * 已生成手写相似题的练习不允许再人工批改（与重跑互斥），调用方需把业务异常提示给用户。</p>
+ *
+ * <p>一致性约束：题目与作答分别按 practice + question 定位，提交时校验分值不超过题目满分；
+ * 文本类字段在入库前做规范化处理，避免同一答案因空格/全半角差异被判成不同。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class ManualGrading {

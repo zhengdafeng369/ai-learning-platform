@@ -23,6 +23,18 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 教师题库与收藏题：把「学生批改卷中的题」「拍照识别的题」「智能组卷生成的题」统一收藏起来，
+ * 再分配给班级学生或用于组卷。
+ *
+ * <p>角色与租户：每个方法都通过 {@link ClassPaperAssignments#actor(String)} 以 TEACHER 身份取教师与租户，
+ * 所有 SQL 显式带 tenant_id + teacher_id，不依赖租户拦截器。收藏同一道学生卷原题是幂等的：
+ * 按 sourcePracticeId + sourceQuestionId 先去重再插入（配合 FOR UPDATE），重复调用返回同一个收藏 ID。</p>
+ *
+ * <p>外部依赖与成本：拍照识题会调用视觉模型（拍照题走 PackageBenefits.Feature.RECOGNITION 套餐额度、
+ * 机构 AI 请求额度并写成本流水），同时受限流 teacher-question-photo（6 次 / 300 秒）约束，
+ * 因此不要在循环里批量调用，失败提示统一转成业务异常。</p>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -47,6 +59,9 @@ public class TeacherQuestionBank {
             "(?m)^\\s*【选项】([A-D])[.．、:：]\\s*");
     private static final List<String> TYPES = List.of("选择题", "填空题", "解答题");
 
+    /**
+     * 当前教师的全部收藏题，按收藏 ID 倒序。
+     */
     public List<Favorite> list() {
         var teacher = papers.actor("TEACHER");
         return db.query("""
@@ -99,10 +114,19 @@ public class TeacherQuestionBank {
     private final com.ai.learning.modules.billing.PackageUsage packageUsage;
     private final com.ai.learning.modules.tenant.service.InstitutionCapacity capacity;
 
+    /**
+     * 单题拍照识别：一张照片只识别一道题，返回 {type, stem, choices, answer, needsFigure, subject}。
+     *
+     * <p>成本与限流见类注释；学科需在开放列表内。识别服务不可用时抛「照片识题服务暂不可用」，
+     * 模型输出不合法时抛「未能识别清晰题目」，两种情况都不会写入收藏。</p>
+     */
     public JsonNode recognize(MultipartFile photo, String subject) {
         return recognize(photo, subject, false);
     }
 
+    /**
+     * 多题拍照识别：同一张照片按版面顺序返回题目数组（1–30 道），识别失败策略同上。
+     */
     public JsonNode recognizeMany(MultipartFile photo, String subject) {
         return recognize(photo, subject, true);
     }
@@ -175,6 +199,12 @@ public class TeacherQuestionBank {
         return result;
     }
 
+    /**
+     * 批量收藏拍照识别的题目（一次 1–180 条），整批在事务内完成，任一条失败全部回滚。
+     * source 必须为 PHOTO，其它来源请逐条调用 {@link #save(Long, Save)}。
+     *
+     * @return 与入参顺序一致的收藏 ID 列表
+     */
     @org.springframework.transaction.annotation.Transactional
     public List<String> savePhotoSelection(List<Save> commands) {
         if (commands == null || commands.isEmpty() || commands.size() > 180)
@@ -184,6 +214,12 @@ public class TeacherQuestionBank {
         return commands.stream().map(command -> save(null, command)).toList();
     }
 
+    /**
+     * 校验并规范化教师上传的题图，返回可直接嵌入试卷的 data URI 与像素尺寸。
+     *
+     * <p>约束：只接受 JPEG，且宽高均不超过 3200、编码后不超过 500KB，否则抛业务异常要求裁剪重传；
+     * 该方法会真正解码图片校验尺寸，不是简单的类型判断。
+     */
     public Figure prepareFigure(MultipartFile photo) {
         papers.actor("TEACHER");
         return figure(PracticePhoto.encode(photo));
@@ -216,6 +252,16 @@ public class TeacherQuestionBank {
         throw new BusinessException("题图格式无效，请重新上传");
     }
 
+    /**
+     * 新增（favoriteId 为 null）或更新一条收藏题。
+     *
+     * <p>校验：分类 1–60 字、标签最多 10 个且每个 1–30 字、题型必须是选择题/填空题/解答题、
+     * 题干不超过 8000 字、选项不超过 4 个且单项不超过 1000 字、答案不超过 4000 字。
+     * 更新时来源类型与来源标签沿用原记录（不允许改来源），并保留原有的 sourcePracticeId/sourceQuestionId。</p>
+     *
+     * @return 收藏 ID（新增或更新后的）
+     * @throws BusinessException 收藏不存在、来源不合法或字段超限
+     */
     @org.springframework.transaction.annotation.Transactional
     public String save(Long favoriteId, Save command) {
         var teacher = papers.actor("TEACHER");
@@ -289,6 +335,10 @@ public class TeacherQuestionBank {
         return Long.toString(id);
     }
 
+    /**
+     * 删除一条收藏题（物理删除，条件带租户与教师，越权删除会因影响行数为 0 而抛业务异常）。
+     * 注意：已用该题分配的作业不会受影响，草稿里保存的是题目副本。
+     */
     public void remove(long favoriteId) {
         var teacher = papers.actor("TEACHER");
         int removed = db.update("""

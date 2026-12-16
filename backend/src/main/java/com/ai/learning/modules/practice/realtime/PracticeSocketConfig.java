@@ -8,6 +8,12 @@ import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 
+/**
+ * 注册练习批改状态的 WebSocket 端点 /api/practice/events/stream。
+ *
+ * <p>只负责路由与跨域白名单（SecurityConfig.ALLOWED_ORIGINS），鉴权不在握手阶段完成，
+ * 而是由 PracticeStatusSocket 在收到首帧 token 消息时校验；跨域名单不要在此处放宽为 *。</p>
+ */
 @Configuration
 @EnableScheduling
 @EnableWebSocket

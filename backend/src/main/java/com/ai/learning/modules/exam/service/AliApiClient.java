@@ -14,6 +14,16 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 阿里云百炼（DashScope）视觉/文本模型客户端，兼容 OpenAI 的 /chat/completions 协议。
+ *
+ * <p>这是按调用次数计费的外部接口，每次调用都会在 finally 中通过 {@link AiCostOperations#call} 记账，
+ * 因此不允许在循环里无节制重试，也不要新增绕过成本记录的方法。API Key 与地址来自配置
+ * aliyah.dashscope.*，缺失时会在运行时以 401/连接失败暴露，不要写死在代码里。</p>
+ *
+ * <p>日志约定：拦截器只打印 call_id、方法、耗时与状态码，禁止在日志中输出 Authorization、
+ * 提示词或响应正文，避免泄露试题与学生作答内容。超时：连接 30s、读 120s、写 60s，文本接口额外收紧到 22s。</p>
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -31,6 +41,10 @@ public class AliApiClient {
     private final AiCostOperations costs;
     private OkHttpClient client;
 
+    /**
+     * 初始化 HTTP 客户端，注册只记录元数据的诊断拦截器。
+     * 由 Spring 在 Bean 构造后调用一次，不要在业务代码里重复调用，否则会导致客户端被替换。
+     */
     @PostConstruct
     public void init() {
         // 作用：使用 OkHttp 拦截器记录模型请求的生命周期。
@@ -59,6 +73,18 @@ public class AliApiClient {
 
     /**
      * 调用阿里云通义千问视觉模型（兼容OpenAI格式）
+     *
+     * <p>把试卷图与答题卡图按传入顺序拼进同一条 user 消息（先试卷后答题卡），提示词原样透传，
+     * temperature 固定 0.1、max_tokens 固定 4096，属于识别场景的稳定取值，不要随意调整。</p>
+     *
+     * @param model             模型名，为 null 或空串时回落到配置的默认视觉模型
+     * @param systemPrompt      系统提示词
+     * @param userPrompt        用户提示词
+     * @param paperBase64List   试卷图片的 base64（可带 data URI 前缀），无图时传空列表而非 null
+     * @param answerBase64List  答题卡图片的 base64，无图时传空列表而非 null
+     * @return 模型返回的首个 choice 的文本内容；choices 为空或结构不符时抛 NPE/索引越界
+     * @throws IllegalStateException 接口返回非 2xx
+     * @throws RuntimeException      IO 异常（网络中断、超时）
      */
     public String chatWithImages(String model,
                                  String systemPrompt,
@@ -134,10 +160,31 @@ public class AliApiClient {
         }
     }
 
+    /**
+     * 纯文本对话，使用默认 max_tokens = 1800，适用于学习计划、题目讲解等短文本场景。
+     *
+     * @param model        模型名，由调用方显式指定，不做默认回落
+     * @param systemPrompt 系统提示词
+     * @param input        用户输入
+     * @return 模型返回的文本内容
+     */
     public String chatText(String model, String systemPrompt, String input) {
         return chatText(model, systemPrompt, input, 1800);
     }
 
+    /**
+     * 纯文本对话，强制 response_format = json_object，调用方需保证提示词要求输出 JSON。
+     *
+     * <p>单次请求超时被显式收紧到 22 秒（同步接口的上游调用限制），因此本方法不适合生成大段内容；
+     * 调用计数在 finally 中上报，即使失败也会产生一次计费记录。</p>
+     *
+     * @param model        模型名，直接透传，不做默认回落（传 null 会被服务端拒绝）
+     * @param systemPrompt 系统提示词
+     * @param input        用户输入
+     * @param maxTokens    输出 token 上限
+     * @return 模型返回的 JSON 文本（字符串，未解析）
+     * @throws IllegalStateException 响应非 2xx、响应体为空或网络异常
+     */
     public String chatText(String model, String systemPrompt, String input, int maxTokens) {
         JSONObject payload = new JSONObject();
         payload.set("model", model);
@@ -170,6 +217,10 @@ public class AliApiClient {
     }
 
     // 构造图片部分（阿里云支持 image_url 和 base64）
+    /**
+     * 把 base64 图片包装成 OpenAI 兼容的 image_url 片段；已带 data: 前缀的原文返回，
+     * 否则按 image/jpeg 补全 MIME，因此非 JPEG 内容需要调用方自行传入完整 data URI。
+     */
     private JSONObject buildImagePart(String base64Image) {
         // 确保是完整的 data URI
         String url;

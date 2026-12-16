@@ -6,6 +6,18 @@ import com.ai.learning.framework.util.TextEncoding;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 练习批改任务的操作入口与诊断数据读取：重跑入队、单题识别反馈、停止批改、删除练习，
+ * 以及从 t_practice_grading_source 中解析原卷检索、OCR 诊断、人工修改等辅助信息。
+ *
+ * <p>副作用与代价（改动前必读）：enqueue 与 enqueueRecognitionFeedback 会占用机构 AI 请求额度
+ * （capacity.reserveAiRequest）与套餐重试额度（packageUsage.reserveGradingRetry），并在同一事务内把练习
+ * 状态重置为 0（待处理）；cancel 会释放预留额度并把状态置 3；delete 会物理删除题目/作答/关联索引，
+ * 且班级交卷记录存在时禁止删除。三者都先锁容量（capacity.lockForPractice），与上传路径保持同一加锁顺序。</p>
+ *
+ * <p>权限：SQL 内联了「平台账号 / 同租户 / 管理员 / 本人」的判断，返回 false 表示无权限或状态不允许，
+ * 不抛异常；调用方据此返回友好提示。</p>
+ */
 @Service
 @RequiredArgsConstructor
 public class PracticeOperations {
@@ -18,12 +30,22 @@ public class PracticeOperations {
     @org.springframework.beans.factory.annotation.Value("${practice.trust-local-upload-proxy:false}")
     private boolean trustLocalUploadProxy;
 
+    /**
+     * 记录考试时间（可为空，为空时什么也不做）。仅在上传登记后调用一次，属于附属信息，不参与状态机。
+     */
     public void recordExamTime(long practiceId, java.time.LocalDateTime examTime) {
         if (examTime != null) {
             db.update("UPDATE t_practice SET exam_time=? WHERE id=?", examTime, practiceId);
         }
     }
 
+    /**
+     * 记录上传来源 IP，用于风控与问题排查（只存字面量 IP，不存请求头原文）。
+     *
+     * <p>默认取 request.getRemoteAddr()；仅当开启 practice.trust-local-upload-proxy 且来源为本机时，
+     * 才信任 X-AiLearn-Upload-IP 头（该头只有在可信代理场景下才可启用，否则可被伪造）。
+     * 非合法 IP 字面量直接跳过，不写库。</p>
+     */
     public void recordUploadOrigin(long practiceId, javax.servlet.http.HttpServletRequest request) {
         String address = request.getRemoteAddr();
         if (trustLocalUploadProxy && java.util.Set.of("127.0.0.1", "::1", "0:0:0:0:0:0:0:1").contains(address)) {
@@ -49,6 +71,17 @@ public class PracticeOperations {
         }
     }
 
+    /**
+     * 把练习重新放回待批改队列（整卷重跑或单题重跑），成功返回 true。
+     *
+     * <p>准入条件全部在 UPDATE 的 WHERE 中一次判定：有权限（平台 / 同租户管理员 / 本人）、未删除、
+     * 当前状态为已完成或失败（2/3）、未生成手写相似题、单题重跑时该题切片存在。
+     * 通过后会清空 error_msg、重置 retry_count，并在同一事务里校验学科已开放、预占 AI 与套餐重试额度；
+     * 任一失败则整体回滚（状态不会变成 0）。</p>
+     *
+     * @param questionId 为空表示整卷重跑；非空为单题重跑
+     * @return false 表示无权限或状态不满足，调用方应提示而不是重试
+     */
     @Transactional
     public boolean enqueue(Long id, Long questionId, PracticeAccess.Account account) {
         Long tenant = capacity.lockForPractice(id);
@@ -77,6 +110,15 @@ public class PracticeOperations {
 
     public record OnlineReference(boolean found, String url) {}
 
+    /**
+     * 批量判断练习是否有「已核验的网上原卷」以及对应链接（仅平台账号使用）。
+     *
+     * <p>判定口径：只取最近一次 full_ocr 来源记录；某链接必须先出现过已成功抓取/解析的结果，
+     * 之后又标记为 paper_checked，且为无用户信息的 https 地址，才算找到；
+     * 其它链路一律视为未找到（Map 中仍会有该 practiceId 的 false 条目）。</p>
+     *
+     * @param ids 练习 ID 列表，空列表直接返回空 Map
+     */
     public java.util.Map<Long, OnlineReference> onlineReferences(java.util.List<Long> ids) {
         if (ids.isEmpty()) return java.util.Map.of();
         var statuses = new java.util.HashMap<Long, OnlineReference>();
@@ -119,6 +161,10 @@ public class PracticeOperations {
         }
     }
 
+    /**
+     * 取最近一次整卷 OCR 的逐题诊断文本（questionId → 诊断说明），只对平台与机构管理员下发。
+     * 无诊断的题目不出现在 Map 中。
+     */
     public java.util.Map<String, String> ocrDiagnostics(long practiceId) {
         var diagnostics = new java.util.HashMap<String, String>();
         db.query("""
@@ -133,6 +179,10 @@ public class PracticeOperations {
         return diagnostics;
     }
 
+    /**
+     * 取最近一次整卷 OCR 记录的「原始展示题干」（questionId → 文本，已做乱码修复），
+     * 用于人工改过题干后仍能展示识别原貌。
+     */
     public java.util.Map<String, String> originalDisplayContent(long practiceId) {
         var originals = new java.util.HashMap<String, String>();
         db.query("""
@@ -147,6 +197,12 @@ public class PracticeOperations {
         return originals;
     }
 
+    /**
+     * 取被人工修改过题干的题目 ID 集合。
+     *
+     * <p>口径：只统计识别源为 manual_review 且 content_edited = true，并且发生在最近一次整卷 OCR
+     * 或该题重跑之后的记录；更早的人工修改视为已被覆盖，不计入。</p>
+     */
     public java.util.Set<String> manuallyEditedQuestionIds(long practiceId) {
         return new java.util.HashSet<>(db.queryForList("""
                 SELECT DISTINCT CAST(s.question_id AS CHAR)
@@ -161,6 +217,10 @@ public class PracticeOperations {
 
     public record GradingIssue(String step, String reason) {}
 
+    /**
+     * 取最近一次整卷批改中与「参考答案补全」相关的检索事件（形如 source:outcome），
+     * 供结果页解释「为什么没有拿到标准答案」。
+     */
     public java.util.List<String> referenceSearchEvents(long practiceId) {
         return db.queryForList("""
                 SELECT DISTINCT CONCAT(j.source, ':', j.outcome)
@@ -173,6 +233,17 @@ public class PracticeOperations {
                 """, String.class, practiceId);
     }
 
+    /**
+     * 根据题目的判定状态与诊断信息，归纳出可展示的「为什么这道题没被判出来」问题列表。
+     *
+     * <p>只对未判分或未作答的题目生成条目；正常判分的题一律返回空列表。
+     * 条目按切题/题干识别、作答识别、原卷答案补全、批改依据四类归并，文案直接面向用户，
+     * 因此不要在此拼接堆栈或内部错误码。</p>
+     *
+     * @param referenceIssue 原卷检索结论（由调用方根据 referenceSearchEvents 生成），可为 null；
+     *                       为 null 时不会输出「原卷与答案补全」类问题
+     * @return 问题列表，可能为空
+     */
     public static java.util.List<GradingIssue> gradingIssues(
             com.ai.learning.modules.question.vo.QuestionVO question, String referenceIssue) {
         var issues = new java.util.ArrayList<GradingIssue>();
@@ -209,6 +280,10 @@ public class PracticeOperations {
         return issues;
     }
 
+    /**
+     * 取该练习每道题的识别反馈状态（版本、已尝试次数、是否处理中、结论）。
+     * 没有反馈记录的题目按「版本 1、0 次、未处理」返回，因此条目数与题目数一致。
+     */
     public java.util.List<RecognitionFeedback> recognitionFeedback(long practiceId) {
         return db.query("""
                 SELECT q.id, COALESCE(f.version,1), COALESCE(f.attempts,0), COALESCE(f.pending,FALSE), f.outcome
@@ -218,6 +293,17 @@ public class PracticeOperations {
                 rs.getBoolean(4), rs.getString(5)), practiceId);
     }
 
+    /**
+     * 就某个识别版本提交「识别有误」的反馈，把练习重新置为待批改并只重识别该题。
+     *
+     * <p>准入与幂等：练习必须未删除、状态为 2/3、未生成手写相似题；反馈行必须已存在、
+     * 指定版本号匹配、当前不在处理中且尝试次数小于 3 —— 任一不满足返回 false（重复提交安全，不会重复占额度）。
+     * 成功后在同一事务内：清空该题作答的得分与判定（标记为待确认）、删除复用索引与整卷 OCR 缓存、
+     * 重置练习状态与总分，并预占 AI 请求额度与套餐重试额度。</p>
+     *
+     * @param version 结果页展示的当前识别版本号，必须与库中一致，否则视为过期请求
+     * @return true 表示已受理，异步重新识别
+     */
     @Transactional
     public boolean enqueueRecognitionFeedback(long practiceId, long questionId, int version) {
         Long tenant = capacity.lockForPractice(practiceId);
@@ -258,6 +344,11 @@ public class PracticeOperations {
         return true;
     }
 
+    /**
+     * 停止批改：把待批改（0）或批改中（1）的练习置为失败（3），并释放套餐额度。
+     *
+     * @return false 表示无权限或当前状态不允许停止
+     */
     @Transactional
     public boolean cancel(Long id, PracticeAccess.Account account) {
         // 允许取消"待批改(0)"和"批改中(1)"的任务，统一标记为失败，前端即可脱离处理状态。
@@ -279,6 +370,15 @@ public class PracticeOperations {
         return true;
     }
 
+    /**
+     * 彻底删除练习及其派生数据（题目、作答、知识点关联、识别反馈、复用索引、OCR 缓存、图片记录）。
+     *
+     * <p>批改中的练习会先被停止（置 3 并释放额度）再删除；删除前对同一行加 FOR UPDATE，
+     * 与扫描器领取任务的加锁顺序一致，避免删除与批改并发。若该练习存在班级试卷交卷记录，
+     * 抛 BusinessException 拒绝删除（需保留交卷痕迹，改用整卷重跑）。
+     *
+     * @return false 表示无权限或练习不存在
+     */
     @Transactional
     public boolean delete(Long id, PracticeAccess.Account account) {
         // 批改中(status=1)的任务：先 cancel 停止批改，再继续删除流程
