@@ -1,23 +1,17 @@
 <script setup lang="ts">
 import AppPagination from '@/components/AppPagination.vue'
 import TeacherAvailabilityEditor from './TeacherAvailabilityEditor.vue'
-import { computed, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { usePermissionStore } from '@/stores/permission'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { planStudents, planPage, planTeacherOptions, planTeachers, scheduleUpdate } from '@/api/course'
-import type { CourseSchedule, PlanStudent, PlanTeacher } from '@/api/course'
-import { recordPage } from '@/api/classRecord'
-import { classGeneratePlan, classPage } from '@/api/student'
-import { useUserStore } from '@/stores/modules/user'
+import { usePlanQuery } from './composables/usePlanQuery'
+import { usePlanDetail } from './composables/usePlanDetail'
+import { usePlanOperations } from './composables/usePlanOperations'
+import {
+  actionLabels, attendanceLabels, operationColors, operationLabels, statusOf, statusOptions,
+  teacherClass, time, timeClass, today
+} from './composables/planShared'
 
-type Plan = Omit<CourseSchedule, 'id' | 'classId' | 'teacherId' | 'studentId' | 'planDate'> & {
-  id: string; classId?: string; teacherId?: string; studentId?: string; planDate: string
-}
-type Action = 'LEAVE' | 'RESCHEDULE' | 'CANCEL'
-type ClassOption = { id: string; className: string }
-
-const route = useRoute()
 const router = useRouter()
 const permissions = usePermissionStore()
 const canReturnToClass = computed(() => permissions.menuList.some(item =>
@@ -28,307 +22,18 @@ function returnToClass() {
   else void router.push({ name: 'EduClass' })
 }
 
-const user = useUserStore()
-const role = computed(() => user.userInfo?.role || localStorage.getItem('role') || '')
-const admin = computed(() => ['SUPER_ADMIN', 'ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN'].includes(role.value))
-const statusOptions = {
-  0: { label: '待上课', type: 'info' },
-  1: { label: '已签到', type: 'warning' },
-  2: { label: '已取消', type: 'danger' },
-  4: { label: '已完成', type: 'success' }
-} as const
-const actionLabels = { LEAVE: '登记或调整请假', RESCHEDULE: '调课', CANCEL: '取消课程' }
-const operationLabels: Record<string, string> = { ...actionLabels, LEAVE: '学生请假', START: '签到上课', COMPLETE: '确认下课' }
-const filters = reactive({ classId: '', teacherId: '', dateRange: null as [string, string] | null, status: undefined as number | undefined })
-const applied = ref({ ...filters })
-const classOptions = ref<ClassOption[]>([])
-const classesLoading = ref(false)
-const filterTeachers = ref<PlanTeacher[]>([])
-const filterTeachersLoading = ref(false)
-const pageNum = ref(1)
-const pageSize = ref(10)
-const rows = ref<Plan[]>([])
-const total = ref(0)
-const loading = ref(false)
-const failed = ref(false)
-const busy = ref(false)
-const detail = ref<Plan>()
-const detailVisible = ref(false)
-const roster = ref<PlanStudent[]>([])
-const rosterLoading = ref(false)
-const rosterFailed = ref(false)
-const enrolled = computed(() => roster.value.filter(student => student.enrolled))
-const onLeave = computed(() => roster.value.filter(student => student.onLeave))
-const latestLeave = computed(() => {
-  const ids = detail.value?.latestLeaveStudentIds
-  if (ids == null) return onLeave.value.length === 1 ? onLeave.value : []
-  const changed = new Set(ids.split(',').filter(Boolean))
-  return roster.value.filter(student => changed.has(student.id))
-})
-let detailSequence = 0
-const operationColors: Record<string, 'warning' | 'primary' | 'danger' | 'success'> = {
-  LEAVE: 'warning', RESCHEDULE: 'primary', CANCEL: 'danger', START: 'success', COMPLETE: 'success'
-}
-const recordPlan = ref<Plan>()
-const recordVisible = ref(false)
-const recordLoading = ref(false)
-const recordFailed = ref(false)
-const recordPageNum = ref(1)
-const recordTotal = ref(0)
-type Attendance = { id: string; studentName?: string; status: number; actualStartTime?: string; actualEndTime?: string }
-const attendance = ref<Attendance[]>([])
-const attendanceLabels: Record<number, string> = { 0: '待上课', 1: '已签到', 2: '已完成', 3: '已取消', 4: '学生请假', 5: '待调课或取消', 6: '缺勤' }
-let recordSequence = 0
-const selected = ref<Plan>()
-const action = ref<Action>('LEAVE')
-const actionVisible = ref(false)
-const optionsLoading = ref(false)
-const optionsFailed = ref(false)
-const teachers = ref<PlanTeacher[]>([])
-const students = ref<PlanStudent[]>([])
-const form = reactive({ reason: '', studentIds: [] as string[], planDate: '', startTime: '', endTime: '',
-  teacherId: '', classroom: '' })
-let listSequence = 0
-let classSequence = 0
-let optionSequence = 0
-
-const fromClass = computed(() => typeof route.query.classId === 'string' ? route.query.classId : '')
-const classLabel = computed(() => classOptions.value.find(item => item.id === applied.value.classId)?.className || '')
-const canGenerate = computed(() => admin.value && Boolean(applied.value.classId) && !applied.value.dateRange &&
-  !applied.value.teacherId && applied.value.status == null && !loading.value && !failed.value && total.value === 0)
-const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format()
-const time = (value: string) => value?.slice(0, 5) || '—'
-const timeClass = (row: Plan) => row.timeChanged || row.legacyAdjustment ? 'assignment-changed' : 'assignment-planned'
-const teacherClass = (row: Plan) => row.teacherChanged || row.legacyAdjustment ? 'assignment-changed' : undefined
-const statusOf = (value: number) => Number(value) === 3
-  ? { label: '待调课或取消', type: 'warning' as const }
-  : statusOptions[Number(value) as keyof typeof statusOptions] || { label: '未知', type: 'info' as const }
-
-async function searchClasses(keyword = '') {
-  if (!admin.value) return
-  const seq = ++classSequence
-  classesLoading.value = true
-  try {
-    const response = await classPage({ pageNum: 1, pageSize: 40, className: keyword.trim() || undefined })
-    if (seq !== classSequence) return
-    const selectedClass = classOptions.value.find(row => row.id === filters.classId)
-    const options: ClassOption[] = (response.data?.records || []).map((row: ClassOption) =>
-      ({ id: String(row.id), className: row.className }))
-    if (selectedClass && !options.some(row => row.id === selectedClass.id)) options.unshift(selectedClass)
-    classOptions.value = options
-  } catch { /* 请求层显示错误 */ }
-  finally { if (seq === classSequence) classesLoading.value = false }
-}
-
-async function loadFilterTeachers() {
-  if (!admin.value || filterTeachersLoading.value) return
-  filterTeachersLoading.value = true
-  try { filterTeachers.value = (await planTeacherOptions()).data || [] }
-  catch { filterTeachers.value = [] }
-  finally { filterTeachersLoading.value = false }
-}
-
-async function fetchPlans(background = false) {
-  const seq = ++listSequence
-  if (!background) loading.value = true
-  failed.value = false
-  try {
-    const response = await planPage({ pageNum: pageNum.value, pageSize: pageSize.value,
-      classId: applied.value.classId || undefined, teacherId: applied.value.teacherId || undefined,
-      status: applied.value.status,
-      startDate: applied.value.dateRange?.[0], endDate: applied.value.dateRange?.[1] })
-    if (seq !== listSequence) return
-    rows.value = (response.data?.records || []).flatMap(row => row.id == null || !row.planDate ? [] : [{
-      ...row, id: String(row.id), classId: row.classId == null ? undefined : String(row.classId),
-      teacherId: row.teacherId == null ? undefined : String(row.teacherId),
-      studentId: row.studentId == null ? undefined : String(row.studentId), planDate: row.planDate
-    }])
-    if (background && detailVisible.value && detail.value) {
-      const selected = rows.value.find(row => row.id === detail.value?.id)
-      if (selected && (selected.status !== detail.value.status || selected.operateTime !== detail.value.operateTime
-          || selected.leaveStudentIds !== detail.value.leaveStudentIds)) void showDetails(selected)
-    }
-    total.value = Number(response.data?.total) || 0
-    if (!rows.value.length && total.value > 0 && pageNum.value > 1) {
-      pageNum.value = Math.ceil(total.value / pageSize.value)
-      await fetchPlans()
-    }
-  } catch {
-    if (seq === listSequence) {
-      rows.value = []
-      total.value = 0
-      failed.value = true
-    }
-  } finally {
-    if (seq === listSequence) loading.value = false
-  }
-}
-
-function search() {
-  applied.value = { ...filters }
-  pageNum.value = 1
-  void fetchPlans()
-}
-function reset() {
-  Object.assign(filters, { classId: '', teacherId: '', dateRange: null, status: undefined })
-  search()
-}
-watch(() => route.name === 'EduPlan' ? fromClass.value : null, id => {
-  if (id == null) return
-  const name = typeof route.query.className === 'string' ? route.query.className : ''
-  if (id && name && !classOptions.value.some(row => row.id === id)) {
-    classOptions.value.unshift({ id, className: name })
-  }
-  Object.assign(filters, { classId: id, teacherId: '', dateRange: null, status: undefined })
-  search()
-  void searchClasses()
-  void loadFilterTeachers()
-}, { immediate: true })
-
-async function generatePlans() {
-  if (busy.value || !canGenerate.value) return
-  busy.value = true
-  try {
-    await ElMessageBox.confirm('根据该班级的日期范围和每周排课设置生成课程计划？', '生成课程计划')
-    await classGeneratePlan(applied.value.classId)
-    await fetchPlans()
-    if (total.value) ElMessage.success('课程计划已生成')
-    else if (!failed.value) ElMessage.info('该班级的排课模板没有匹配的未来课程日期')
-  } catch { /* 取消确认或请求失败 */ }
-  finally { busy.value = false }
-}
-
-async function openAction(row: Plan, operation: Action) {
-  const seq = ++optionSequence
-  selected.value = row
-  action.value = operation
-  students.value = []
-  teachers.value = []
-  optionsFailed.value = false
-  optionsLoading.value = operation !== 'CANCEL'
-  Object.assign(form, { reason: '', studentIds: [], planDate: row.planDate, startTime: time(row.startTime),
-    endTime: time(row.endTime), teacherId: row.teacherId || '', classroom: row.classroom || '' })
-  actionVisible.value = true
-  try {
-    if (operation === 'LEAVE') {
-      const response = await planStudents(row.id)
-      if (seq === optionSequence) {
-        students.value = (response.data || []).filter(item => item.enrolled)
-        form.studentIds = students.value.filter(item => item.onLeave).map(item => item.id)
-      }
-    }
-    if (operation === 'RESCHEDULE') {
-      const response = await planTeachers(row.id)
-      if (seq === optionSequence) {
-        teachers.value = response.data || []
-        if (row.teacherId && !teachers.value.some(item => item.id === row.teacherId)) form.teacherId = ''
-      }
-    }
-  } catch {
-    if (seq === optionSequence) optionsFailed.value = true
-  } finally {
-    if (seq === optionSequence) optionsLoading.value = false
-  }
-}
-
-async function submitAction() {
-  const row = selected.value
-  if (!row || busy.value || optionsLoading.value) return
-  const reason = form.reason.trim()
-  if (!reason) { ElMessage.warning('请填写操作原因'); return }
-  if (action.value === 'RESCHEDULE' && (!form.planDate || !form.startTime || !form.endTime ||
-      form.endTime <= form.startTime || !form.teacherId)) {
-    ElMessage.warning('请选择授课教师、日期和有效的上课时间')
-    return
-  }
-  if (action.value === 'RESCHEDULE' && form.planDate === row.planDate && form.startTime === time(row.startTime) &&
-      form.endTime === time(row.endTime) && form.teacherId === row.teacherId && form.classroom.trim() === (row.classroom || '')) {
-    ElMessage.warning('请至少修改一项课程安排')
-    return
-  }
-  busy.value = true
-  try {
-    await scheduleUpdate(row.id, { operateType: action.value, operateReason: reason,
-      ...(action.value === 'LEAVE' ? { leaveStudentIds: form.studentIds.join(','), replaceLeaveStudents: true } : {}),
-      ...(action.value === 'RESCHEDULE' ? { planDate: form.planDate, startTime: form.startTime,
-        endTime: form.endTime, teacherId: form.teacherId, classroom: form.classroom.trim() } : {}) })
-    actionVisible.value = false
-    ElMessage.success('操作已保存')
-    await fetchPlans()
-  } catch { /* 保留表单，便于修改冲突安排 */ }
-  finally { busy.value = false }
-}
-
-async function changeStatus(row: Plan, operation: 'START' | 'COMPLETE') {
-  if (busy.value) return
-  busy.value = true
-  const start = operation === 'START'
-  try {
-    await ElMessageBox.confirm(start ? '确认开始上课？签到后会生成本节课的上课记录。' : '确认本节课已结束？',
-      start ? '签到上课' : '确认下课')
-    await scheduleUpdate(row.id, { operateType: operation })
-    ElMessage.success(start ? '已签到并生成上课记录' : '课程已完成')
-    await fetchPlans()
-  } catch { /* 取消确认或请求失败 */ }
-  finally { busy.value = false }
-}
-
-async function showDetails(row: Plan) {
-  const seq = ++detailSequence
-  detail.value = row
-  roster.value = []
-  rosterFailed.value = false
-  rosterLoading.value = true
-  detailVisible.value = true
-  try {
-    const response = await planStudents(row.id)
-    if (seq === detailSequence) roster.value = response.data || []
-  } catch {
-    if (seq === detailSequence) rosterFailed.value = true
-  } finally {
-    if (seq === detailSequence) rosterLoading.value = false
-  }
-}
-
-async function loadRecords() {
-  if (!recordPlan.value) return
-  const seq = ++recordSequence
-  recordLoading.value = true
-  recordFailed.value = false
-  try {
-    const response = await recordPage({ scheduleId: recordPlan.value.id, pageNum: recordPageNum.value, pageSize: 10 })
-    if (seq !== recordSequence) return
-    attendance.value = response.data?.records || []
-    recordTotal.value = Number(response.data?.total) || 0
-  } catch {
-    if (seq === recordSequence) {
-      attendance.value = []
-      recordTotal.value = 0
-      recordFailed.value = true
-    }
-  } finally { if (seq === recordSequence) recordLoading.value = false }
-}
-
-function showRecords(row: Plan) {
-  recordPlan.value = row
-  recordPageNum.value = 1
-  attendance.value = []
-  recordTotal.value = 0
-  recordVisible.value = true
-  void loadRecords()
-}
-let refreshTimer: number | undefined
-function refreshVisiblePlans() {
-  if (route.name === 'EduPlan' && !document.hidden && !loading.value && !busy.value) void fetchPlans(true)
-}
-onActivated(() => {
-  window.addEventListener('focus', refreshVisiblePlans)
-  refreshTimer = window.setInterval(refreshVisiblePlans, 15000)
-})
-onDeactivated(() => {
-  window.clearInterval(refreshTimer)
-  window.removeEventListener('focus', refreshVisiblePlans)
-})
+const detailState = usePlanDetail()
+const {
+  role, admin, filters, classOptions, classesLoading, filterTeachers, filterTeachersLoading,
+  pageNum, pageSize, rows, total, loading, failed, busy, classLabel, canGenerate, fetchPlans,
+  searchClasses, search, reset, generatePlans
+} = usePlanQuery(detailState)
+const {
+  recordPlan, recordVisible, recordLoading, recordFailed, recordPageNum, recordTotal, attendance,
+  selected, action, actionVisible, optionsLoading, optionsFailed, teachers, students, form,
+  openAction, submitAction, changeStatus, loadRecords, showRecords
+} = usePlanOperations(busy, fetchPlans)
+const { detail, detailVisible, rosterLoading, rosterFailed, enrolled, onLeave, latestLeave, showDetails } = detailState
 </script>
 
 <template>

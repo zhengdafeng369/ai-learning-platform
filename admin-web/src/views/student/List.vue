@@ -1,119 +1,38 @@
 <script setup lang="ts">
 import { registrationSourceLabel } from '@/utils/registrationSource'
 import IndependentTeacherInvites from '@/components/IndependentTeacherInvites.vue'
-import { validMobile as validatePhone, validEmail as validateEmail, validIdCard as validateIdCard, validNewPassword, passwordHint, schoolGrades, schoolStages } from '@/utils/registration'
+import { schoolStages } from '@/utils/registration'
 import InstitutionAccountImport from '@/components/InstitutionAccountImport.vue'
 import AppPagination from '@/components/AppPagination.vue'
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
-import { computed, reactive, ref, onMounted, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  assignStudentTeacher, studentAdd, studentDelete, studentDetail, studentPage,
-  studentResetPassword, studentTeachers, studentUpdate, unassignStudentTeacher, type StudentInfo, type StudentTeacher
-} from '@/api/student'
-import { teacherPage, type TeacherInfo } from '@/api/teacher'
+import StudentDetailDialog from './components/StudentDetailDialog.vue'
+import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { studentDetail, type StudentInfo } from '@/api/student'
 import { useRouter } from 'vue-router'
-import { usePermissionStore } from '@/stores/permission'
-import { useUserStore } from '@/stores/modules/user'
-import { getTenantListApi } from '@/api/user'
+import { formatDate, getGenderLabel, getStatusTag, maskIdCard } from './composables/studentDisplay'
+import { useStudentList } from './composables/useStudentList'
+import { useStudentForm } from './composables/useStudentForm'
+import { useStudentAssignments } from './composables/useStudentAssignments'
 
-const userStore = useUserStore()
-const teacherWorkspace = computed(() => (userStore.userInfo?.role || userStore.userInfo?.userType) === 'TEACHER')
 const router = useRouter()
-const permissions = usePermissionStore()
-const canOpenStudentReport = computed(() => canManage.value || userStore.userInfo?.role === 'TEACHER')
-const canOpenProfile = computed(() => canOpenStudentReport.value && !permissions.effective.hiddenPages.includes('/report/student'))
-const canOpenParentReport = computed(() => canOpenStudentReport.value && !permissions.effective.hiddenPages.includes('/report/parent'))
-const isPlatform = () => userStore.userInfo?.role === 'SUPER_ADMIN'
-const canOpenGradingRecords = computed(() => isPlatform() && !permissions.effective.hiddenPages.includes('/exam/record'))
-const institutions = ref<{ id: string | number; tenantName: string }[]>([])
-async function loadInstitutions() {
-  if (isPlatform()) institutions.value = (await getTenantListApi()).data || []
-}
-const canManage = computed(() => ['SUPER_ADMIN', 'ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN'].includes(userStore.userInfo?.role || userStore.userInfo?.userType || ''))
-const assignmentStudent = ref<StudentInfo>()
-const assignmentsVisible = ref(false)
-const assignedTeachers = ref<StudentTeacher[]>([])
-const teacherOptions = ref<TeacherInfo[]>([])
-const teacherId = ref<string>()
-const loadingAssignments = ref(false)
-const searchingTeachers = ref(false)
-let searchGeneration = 0
-
-async function searchTeachers(query: string) {
-  const generation = ++searchGeneration
-  searchingTeachers.value = true
-  try {
-    const { data } = await teacherPage({ userName: query || undefined, status: 1, pageNum: 1, pageSize: 20 })
-    if (generation === searchGeneration) teacherOptions.value = data.records.filter(
-      teacher => !assignedTeachers.value.some(t => t.directlyAssigned && t.id === String(teacher.id))
-    )
-  } catch {
-    if (generation === searchGeneration) teacherOptions.value = []
-  } finally {
-    if (generation === searchGeneration) searchingTeachers.value = false
-  }
-}
-
-async function openAssignments(row: StudentInfo) {
-  assignmentStudent.value = row
-  teacherId.value = undefined
-  teacherOptions.value = []
-  assignedTeachers.value = []
-  assignmentsVisible.value = true
-  loadingAssignments.value = true
-  try {
-    assignedTeachers.value = (await studentTeachers(row.id)).data
-    await searchTeachers('')
-  } catch {
-    assignmentsVisible.value = false
-  } finally {
-    loadingAssignments.value = false
-  }
-}
-
-async function saveAssignment(remove?: StudentTeacher) {
-  const student = assignmentStudent.value
-  const selected = teacherId.value
-  if (!student || (!remove && selected === undefined)) return
-  loadingAssignments.value = true
-  try {
-    if (remove) await unassignStudentTeacher(student.id, remove.id)
-    else if (selected !== undefined) await assignStudentTeacher(student.id, selected)
-    assignedTeachers.value = (await studentTeachers(student.id)).data
-    teacherId.value = undefined
-    await searchTeachers('')
-    ElMessage.success(remove ? '已解除直接分配' : '已分配教师')
-  } catch {
-    // Request layer displays API errors.
-  } finally {
-    loadingAssignments.value = false
-  }
-}
-
-const loading = ref(false)
-const studentList = ref<StudentInfo[]>([])
-const total = ref(0)
-const pageNum = ref(1)
-const pageSize = ref(10)
-
-const searchForm = reactive({ userName: '', phone: '', idCard: '', grade: '', status: null as number | null })
-const gradeOptions = schoolGrades
-
-const dialogVisible = ref(false)
-const dialogTitle = ref('新增学生')
-const saving = ref(false)
-const formData = reactive({
-  id: null as string | null, tenantId: undefined as string | number | undefined,
-  userName: '', phone: '', email: '', password: '',
-  gender: 0, idCard: '', birthday: '', address: '',
-  grade: '', status: 1
-})
+const {
+  userStore, teacherWorkspace, canManage, canOpenProfile, canOpenParentReport, isPlatform, canOpenGradingRecords,
+  institutions, loadInstitutions, institutionName, loading, studentList, total, pageNum, pageSize,
+  searchForm, gradeOptions, fetchList, handleSearch, handleReset, handleDelete
+} = useStudentList()
+const {
+  dialogVisible, dialogTitle, saving, formData, handleIdCardInput, handleAdd, handleEdit, handleSubmit,
+  handleResetPassword
+} = useStudentForm({ isPlatform, loadInstitutions, refresh: fetchList })
+const {
+  assignmentStudent, assignmentsVisible, assignedTeachers, teacherOptions, teacherId, loadingAssignments,
+  searchingTeachers, searchTeachers, openAssignments, saveAssignment
+} = useStudentAssignments()
 
 const detailVisible = ref(false)
 const detailData = ref<StudentInfo | null>(null)
 const importVisible = ref(false)
-const institutionName = computed(() => userStore.userInfo?.tenantName || '当前登录机构')
 async function openImport() {
   try { await loadInstitutions(); importVisible.value = true }
   catch { /* 请求层显示错误 */ }
@@ -121,163 +40,6 @@ async function openImport() {
 function imported() {
   pageNum.value = 1
   void fetchList()
-}
-
-
-const handleIdCardInput = () => {
-  const id = formData.idCard
-  if (id.length === 18 && validateIdCard(id)) {
-    formData.gender = parseInt(id.charAt(16)) % 2 === 1 ? 1 : 2
-    formData.birthday = `${id.substring(6,10)}-${id.substring(10,12)}-${id.substring(12,14)}`
-  }
-}
-
-const fetchList = async () => {
-  loading.value = true
-  try {
-    const res = await studentPage({
-      pageNum: pageNum.value,
-      pageSize: pageSize.value,
-      userName: searchForm.userName || undefined,
-      phone: searchForm.phone || undefined,
-      idCard: searchForm.idCard || undefined,
-      grade: searchForm.grade || undefined,
-      status: searchForm.status ?? undefined
-    })
-    studentList.value = res.data?.records || []
-    total.value = Number(res.data?.total) || 0
-  } catch (error: any) {
-    ElMessage.error(error?.message || '加载数据失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-// 监听页码和每页条数变化，自动刷新
-watch([pageNum, pageSize], () => {
-  fetchList()
-})
-
-const handleSearch = () => {
-  pageNum.value = 1
-  fetchList()
-}
-
-const handleReset = () => {
-  Object.assign(searchForm, { userName: '', phone: '', idCard: '', grade: '', status: null })
-  pageNum.value = 1
-  fetchList()
-}
-
-const handleAdd = () => {
-  void loadInstitutions()
-  formData.tenantId = undefined
-  dialogTitle.value = '新增学生'
-  Object.assign(formData, {
-    id: null, userName: '', phone: '', email: '', password: '',
-    gender: 0, idCard: '', birthday: '', address: '',
-    grade: '', status: 1
-  })
-  dialogVisible.value = true
-}
-
-const handleEdit = async (row: StudentInfo) => {
-  dialogTitle.value = '编辑学生'
-  try {
-    const res = await studentDetail(row.id)
-    const d = res.data
-    Object.assign(formData, {
-      id: d.id,
-      userName: d.userName,
-      phone: d.phone,
-      email: d.email || '',
-      password: '',
-      gender: Number(d.gender),
-      idCard: d.idCard || '',
-      birthday: d.birthday || '',
-      address: d.address || '',
-      grade: d.grade || '',
-      status: Number(d.status)
-    })
-    dialogVisible.value = true
-  } catch (error) {
-    console.error(error)
-    ElMessage.error('获取学生信息失败')
-  }
-}
-
-const handleSubmit = async () => {
-  if (!formData.id && isPlatform() && !formData.tenantId) { ElMessage.warning('请选择机构'); return }
-  if (!formData.userName) { ElMessage.warning('请输入姓名'); return }
-  if (!validateIdCard(formData.idCard)) { ElMessage.warning('身份证号格式不正确'); return }
-  if (!formData.phone) { ElMessage.warning('请输入手机号'); return }
-  if (!validatePhone(formData.phone)) { ElMessage.warning('手机号格式不正确'); return }
-  if (formData.email && !validateEmail(formData.email)) { ElMessage.warning('邮箱格式不正确'); return }
-  if (!formData.id && !formData.password) { ElMessage.warning('请输入密码'); return }
-  if (!formData.id && !validNewPassword(formData.password)) { ElMessage.warning(passwordHint); return }
-
-  saving.value = true
-  try {
-    const submitData: any = {
-      id: formData.id || undefined, tenantId: formData.id ? undefined : formData.tenantId,
-      userName: formData.userName,
-      phone: formData.phone,
-      email: formData.email || undefined,
-      gender: formData.gender,
-      idCard: formData.idCard,
-      birthday: formData.birthday || undefined,
-      address: formData.address || undefined,
-      grade: formData.grade || undefined,
-      status: formData.status,
-      userType: 'INSTITUTION',
-      role: 'STUDENT'
-    }
-    if (formData.id) {
-      await studentUpdate(submitData)
-      ElMessage.success('修改成功')
-    } else {
-      submitData.password = formData.password
-      await studentAdd(submitData)
-      ElMessage.success('新增成功')
-    }
-    dialogVisible.value = false
-    // 刷新列表，保持在当前页
-    await fetchList()
-  } catch (error: any) {
-    ElMessage.error(error?.message || '操作失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-const handleDelete = (row: StudentInfo) => {
-  ElMessageBox.confirm(`确定删除「${row.userName}」？`, '确认', { type: 'warning' })
-      .then(async () => {
-        await studentDelete(row.id)
-        ElMessage.success('删除成功')
-        // 如果当前页没有数据了，回到上一页
-        if (studentList.value.length === 1 && pageNum.value > 1) {
-          pageNum.value--
-        } else {
-          await fetchList()
-        }
-      })
-      .catch(() => {})
-}
-
-const handleResetPassword = (row: StudentInfo) => {
-  ElMessageBox.prompt('新密码', '重置密码', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
-    inputType: 'password',
-    inputPlaceholder: '至少 12 个字符',
-    inputValidator: value => validNewPassword(value || '') || passwordHint
-  })
-      .then(async ({ value }) => {
-        await studentResetPassword(row.id, value || undefined)
-        ElMessage.success('重置成功')
-      })
-      .catch(() => {})
 }
 
 const handleDetail = async (row: StudentInfo) => {
@@ -289,28 +51,6 @@ const handleDetail = async (row: StudentInfo) => {
     console.error(error)
     ElMessage.error('获取详情失败')
   }
-}
-
-const getStatusTag = (s: number | string) => {
-  return Number(s) === 1
-      ? { text: '正常', type: 'success' as const }
-      : { text: '已禁用', type: 'danger' as const }
-}
-
-const getGenderLabel = (g: number | string) => {
-  const v = Number(g)
-  if (v === 1) return '男'
-  if (v === 2) return '女'
-  return '未知'
-}
-
-const maskIdCard = (id: string) => {
-  return id ? id.substring(0, 4) + '**********' + id.substring(14) : '-'
-}
-
-const formatDate = (date: string) => {
-  if (!date) return '-'
-  return date.replace('T', ' ').substring(0, 16)
 }
 
 onMounted(() => fetchList())
@@ -494,25 +234,7 @@ onMounted(() => fetchList())
       </template>
     </el-dialog>
 
-    <!-- 详情弹窗 -->
-    <el-dialog v-model="detailVisible" title="学生详情" width="min(520px, 94vw)" destroy-on-close>
-      <el-descriptions v-if="detailData" :column="2" border>
-        <el-descriptions-item label="姓名">{{ detailData.userName }}</el-descriptions-item>
-        <el-descriptions-item label="性别">{{ getGenderLabel(detailData.gender) }}</el-descriptions-item>
-        <el-descriptions-item v-if="canManage" label="身份证号">{{ detailData.idCard || '-' }}</el-descriptions-item>
-        <el-descriptions-item v-if="canManage" label="出生日期">{{ detailData.birthday || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="手机号">{{ detailData.phone }}</el-descriptions-item>
-        <el-descriptions-item label="注册来源">{{ registrationSourceLabel(detailData.registrationSource) }}</el-descriptions-item>
-        <el-descriptions-item label="邮箱">{{ detailData.email || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="年级">{{ detailData.grade || '-' }}</el-descriptions-item>
-        <el-descriptions-item v-if="canManage" label="地址">{{ detailData.address || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="加入时间">{{ formatDate(detailData.joinTime) }}</el-descriptions-item>
-        <el-descriptions-item label="最后登录">{{ formatDate(detailData.lastLoginTime) }}</el-descriptions-item>
-      </el-descriptions>
-      <template #footer>
-        <el-button @click="detailVisible = false">关闭</el-button>
-      </template>
-    </el-dialog>
+    <StudentDetailDialog v-model="detailVisible" :detail-data="detailData" :can-manage="canManage" />
 
     <el-dialog v-model="assignmentsVisible" :title="`分配教师 · ${assignmentStudent?.userName || ''}`" width="480px">
       <div v-loading="loadingAssignments">
