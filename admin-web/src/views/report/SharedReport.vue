@@ -1,149 +1,44 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import {
-  reportByCode, reportFollowup, reportFollowupHistory, sharedReport,
-  type FollowupResultCode, type ReportFollowupHistory, type ReportFollowupState, type WeeklyStudy,
-} from '@/api/exam'
+import { computed, onMounted } from 'vue'
 import { practiceSubjects } from '@/api/practiceSubjects'
-import StudyRadar from '@/components/StudyRadar.vue'
-import StudyTrend from '@/components/StudyTrend.vue'
-import { ElMessage } from 'element-plus'
-import { exportReportImage } from '@/utils/exportReportImage'
+import ReportHero from './components/ReportHero.vue'
+import ReportPerformanceSection from './components/ReportPerformanceSection.vue'
+import ReportTrendSection from './components/ReportTrendSection.vue'
+import ReportFocusCards from './components/ReportFocusCards.vue'
+import { useSharedReport } from './composables/useSharedReport'
+import { useSharedReportFollowup } from './composables/useSharedReportFollowup'
+import { useReportImageExport } from './composables/useReportImageExport'
+import {
+  accuracy, actionPointOf, actionScriptOf, baselineCellsOf, baselineConclusionOf,
+  parentTipsOf, prioritiesOf, weakPointsOf,
+} from './parentReportFormat'
 
-const route = useRoute()
 const subjectLabels: Record<string, string> = practiceSubjects
-const studentName = ref('')
-const period = ref('week')
-const report = ref<WeeklyStudy>()
-const loading = ref(true)
-const failed = ref('')
+const {
+  studentName, period, report, loading, failed, token, code, pdfUrl, periodLabel, periodShort, load,
+} = useSharedReport()
 
-const token = computed(() => typeof route.query.token === 'string' ? route.query.token : '')
-const code = computed(() => typeof route.query.code === 'string' ? route.query.code : '')
-const pdfUrl = computed(() => code.value
-  ? `/api/public/report/code/${code.value}/pdf`
-  : `/api/public/report/${token.value}/pdf`)
-const periodLabel = computed(() => ({ week: '周报', month: '月报', quarter: '季度报告' }[period.value] || '周报'))
-const periodShort = computed(() => ({ week: '周', month: '月', quarter: '季度' }[period.value] || '周'))
-const accuracy = (correct: number, total: number) => total ? `${Math.round(correct / total * 100)}%` : '—'
-const rateTone = (correct: number, total: number) => {
-  if (!total) return 'low'
-  const rate = correct / total * 100
-  return rate >= 80 ? 'good' : rate >= 60 ? 'mid' : 'low'
-}
 const hasResults = computed(() => Boolean(report.value?.current?.graded))
 const assessed = computed(() => (report.value?.current.graded || 0) + (report.value?.current.blank || 0))
 const currentRate = computed(() => accuracy(report.value?.current.correct || 0, assessed.value))
 const subjectRows = computed(() => (report.value?.subjectResults || [])
   .filter(row => (row.graded || 0) + (row.blank || 0) > 0))
-const radarAxes = computed(() => subjectRows.value
-  .map(row => ({ name: subjectLabels[row.subject] || row.subject,
-    rate: Math.round(row.correct / (row.graded + row.blank) * 100) }))
-  .filter(axis => Number.isFinite(axis.rate)))
-const difficultyRows = computed(() => (report.value?.difficultyResults || [])
-  .filter(row => row.level >= 1 && row.level <= 3 && (row.graded || 0) + (row.blank || 0) > 0)
-  .map(row => ({ level: row.level, label: ({ 1: '简单题', 2: '中等题', 3: '困难题' } as Record<number, string>)[row.level],
-    correct: row.correct, total: (row.graded || 0) + (row.blank || 0),
-    rate: accuracy(row.correct, (row.graded || 0) + (row.blank || 0)) })))
 const trendWeeks = computed(() => (report.value?.weeklyTrend || []).map(item => {
   const total = (item.graded || 0) + (item.blank || 0)
   return { label: item.from.slice(5), overall: total ? Math.round(item.correct / total * 100) : null, subject: null }
 }))
-/** 学科分层：后端只对白名单科目下发 levelProfile，缺失时整块不渲染。 */
-const levelNames: Record<string, string> = { weak: '基础薄弱', middle: '中等', advanced: '进阶', unknown: '样本不足' }
-const confidenceNames: Record<string, string> = { high: '高', medium: '中', low: '低' }
-const levelProfile = computed(() => {
-  const data = report.value?.levelProfile
-  if (!data) return null
-  const curveOf = (level: number) => {
-    const row = (data.difficultyCurve || []).find(item => item.level === level)
-    const rate = row ? Number(row.rate) : Number.NaN
-    const known = Number.isFinite(rate)
-    return { text: known ? `${Math.round(rate)}%` : '—', width: known ? `${Math.round(rate)}%` : '0%',
-      tone: !known ? 'low' : rate >= 80 ? 'good' : rate >= 60 ? 'mid' : 'low',
-      count: row ? `${row.correct}/${row.graded} 题` : '' }
-  }
-  const thresholds = data.thresholds
-  const stability = data.stability
-  const sample = data.sample
-  const detail = [
-    stability ? `稳定度：${stability.stable} 个知识点稳定 · ${stability.unstable} 个不稳定 · ${stability.insufficient} 个样本不足` : '',
-    sample ? `样本量：${sample.graded} 题有效作答` : '',
-  ].filter(Boolean).join('　')
-  const basis = '按简单题与中档题正确率分档，样本不足时不下结论'
-  return {
-    name: levelNames[data.level] || '样本不足',
-    confidence: confidenceNames[data.confidence] || '低',
-    easy: curveOf(1),
-    middle: curveOf(2),
-    detail,
-    note: thresholds
-      ? `${basis}；本学科判定线：简单题正确率低于 ${thresholds.weakRateBelow}% 记为基础薄弱，中档题正确率不低于 ${thresholds.advancedRateAtLeast}% 记为进阶。`
-      : `${basis}。`,
-  }
-})
 const causes = computed(() => (report.value?.causes || []).filter(cause => cause.current > 0)
   .sort((a, b) => b.current - a.current).slice(0, 5))
 /** 基线对比：与教师端同一块内容，班均不可用时标注样本不足。 */
-const baseline = computed(() => report.value?.baseline)
-const baselineCells = computed(() => {
-  const data = baseline.value
-  if (!data) return []
-  const percent = (value: number | null) => value == null ? '—' : `${value}%`
-  return [
-    { key: 'current', label: '本期', value: percent(data.currentRate), note: `本${periodShort.value}` },
-    { key: 'previous', label: '上期', value: percent(data.previousRate), note: `上一${periodShort.value}` },
-    { key: 'class', label: '班均', value: data.hasClassData ? percent(data.classRate) : '—',
-      note: data.hasClassData ? `${data.classSize ?? '—'} 人参与` : '样本不足' },
-    { key: 'target', label: '目标', value: percent(data.targetRate), note: '阶段目标' },
-  ]
-})
-const baselineConclusion = computed(() => {
-  const data = baseline.value
-  if (!data || data.currentRate == null) return ''
-  const target = data.targetRate == null ? ''
-    : data.targetRate <= data.currentRate ? '已达到阶段目标' : `距目标还差 ${data.targetRate - data.currentRate}pt`
-  if (!data.hasClassData || data.classRate == null) return target
-  const gap = data.currentRate - data.classRate
-  if (gap > 0) return target ? `高于班均 ${gap}pt，${target}` : `高于班均 ${gap}pt`
-  if (gap < 0) return `低于班均 ${-gap}pt，建议先看下方重点问题`
-  return target ? `与班均持平，${target}` : '与班均持平'
-})
-const weakPoints = computed(() => (report.value?.masteryPoints || []).filter(point =>
-  point.status === '未掌握' || point.status === '待巩固' || point.status === '遗忘'
-).sort((a, b) => (a.rate - b.rate) || (b.sampleCount - a.sampleCount)).slice(0, 3))
-const tips = computed(() => {
-  const items = ['先让孩子说出错在哪里，再查看标准答案，不直接代替完成。']
-  weakPoints.value.slice(0, 2).forEach(point => {
-    items.push(`围绕「${point.name}」，本周陪孩子复做 2 道同类题，并让孩子口述关键步骤。`)
-  })
-  if (items.length < 3) items.push('每次复习后记录是否能独立完成关键步骤。')
-  return items
-})
-const priorities = computed(() => (report.value?.points || []).filter(point => point.currentCount > point.currentCorrect)
-  .sort((a, b) => {
-    const tier = (name: string) => ({ 基础: 0, 进阶: 1, 拓展: 2 }[name] ?? 3)
-    return tier(a.tier) - tier(b.tier) || (b.currentCount - b.currentCorrect) - (a.currentCount - a.currentCorrect)
-  }).slice(0, 5))
+const baselineCells = computed(() => baselineCellsOf(report.value?.baseline, periodShort.value))
+const baselineConclusion = computed(() => baselineConclusionOf(report.value?.baseline))
+const weakPoints = computed(() => weakPointsOf(report.value))
+const priorities = computed(() => prioritiesOf(report.value))
+const tips = computed(() => parentTipsOf(weakPoints.value))
 /** 「今晚 15 分钟」行动卡：分享页无登录态，题目只作为文字列表展示。 */
-const actionPoint = computed(() => {
-  const weak = weakPoints.value[0]
-  if (weak) return { key: weak.id, name: weak.name, cause: weak.lastCause, evidence: weak.evidence || [] }
-  const priority = priorities.value[0]
-  if (priority) return { key: priority.id, name: priority.name, cause: '', evidence: priority.evidence || [] }
-  return null
-})
+const actionPoint = computed(() => actionPointOf(weakPoints.value, priorities.value))
 const actionQuestions = computed(() => (actionPoint.value?.evidence || []).slice(0, 3))
-const actionScript = computed(() => {
-  const point = actionPoint.value
-  if (!point) return ''
-  const cause = point.cause ? `重点看「${point.cause}」这类问题，` : ''
-  const practice = actionQuestions.value.length
-    ? `再独立做下面 ${actionQuestions.value.length} 道题。`
-    : '再独立做 2 道同类题。'
-  return `让孩子用自己的话说一遍「${point.name}」的解题步骤，${cause}${practice}`
-})
+const actionScript = computed(() => actionScriptOf(actionPoint.value, actionQuestions.value))
 const statusText = computed(() => {
   if (!hasResults.value) return `本${periodLabel.value.replace('报', '')}还没有足够的批改结果`
   const current = assessed.value ? (report.value?.current.correct || 0) / assessed.value : 0
@@ -157,155 +52,32 @@ const statusText = computed(() => {
 })
 function printReport() { window.print() }
 
-const sheetRef = ref<HTMLElement>()
-const exporting = ref(false)
-function nowText() {
-  const now = new Date()
-  const two = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}:${two(now.getMinutes())}`
-}
+const heroEyebrow = computed(() => `LEARNING REPORT · ${periodLabel.value}`)
+const heroSub = computed(() => {
+  const data = report.value
+  if (!data) return ''
+  return `${data.current.from} — ${data.current.to}　数据截至 ${data.latestAnswerDate || data.current.to}`
+})
+
 /** 保存长图：分享页没有教师态，二维码直接用当前地址，保持 code / token 不变。 */
-async function saveReportImage() {
-  const target = sheetRef.value
-  if (!target || exporting.value) return
-  exporting.value = true
-  try {
-    const cutoff = report.value?.latestAnswerDate
-    const generatedAt = nowText()
-    await exportReportImage({
-      target,
-      fileName: `报告_${studentName.value || '学生'}_${periodShort.value}.png`,
-      footer: {
-        title: `${studentName.value || '学生'} · ${periodLabel.value}`,
-        subtitle: cutoff ? `生成时间 ${generatedAt} · 数据截至 ${cutoff}` : `生成时间 ${generatedAt}`,
-        qrText: location.href,
-        hint: '扫码查看完整报告',
-      },
-    })
-  } catch {
-    ElMessage.error('长图生成失败，可改用打印 / PDF')
-  } finally { exporting.value = false }
-}
-
-/* ---------- 家长回执：已读、本周约定、周末回顾与历史 ---------- */
-/** 回执凭据：访问码优先，其次分享链接 token。 */
-const followupKind = computed<'code' | 'token'>(() => code.value ? 'code' : 'token')
-const followupCredential = computed(() => code.value || token.value)
-const followupState = ref<ReportFollowupState>()
-const draftLimit = 200
-const draft = ref('')
-const actionSubmitting = ref(false)
-const actionNotice = ref('')
-const actionError = ref('')
-const reviewChoices: { value: FollowupResultCode; label: string }[] = [
-  { value: 'done', label: '完成' },
-  { value: 'partial', label: '部分完成' },
-  { value: 'none', label: '未完成' },
-]
-const reviewResult = ref<FollowupResultCode | ''>('')
-const reviewText = ref('')
-const reviewSubmitting = ref(false)
-const reviewNotice = ref('')
-const reviewError = ref('')
-const historyOpen = ref(false)
-const historyLoading = ref(false)
-const historyError = ref('')
-const history = ref<ReportFollowupHistory>()
-const resultLabels: Record<string, string> = { done: '已完成', partial: '部分完成', none: '未完成' }
-const resultLabel = (value?: string | null) => (value && resultLabels[value]) || '未回顾'
-const resultTone = (value?: string | null) =>
-  value === 'done' || value === 'partial' || value === 'none' ? value : 'none'
-/** 预置约定文案：优先取最靠前的弱项知识点，没有弱项时退回通用说法。 */
-const quickPresets = computed(() => {
-  const name = (weakPoints.value[0] || priorities.value[0])?.name
-  return [
-    name ? `每天 2 道 ${name} 题` : '每天 2 道同类题',
-    '每天口述 1 个解题步骤',
-    '周末复做 2 道错题',
-  ]
-})
-/** 失败提示统一换算：限流单独说明，凭据失效沿用后端原话。 */
-function followupFailure(error: unknown) {
-  const status = (error as { response?: { status?: number } })?.response?.status
-  if (status === 429) return '操作过于频繁，请稍后再试'
-  const message = (error as { message?: string })?.message || ''
-  return message.includes('凭证') ? message : '提交失败，请稍后再试'
-}
-/** 静默上报已读：失败按未读处理，不提示也不影响报告渲染。 */
-async function markViewed() {
-  if (!followupCredential.value) return
-  try {
-    const { data } = await reportFollowup({
-      kind: followupKind.value, credential: followupCredential.value, event: 'view' }, { silent: true })
-    followupState.value = data
-  } catch { /* 已读上报失败不打扰家长 */ }
-}
-async function submitAction() {
-  const text = draft.value.trim()
-  if (!text || actionSubmitting.value) return
-  actionSubmitting.value = true
-  actionNotice.value = ''
-  actionError.value = ''
-  try {
-    const { data } = await reportFollowup({
-      kind: followupKind.value, credential: followupCredential.value, event: 'action', text })
-    followupState.value = data
-    actionNotice.value = '约定已提交，可修改后再次提交'
-  } catch (error) { actionError.value = followupFailure(error) }
-  finally { actionSubmitting.value = false }
-}
-async function submitReview() {
-  if (!reviewResult.value || reviewSubmitting.value) return
-  reviewSubmitting.value = true
-  reviewNotice.value = ''
-  reviewError.value = ''
-  try {
-    const { data } = await reportFollowup({
-      kind: followupKind.value, credential: followupCredential.value, event: 'review',
-      result: reviewResult.value, text: reviewText.value.trim() || undefined })
-    followupState.value = data
-    reviewNotice.value = '回顾已提交'
-  } catch (error) { reviewError.value = followupFailure(error) }
-  finally { reviewSubmitting.value = false }
-}
-/** 历史默认折叠，首次展开时才请求；失败后再次展开可重试。 */
-async function toggleHistory() {
-  historyOpen.value = !historyOpen.value
-  if (!historyOpen.value || history.value || historyLoading.value) return
-  historyLoading.value = true
-  historyError.value = ''
-  try {
-    const { data } = await reportFollowupHistory({
-      kind: followupKind.value, credential: followupCredential.value, limit: 8 })
-    history.value = data
-  } catch (error) { historyError.value = followupFailure(error) }
-  finally { historyLoading.value = false }
-}
-/** 已提交的回执回填输入框，方便家长在原有约定上修改。 */
-watch(followupState, state => {
-  if (state?.action?.text && !draft.value) draft.value = state.action.text
-  const reviewed = state?.review
-  if (reviewed && reviewResult.value === '') {
-    reviewResult.value = reviewed.result as FollowupResultCode
-    reviewText.value = reviewed.text || ''
-  }
+const { sheetRef, exporting, saveReportImage } = useReportImageExport({
+  fileName: () => `报告_${studentName.value || '学生'}_${periodShort.value}.png`,
+  title: () => `${studentName.value || '学生'} · ${periodLabel.value}`,
+  cutoff: () => report.value?.latestAnswerDate || undefined,
+  qrText: () => location.href,
 })
 
-onMounted(async () => {
-  if (!code.value && !token.value) {
-    failed.value = '链接缺少访问凭证，请联系老师重新分享。'; loading.value = false; return
-  }
-  try {
-    const { data } = code.value ? await reportByCode(code.value) : await sharedReport(token.value)
-    studentName.value = data.studentName
-    period.value = data.period || 'week'
-    report.value = data.report
-    if (code.value) localStorage.setItem('report-share-code', code.value)
-    else localStorage.setItem('report-share-last', token.value)
-    void markViewed()
-  } catch {
-    failed.value = code.value ? '访问码无效或已停用，请联系老师确认。' : '链接已失效或无权查看，请联系老师重新分享。'
-  } finally { loading.value = false }
+const {
+  followupState, draftLimit, draft, actionSubmitting, actionNotice, actionError,
+  reviewChoices, reviewResult, reviewText, reviewSubmitting, reviewNotice, reviewError,
+  historyOpen, historyLoading, historyError, history, resultLabel, resultTone, quickPresets,
+  markViewed, submitAction, submitReview, toggleHistory,
+} = useSharedReportFollowup({
+  code, token, pointName: () => (weakPoints.value[0] || priorities.value[0])?.name,
+})
+
+onMounted(() => {
+  void load(() => { void markViewed() })
 })
 </script>
 
@@ -323,23 +95,8 @@ onMounted(async () => {
     <el-alert v-if="failed" :title="failed" type="error" :closable="false" />
 
     <article v-if="report" ref="sheetRef" class="report-sheet">
-      <header class="report-hero">
-        <div class="hero-copy">
-          <span class="hero-eyebrow">LEARNING REPORT · {{ periodLabel }}</span>
-          <h1>{{ studentName || '学生' }}</h1>
-          <p class="hero-sub">{{ report.current.from }} — {{ report.current.to }}　数据截至 {{ report.latestAnswerDate || report.current.to }}</p>
-        </div>
-        <div class="hero-score">
-          <b>{{ currentRate }}</b>
-          <span>有效题正确率</span>
-        </div>
-        <div class="hero-strip">
-          <div><b>{{ report.current.papers }}</b><span>批改记录</span></div>
-          <div><b>{{ report.current.papersWithResults }}</b><span>含逐题结果</span></div>
-          <div><b>{{ assessed }}</b><span>纳入分析题数</span></div>
-          <div><b>{{ report.current.graded }}</b><span>已批改题数</span></div>
-        </div>
-      </header>
+      <ReportHero :report="report" :eyebrow="heroEyebrow" :title="studentName || '学生'"
+        :sub="heroSub" :rate="currentRate" />
 
       <section class="report-section">
         <div class="section-head"><span class="index">01</span><h2>学习结论</h2></div>
@@ -384,71 +141,10 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section class="report-section">
-        <div class="section-head"><span class="index">02</span><h2>学习表现</h2></div>
-        <div class="block baseline-block" v-if="baseline">
-          <h3>基线对比</h3>
-          <div class="baseline-grid">
-            <div v-for="cell in baselineCells" :key="cell.key" :class="['baseline-cell', { 'is-empty': cell.value === '—' }]">
-              <span class="baseline-label">{{ cell.label }}</span>
-              <b class="baseline-value">{{ cell.value }}</b>
-              <small class="baseline-note">{{ cell.note }}</small>
-            </div>
-          </div>
-          <p v-if="baselineConclusion" class="baseline-verdict">{{ baselineConclusion }}</p>
-        </div>
-        <div class="block" v-if="subjectRows.length">
-          <h3>各学科正确率</h3>
-          <div class="bar-list">
-            <div v-for="row in subjectRows" :key="row.subject" class="bar-row">
-              <span class="bar-name">{{ subjectLabels[row.subject] || row.subject }}</span>
-              <div class="bar-track"><i :class="rateTone(row.correct, row.graded + row.blank)" :style="{ width: accuracy(row.correct, row.graded + row.blank) }" /></div>
-              <b class="bar-value">{{ accuracy(row.correct, row.graded + row.blank) }}</b>
-              <small class="bar-count">{{ row.correct }}/{{ row.graded + row.blank }}</small>
-            </div>
-          </div>
-        </div>
-        <div class="block" v-if="radarAxes.length >= 3">
-          <h3>学科掌握雷达</h3>
-          <StudyRadar :axes="radarAxes" />
-        </div>
-        <div class="block" v-if="difficultyRows.length">
-          <h3>题目难度结构</h3>
-          <div class="bar-list">
-            <div v-for="row in difficultyRows" :key="row.level" class="bar-row">
-              <span class="bar-name">{{ row.label }}</span>
-              <div class="bar-track"><i :class="rateTone(row.correct, row.total)" :style="{ width: row.rate }" /></div>
-              <b class="bar-value">{{ row.rate }}</b>
-              <small class="bar-count">{{ row.correct }}/{{ row.total }}</small>
-            </div>
-          </div>
-        </div>
-        <div class="block level-profile" v-if="levelProfile">
-          <h3>学科分层</h3>
-          <p class="dimension-note">当前分层为<span class="tag">{{ levelProfile.name }}</span>，判定置信度{{ levelProfile.confidence }}。</p>
-          <div class="bar-list">
-            <div class="bar-row">
-              <span class="bar-name">简单题</span>
-              <div class="bar-track"><i :class="levelProfile.easy.tone" :style="{ width: levelProfile.easy.width }" /></div>
-              <b class="bar-value">{{ levelProfile.easy.text }}</b>
-              <small class="bar-count">{{ levelProfile.easy.count }}</small>
-            </div>
-            <div class="bar-row">
-              <span class="bar-name">中档题</span>
-              <div class="bar-track"><i :class="levelProfile.middle.tone" :style="{ width: levelProfile.middle.width }" /></div>
-              <b class="bar-value">{{ levelProfile.middle.text }}</b>
-              <small class="bar-count">{{ levelProfile.middle.count }}</small>
-            </div>
-          </div>
-          <p v-if="levelProfile.detail" class="dimension-note">{{ levelProfile.detail }}</p>
-          <p class="block-note">{{ levelProfile.note }}</p>
-        </div>
-      </section>
+      <ReportPerformanceSection :report="report" :subject-labels="subjectLabels" :subject-rows="subjectRows"
+        :baseline-cells="baselineCells" :baseline-conclusion="baselineConclusion" />
 
-      <section v-if="trendWeeks.some(week => week.overall != null)" class="report-section">
-        <div class="section-head"><span class="index">03</span><h2>近 8 周正确率趋势</h2></div>
-        <StudyTrend :weeks="trendWeeks" />
-      </section>
+      <ReportTrendSection :weeks="trendWeeks" />
 
       <section class="report-section">
         <div class="section-head"><span class="index">04</span><h2>诊断</h2></div>
@@ -463,25 +159,7 @@ onMounted(async () => {
 
       <section class="report-section">
         <div class="section-head"><span class="index">05</span><h2>重点与行动</h2></div>
-        <div class="block" v-if="weakPoints.length">
-          <h3>当前最需要关注的三个问题</h3>
-          <div class="focus-grid">
-            <article v-for="(point, index) in weakPoints" :key="point.id" class="focus-card">
-              <div class="focus-top">
-                <span class="focus-rank">{{ String(index + 1).padStart(2, '0') }}</span>
-                <span class="tag">{{ point.status }}</span>
-                <strong>{{ point.name }}</strong>
-                <small>{{ subjectLabels[point.subject] || point.subject }}</small>
-              </div>
-              <div class="focus-rate">
-                <b>{{ point.rate }}%</b>
-                <span>{{ point.recentCorrect }}/{{ point.recentCount }} 题</span>
-                <div class="bar-track"><i :class="rateTone(point.recentCorrect, point.recentCount)" :style="{ width: point.rate + '%' }" /></div>
-              </div>
-              <p>主要表现为{{ point.lastCause || '需要继续观察' }}。</p>
-            </article>
-          </div>
-        </div>
+        <ReportFocusCards :points="weakPoints" :subject-labels="subjectLabels" />
         <div class="block">
           <h3>家长可以这样配合</h3>
           <div class="plan-box">
