@@ -1,17 +1,45 @@
+/**
+ * 模板扫描弹窗的组合式函数模块。
+ *
+ * 职责：相机取景、自动找边（区域轮廓 / 直线纸边 / 字迹框三级回退）、透视矫正与光照增强、
+ * 多页连续收录与结果确认。
+ * 依赖：浏览器 mediaDevices 与 Canvas；图像算法来自同目录的 inkBounds / paperEdges /
+ * paperGeometry / scanImage，本模块不发起 HTTP 请求，扫描结果经 emit('scanned') 交给页面去上传。
+ * 生命周期：在 onBeforeUnmount 中调用 closeScanner，停止相机、清空定时器并撤销全部 ObjectURL；
+ * 若在弹窗内提前返回上一页，也应手动调用 closeScanner，否则相机与预览流会继续占用。
+ */
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { detectInkBounds } from './inkBounds'
 import { detectPaperEdges } from './paperEdges'
 import { createPaperStability, defaultCorners, detectPaper, distance, validPaper, visibleCameraCrop, type Corners } from './paperGeometry'
 import { captureCanvas, cleanPaperLighting, jpegFile, scannedPageWarnings, straightenPaper, rotateScan } from './scanImage'
 
+/**
+ * 扫描过程诊断采样：键是指标名，值是可直接序列化的读数。
+ * 常见键：stage（阶段标记）、detected（是否检测到边界）、contrast（明暗对比）、stable（稳定帧数）、
+ * camera / focus（镜头与对焦能力）、width / height（取景尺寸）、top（检出边界的前两个角点坐标）。
+ */
 export type ScannerDiagnostic = Record<string, string | number | boolean>
 
+/**
+ * 扫描器向上层抛出的事件签名。
+ * 具名函数类型而非对象形式，是为了让 emit 同时支持 scanned 与 diagnostic 两种重载。
+ */
 interface ScannerEmit {
+  /** 单页确认收录时抛出最终扫描图，调用方负责上传或转存。 */
   (event: 'scanned', file: File): void
+  /** 取景、找边、拍摄各阶段上报一条诊断采样，仅用于排障与埋点。 */
   (event: 'diagnostic', sample: ScannerDiagnostic): void
 }
 
-/** 相机取景、自动找边、扫描流水线与多页收录状态机；副作用在卸载时统一清理。 */
+/**
+ * 相机取景、自动找边、扫描流水线与多页收录状态机；副作用在卸载时统一清理。
+ * @param props capacity 为本次最多可收录的页数，同时决定默认是否连续扫描；
+ *   disabled 由页面用于禁用扫码入口，本函数内部不读取。
+ * @param emit scanned 在确认收录时按顺序逐页抛出；diagnostic 上报各阶段诊断采样。
+ * @returns 模板所需的全部状态与操作方法，成员含义见下方逐个声明处的注释。
+ * @example const scanner = useDocumentScanner({ capacity: 5 }, (event, payload) => handle(event, payload))
+ */
 export function useDocumentScanner(props: { disabled?: boolean; capacity: number }, emit: ScannerEmit) {
   let lastDiagnostic = 0
   let usingInkBounds = false
@@ -19,35 +47,62 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
   function diagnostic(sample: Record<string, string | number | boolean>) {
     emit('diagnostic', sample)
   }
+  /** 扫描弹层是否可见。 */
   const open = ref(false)
+  /** 相机预览用的 video 元素，由模板 ref 注入。 */
   const video = ref<HTMLVideoElement>()
+  /** 隐藏的拍照选择框（部分浏览器可直接调起原生相机）。 */
   const picker = ref<HTMLInputElement>()
+  /** 隐藏的相册选择框，用于从已有照片裁边校正。 */
   const gallery = ref<HTMLInputElement>()
+  /** 四角编辑容器，拖动时用它换算指针位置到 0~1 比例。 */
   const editor = ref<HTMLElement>()
+  /** 流程阶段：camera 取景 → trim 校正四角 → preview 结果预览 → review 多页确认。 */
   const stage = ref<'camera' | 'trim' | 'preview' | 'review'>('camera')
+  /** 相机画面是否已开始播放，未就绪时不显示快门与取景框。 */
   const cameraReady = ref(false)
+  /** 取景设置面板（自动快门、连续扫描、光照增强等）是否展开。 */
   const settingsOpen = ref(false)
+  /** 找边目标：整页，或摊开练习册的左 / 右半页。 */
   const pageTarget = ref<'whole' | 'left' | 'right'>('whole')
+  /** 拍摄、矫正或请求进行中；为真时禁用快门与四角编辑。 */
   const busy = ref(false)
+  /** 稳定帧达标后是否自动按快门。 */
   const automatic = ref(true)
+  /** 相机画面的宽高比，用于让取景框与视频等比对齐。 */
   const cameraRatio = ref(1)
+  /** 预览图是否铺满容器（否则按原始比例显示）。 */
   const fillPreview = ref(true)
+  /** 是否连续收录多页；页数为 1 时会被 openScanner 自动关掉。 */
   const continuous = ref(true)
+  /** 是否对矫正后的图做光照增强（去阴影）。 */
   const enhance = ref(true)
+  /** 已收录的页面及其预览 ObjectURL，确认时按顺序交给上层。 */
   const pages = ref<{ file: File; url: string }[]>([])
+  /** 本次最多收录页数，由 props.capacity 初始化。 */
   const pageLimit = ref(1)
+  /** 已收录一页、等待用户翻页的状态；为真时暂停自动快门并提示翻页。 */
   const waitingForNextPage = ref(false)
   let paperAbsentSince: number | null = null
   let lastTrackingDiagnostic = 0
   const corners = ref<Corners>(defaultCorners())
+  /** 自动检测出的纸边；相邻帧之间做平滑，画面里没有纸时为 null。 */
   const guide = ref<Corners | null>(null)
+  /** 相机取景阶段的四角编辑容器（点击锁定后编辑用）。 */
   const liveEditor = ref<HTMLElement>()
+  /** 用户锁定后的四角；锁定期内不再跟随检测结果，避免手抖导致框跳动。 */
   const heldGuide = ref<Corners | null>(null)
+  /** 取景层实际展示的四角：锁定值优先，否则用最近一次检测结果。 */
   const liveGuide = computed(() => heldGuide.value ?? guide.value)
+  /** 取景提示文案（对准、保持稳定、翻页等引导语）。 */
   const detectionHint = ref('')
+  /** 面向用户的错误信息，非空时在弹层内展示。 */
   const error = ref('')
+  /** 矫正后的结果图 ObjectURL，清空时负责撤销。 */
   const resultUrl = ref('')
+  /** 矫正前的原图 ObjectURL，用于让用户对照裁边。 */
   const sourceUrl = ref('')
+  /** 扫描质量提示（过暗、边缘被裁等），非空时不允许直接收录。 */
   const warnings = ref<string[]>([])
   let original: HTMLCanvasElement | undefined
   let result: File | undefined
@@ -56,9 +111,12 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
   let generation = 0
   const stability = createPaperStability()
 
+  /** 把四角换算成 CSS clip-path 多边形，模板据此裁出取景框。 */
   const polygon = (points: Corners) => `polygon(${points.map(p => `${p.x * 100}% ${p.y * 100}%`).join(',')})`
+  /** 当前页面是否满足相机的安全上下文要求（HTTPS 或本机地址），不满足时只能走选图路径。 */
   const secureCameraPage = window.isSecureContext && (location.protocol === 'https:'
     || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname))
+  /** 当前结果是否可直接收录：处在预览阶段、有结果图、无质量提示且不在处理中。 */
   const canKeep = computed(() => stage.value === 'preview' && !!resultUrl.value && !warnings.value.length && !busy.value)
 
   function stopCamera() {
@@ -81,6 +139,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     result = undefined
   }
 
+  /**
+   * 关闭扫描器并释放资源：停止相机、撤销图片 ObjectURL、清空已收录页。
+   * 副作用：递增 generation，让所有在途的异步结果自行作废；同时重置翻页等待状态。
+   */
   function closeScanner() {
     generation++
     open.value = false
@@ -106,6 +168,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     return defaultCorners().map(point => ({ x: (left + point.x * (right - left)) / 100, y: point.y })) as Corners
   }
 
+  /**
+   * 切换找边目标（整页 / 左半页 / 右半页）。
+   * 处理中不响应；切换后清空取景框、重置稳定度，并取消「等待翻页」状态。
+   */
   function selectPageTarget(target: typeof pageTarget.value) {
     if (pageTarget.value === target || busy.value) return
     pageTarget.value = target
@@ -130,6 +196,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     return canvas
   }
 
+  /**
+   * 视频尺寸变化后更新宽高比；比例变化时丢弃旧的取景框并重新找边。
+   * @param element 当前 video 元素，尺寸为 0 时直接返回。
+   */
   function updateCameraRatio(element: HTMLVideoElement) {
     if (!element.videoWidth || !element.videoHeight) return
     const ratio = element.videoWidth / element.videoHeight
@@ -139,15 +209,18 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     resetLiveGuide()
   }
 
+  /** 固定当前取景框，之后拖动四角不再被自动检测结果覆盖。 */
   function lockLiveGuide() {
     if (!heldGuide.value) heldGuide.value = (guide.value ?? targetCrop()).map(point => ({ ...point })) as Corners
   }
 
+  /** 解除固定并清零稳定度，重新开始自动找边。 */
   function resetLiveGuide() {
     heldGuide.value = null
     stability.reset()
   }
 
+  /** 切换预览图铺满 / 原比例显示；两种模式的取景区域不同，需重新找边。 */
   function togglePreviewSize() {
     fillPreview.value = !fillPreview.value
     guide.value = null
@@ -236,6 +309,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     diagnostic({ stage: `next-page-${reason}` })
   }
 
+  /**
+   * 打开扫描器：按 capacity 决定页数上限与是否连续扫描，并立即进入相机阶段。
+   * 副作用：打开前先让当前焦点失焦，避免移动端键盘遮挡取景。
+   */
   function openScanner() {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     pageTarget.value = 'whole'
@@ -244,6 +321,11 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     void startCamera()
   }
 
+  /**
+   * 申请后置摄像头、启动预览并开始每 280ms 的找边轮询。
+   * 副作用：占用摄像头并启动定时器；非 HTTPS、浏览器不支持或权限被拒时只写入 error 与提示，不抛异常。
+   * 并发保护：进入时递增 generation 作为令牌，await 之后令牌不一致说明已被关闭或重新打开，需丢弃结果并停止新流。
+   */
   async function startCamera() {
     const token = ++generation
     stopCamera()
@@ -330,6 +412,11 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     detectionHint.value = detected ? '请核对四角，避免把题干或答案裁掉。' : '未能自动找到纸边，请拖动四角，让整张纸都在框内。'
   }
 
+  /**
+   * 拍摄当前取景区域并进入矫正流水线。
+   * @param autoCapture 为真表示自动快门：没有有效取景框时不拍，字迹框结果也只进预览不自动收录。
+   * 副作用：写 busy / error，并在满足条件时直接收录为下一页。
+   */
   async function takePhoto(autoCapture = false) {
     const element = video.value
     if (!element?.videoWidth || busy.value) return
@@ -356,6 +443,11 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     } finally { if (token === generation) busy.value = false }
   }
 
+  /**
+   * 读取用户选择的本地照片：限制 20 MB，在整图上找边后进入四角校正。
+   * @param event 图片输入框的 change 事件，读取后立即清空 value 以便重复选同一张。
+   * 副作用：停止相机、递增 generation 作废旧会话，并在读取期间置 busy。
+   */
   async function loadPhoto(event: Event) {
     const input = event.target as HTMLInputElement
     const file = input.files?.[0]
@@ -384,6 +476,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     } finally { if (token === generation) busy.value = false }
   }
 
+  /**
+   * 拖动第 index 个角点：相机阶段先把取景框锁定再编辑，结果按容器宽高裁剪到 0~1。
+   * 需要指针已捕获，否则拖动可能来自误触。
+   */
   function moveCorner(index: number, event: PointerEvent) {
     const live = stage.value === 'camera'
     const frame = live ? liveEditor.value : editor.value
@@ -395,6 +491,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     points[index] = { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) }
   }
 
+  /**
+   * 用方向键微调第 index 个角点，每次 1%，用于触屏难以精细拖动的场景。
+   * 只处理方向键，其他按键不拦截。
+   */
   function nudgeCorner(index: number, event: KeyboardEvent) {
     const step = .01
     const moves: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0],
@@ -410,6 +510,7 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     points[index] = { x: clamp(point.x + move[0]), y: clamp(point.y + move[1]) }
   }
 
+  /** 按当前四角矫正原图并生成预览；四角交叉或范围过小时只提示，不进入处理。 */
   async function preview() {
     if (!original || busy.value) return
     error.value = ''
@@ -474,16 +575,25 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     }
   }
 
+  /**
+   * 收录当前预览结果为新的一页；页数达到上限或未开启连续扫描时转入多页确认。
+   * 副作用：清空当前预览、重置取景框，并重新开始等待翻页。
+   */
   function keepScan() {
     if (canKeep.value && result) collectPage(result)
   }
 
+  /** 停止相机并进入多页确认阶段，清空当前单页的预览结果。 */
   function showBatch() {
     stopCamera()
     clearImages()
     stage.value = 'review'
   }
 
+  /**
+   * 重拍：相机仍在播放时直接回到取景，否则重新申请相机。
+   * 副作用：清空当前结果与取景框，并置为等待翻页状态。
+   */
   function retake() {
     if (!cameraReady.value) { void startCamera(); return }
     clearImages()
@@ -496,11 +606,20 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     detectionHint.value = '调整光线和对焦后，点「拍摄」重新扫描。'
   }
 
+  /**
+   * 删除指定页并撤销其预览 ObjectURL。
+   * @param index 页在 pages 中的下标，越界时静默忽略。
+   */
   function removePage(index: number) {
     const [removed] = pages.value.splice(index, 1)
     if (removed) URL.revokeObjectURL(removed.url)
   }
 
+  /**
+   * 旋转图片 90°，用于纠正横放的试卷。
+   * @param index 省略时旋转当前预览结果，传入时旋转对应页。
+   * 副作用：替换 File 并重建 ObjectURL（旧 URL 会先撤销）。
+   */
   async function turnPage(index?: number) {
     const current = index === undefined ? result : pages.value[index]?.file
     if (!current || busy.value) return
@@ -525,6 +644,10 @@ export function useDocumentScanner(props: { disabled?: boolean; capacity: number
     } finally { if (token === generation) busy.value = false }
   }
 
+  /**
+   * 确认收录：按 capacity 截断后逐页 emit('scanned')，随后关闭扫描器。
+   * 副作用：触发上层上传回调并清空全部本地状态。
+   */
   function finishBatch() {
     const confirmed = pages.value.slice(0, props.capacity).map(page => page.file)
     if (!confirmed.length || busy.value) return
