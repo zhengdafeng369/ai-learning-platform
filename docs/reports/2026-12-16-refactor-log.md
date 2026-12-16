@@ -337,3 +337,41 @@
 提交：`c34b388`（收敛）、`e5f715e`（修正根节点选择器）。
 
 遗留：**未做浏览器视觉回归**（本机没有可用的登录凭据与自动化截图流程），等价性由「75 条规则逐条映射 + 产物选择器核对」保证。
+
+## 批次 D 补充二：练习操作日志（2026-12-16 完成）
+
+`practice/service/PracticeOperations.java` 补 `@Slf4j` 与 4 处状态变更日志：
+
+| 位置 | 级别 | 内容 |
+|---|---|---|
+| `enqueue` 受理成功 | info | practiceId / questionId（空=整卷）/ tenantId / userId |
+| `enqueue` 被拒绝 | debug | 权限或状态不满足时记录，不打 info 以避免刷屏 |
+| `cancel` 停止批改 | info | practiceId / tenantId / userId |
+| `delete` 删除前停止 | info | practiceId / userId |
+| `delete` 删除完成 | info | practiceId / tenantId / userId |
+
+验证：`./mvnw -o test` → 129 passed / 2 skipped；`git diff` 为 +8 行纯日志。提交：`3ee4dc4`。
+
+## useDocumentScanner 拆分后的浏览器回归（2026-12-16 完成）
+
+验证方式：注册一个临时学生账号（13500001009，已清理），登录后进入「智能批改 → 新建批改」，操作
+`UploadFormDialog` 中的 `DocumentScanner`（相机状态机 + `scanImage` / `paperGeometry` / `inkBounds` 模块的调用链）。
+
+| 检查项 | 结果 |
+|---|---|
+| 上传弹窗打开、两个扫描入口（试卷/答题卡）渲染 | 通过 |
+| 扫描器挂载：`.scanner.scanner-live`、`<video>` 元素创建、模式切换「单页/多页」状态可切换 | 通过 |
+| 相机启动 | **受环境限制**：无头浏览器无摄像头，`getUserMedia` 既不 resolve 也不 reject，界面停在「正在打开后置摄像头…」 |
+| 无摄像头时的错误兜底文案 | 代码存在完整分支（NotAllowed/NotFound/NotReadable/Overconstrained/Security），但仅在 promise 被 reject 时触发；promise 挂起时无超时兜底 |
+| 拖拽/点击上传图片（`scanImage` 等模块链路） | 通过：列表出现页码条目、「已选择 N 张试卷图片」计数更新、预览/上移/下移按钮可用 |
+| 控制台错误 | 0 |
+
+**发现的异常（判定为自动化注入伪影，非本次拆分回归）**：自动化上传 1 个文件后，`el-upload` 的 `fileList`
+出现 2 条不同 uid 的条目。依据：`v-model:file-list` + `:auto-upload="false"` 写法与拆分前
+`Upload.vue`（`git show 9ed6594^`）完全一致，且 `UploadFormDialog` 没有任何 watch/on-change 追加逻辑；
+自动化工具同时触发 input change 与 drag-drop 时会把同一文件加入两次。真机点击选择文件需再确认。
+
+**产品建议（未改动代码，待确认）**：给 `getUserMedia`/`video.play()` 加超时兜底（例如 6~8 秒），
+超时后走「用系统相机拍照」或相册兜底，避免个别机型卡在「正在打开后置摄像头…」。
+
+验证后已清理临时账号（`t_user` / `t_student_info` / `t_user_role` 均归零）。
