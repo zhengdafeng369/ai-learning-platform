@@ -163,7 +163,40 @@
 ## 尚未完成（下一轮批次，需单独确认）
 
 1. **批次 B 死代码清理（全量）**：本轮只在拆分过程中清理了确认零引用的成员（`trendStart` 局部变量、`buildClassRecord` 里白查的教师变量、查询层重复的空分页构造、两处重复的 id 解析工具）。全仓逐模块核对未使用类/方法/导出尚未做，前端无 ESLint，需逐模块人工判定。
-2. **批次 C 注释补全（全量）**：本轮新拆出的类与 OCR 四个文件已补注释；backend 其余约 300 个类、admin-web 其余 composable 未逐一补公共 API 注释。
+2. **批次 C 注释补全**：backend 全量已完成（见下方「批次 C」），仅剩 admin-web 其余 composable 未逐一补公共 API 注释。
 3. **批次 D 日志（全量）**：后端有日志的类仍为 45 / 387，控制器入口与状态变更日志未覆盖全量；OCR 已按约定补齐关键链路。
 4. `useDocumentScanner.ts`（587 行）进一步拆分。
 5. `WeeklyProfile` 子组件共享样式导致构建后 CSS 重复 12 份，可改为全局样式收敛。
+
+## 批次 C：后端公共 API 注释补全（2026-12-16 完成）
+
+范围：`backend/src/main/java` 全部 401 个 Java 文件。只加 Javadoc，不改任何代码行。
+
+| 分组 | 覆盖包 | 提交 |
+|---|---|---|
+| 练习/题库 | practice、question、exercisePaper、exam | `e2f6917`（46 类级 + 164 方法级） |
+| 排课/班级/教师 | course、classes、classRecord、courseStudent、teacher、teacherClass、teacherStudent、attendanceRecord | `7ecdf45`（68 类级 + 191 方法级） |
+| 框架/收费/看板 | framework、billing、cost、dashboard | `1f6fbb8` |
+| 账号/学生/权限 | tenant、auth、user、userRole、role、permissions、student、studentParent、studentUpload、studentAnswer | `cbbd1c2`（1297 行纯注释） |
+| 知识库/考试 | knowledgePoint、knowledgeMastery、english、learningFeedback、examActivity、examResult | `39f0a51`（29 类级 + 32 方法级） |
+| 收尾 | 剩余 60 个公共方法 + 6 个缺类级注释的类 | `a7d8590` |
+
+最终覆盖率（脚本实测）：
+
+| 指标 | 数值 |
+|---|---|
+| 顶层类型类级注释 | 384 / 385 = **99%**（唯一例外 `SlowQueryInterceptor` 实际有注释，因 `@Intercepts` 多行注解导致脚本误判） |
+| 公共方法注释 | 795 / 811 = **98%**（剩余 16 个为 `main`×2、MyBatis TypeHandler 接口实现×4、简单 getter×7、多行注解误判×3） |
+| Javadoc 块总数 | 2509 |
+
+过程中发现并修复的问题（均由我复核发现，未直接采信子代理结论）：
+
+1. 3 处 Javadoc 插入错位：`PracticeResultAssembler`、`PracticeUploadHandler` 把 Javadoc 与方法签名一起插到类体开头（重复签名，必然编译失败）；`SimilarExercises` 把 Javadoc 插在注解之后并重复 `@Service`。已改为「Javadoc 在注解与声明之前」。
+2. 8 个文件被插入多余空行（已还原）；9 个文件把旧占位注释（「Mapper」「服务实现类」）改写为有信息量的描述，属改进，已保留并记录。
+3. 收尾阶段 3 处方法签名行被误替换（`ManualGrading.submit`、`SimilarExercises.submit`、`TeacherQuestionReview.confirm`），由子代理自查发现并还原。
+
+复核规则（每个分组提交前执行）：`git diff -U0` 新增行除注释行外必须为 0，删除行必须为 0（有意删除的逐条确认）。
+
+顺带清理：删除空且零引用的类 `generator/config.java`；修正 `AiCostOperations` 两处错位注释块；去掉 `AiLearningApplication` 注解与类声明之间的多余空行。
+
+验证：`./mvnw -o test` → **129 passed / 2 skipped**，与基线一致。
