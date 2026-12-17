@@ -216,7 +216,9 @@ describe('错题集生成 PDF', () => {
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '清空')!.trigger('click')
     await flushPromises()
-    const submit = wrapper.findAll('button.el-button--primary').find(button => button.text().includes('生成 PDF / 打印'))!
+    // 页面上的入口按钮与弹层底部的生成按钮同为主按钮，取最后一个（弹层里的）。
+    const submit = wrapper.findAll('button.el-button--primary')
+      .filter(button => button.text().includes('生成 PDF / 打印')).pop()!
     expect(submit.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })

@@ -421,8 +421,8 @@ onMounted(async () => {
       <el-empty v-else-if="!mistakes.length" :description="stateFilter ? `暂无「${stateLabel(stateFilter)}」错题` : '暂无错题'" />
       <template v-else>
         <div class="export-bar">
-          <span class="export-tip">可勾选需要输出到 PDF 的题目</span>
-          <el-button @click="openExport">生成 PDF / 打印</el-button>
+          <span class="export-tip">勾选需要打印的题目，可跨页累计；生成后在打印对话框里选「存储为 PDF」</span>
+          <el-button type="primary" @click="openExport">生成 PDF / 打印</el-button>
         </div>
         <div v-if="useWorkspace" class="mistake-results">
           <div class="results-heading">
@@ -611,8 +611,12 @@ onMounted(async () => {
 .mistake-stem { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; margin-bottom: 10px; }
 .test-actions { margin-top: 14px; }
 .test-hint, .test-summary { color: var(--el-text-color-secondary); font-size: 13px; }
-.export-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 12px; }
-.export-tip { color: var(--el-text-color-secondary); font-size: 13px; }
+.export-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 14px; padding: 10px 14px;
+  background: #f3faf5; border: 1px solid #d7e9dd; border-radius: 10px;
+}
+.export-tip { color: var(--el-text-color-regular); font-size: 13px; }
 .export-hint { margin: 0 0 12px; color: var(--el-text-color-secondary); font-size: 13px; }
 .export-list { display: grid; gap: 8px; max-height: 50vh; overflow: auto; }
 .export-item { height: auto; align-items: flex-start; }
