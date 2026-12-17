@@ -83,6 +83,10 @@
 
 /* 打印 / 导出 PDF：隐藏布局外壳与交互控件，只保留报告正文，并避免卡片被分页截断。 */
 @media print {
+  /* Chrome 默认不打印背景色，柱状条、堆叠条、进度条、状态标签会整块消失，这里强制输出背景。 */
+  .weekly-profile-root,
+  .weekly-profile-root * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
   body:has(.weekly-profile-root) .layout-aside,
   body:has(.weekly-profile-root) .layout-header,
   .weekly-profile-root .profile-header,
@@ -100,9 +104,17 @@
   .weekly-profile-root .print-meta { display: block; margin-bottom: 14px; }
   .weekly-profile-root .print-meta h1 { margin: 0 0 4px; font-size: 20px; }
   .weekly-profile-root .print-meta p { margin: 0; color: #475569; font-size: 13px; }
-  .weekly-profile-root .el-button,
-  .weekly-profile-root .el-select,
-  .weekly-profile-root .el-date-editor { display: none !important; }
+
+  /* 只隐藏面板标题旁的纯操作按钮；表格内的文字链接必须保留，否则「学科」列会整列空白。 */
+  .weekly-profile-root .section-head .el-button { display: none !important; }
+
+  /* 表格自带滚动容器，打印时会把右侧列裁掉，这里全部放开宽度限制。 */
+  .weekly-profile-root .el-table__body-wrapper,
+  .weekly-profile-root .el-table__header-wrapper,
+  .weekly-profile-root .el-scrollbar__wrap { overflow: visible !important; }
+  .weekly-profile-root .el-table { width: 100% !important; }
+  .weekly-profile-root .el-table__cell { white-space: normal; }
+
   .weekly-profile-root .panel,
   .weekly-profile-root .metrics div,
   .weekly-profile-root .task,
