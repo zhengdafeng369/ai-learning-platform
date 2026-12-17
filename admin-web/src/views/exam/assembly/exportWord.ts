@@ -13,6 +13,9 @@ export interface WordQuestion {
   explanation: string
   shape: ExerciseShape | null
   figure?: QuestionPhoto | null
+  /** 大题标题与材料（阅读短文、完形/语法填空正文），导入的文档作业才有。 */
+  group?: string
+  material?: string
 }
 
 function printable(text: string) {

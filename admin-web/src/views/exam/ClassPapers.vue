@@ -5,10 +5,12 @@ import { uploadScan } from '@/components/documentScanner/uploadScan'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type UploadUserFile } from 'element-plus'
-import { claimPaper, paperQuestions, studentPapers, type ClassPaper } from '@/api/classPapers'
+import { claimPaper, downloadPaperDocument, paperQuestions, studentPapers, type ClassPaper } from '@/api/classPapers'
 import { practiceUpload } from '@/api/exam'
 import { usePermissionStore } from '@/stores/permission'
 import UploadImageFeedback from './UploadImageFeedback.vue'
+import PaperDocumentPreview from './PaperDocumentPreview.vue'
+import { openDocument } from './paperDocument'
 import { confirmImageWarnings, useUploadImageChecks } from './useUploadImageChecks'
 
 const router = useRouter()
@@ -47,15 +49,47 @@ onUnmounted(() => clearInterval(polling))
 function overdue(row: ClassPaper) {
   return Boolean(row.dueAt && Date.parse(row.dueAt + '+08:00') <= Date.now())
 }
+/**
+ * 把原卷交给浏览器：PDF 新窗口内联预览（可直接打印/存 PDF），Word 走下载。
+ * 具体行为见 openDocument；这里只负责提示文案。
+ */
 async function download(row: ClassPaper) {
   if (downloading.value) return
   downloading.value = row.id
   try {
+    if (row.sourceType === 'document') {
+      try {
+        const opened = openDocument(await downloadPaperDocument(row.id), row.title)
+        ElMessage.success(opened ? '已打开原卷，可在浏览器里直接打印或另存为 PDF' : '已下载原卷 Word')
+        return
+      } catch (cause) {
+        // 文档导入上线前发布的历史作业没有原卷，回退到结构化题卷，避免点下载直接失败。
+        if (!(cause instanceof Error) || !cause.message.includes('原卷')) throw cause
+        ElMessage.warning('该作业没有原卷文件，已下载结构化题卷')
+      }
+    }
     const { data } = await paperQuestions(row.id)
     const { downloadWordPaper } = await import('./assembly/exportWord')
     await downloadWordPaper(data.map(question => ({ ...question, answer: '', explanation: '' })), 'questions', row.title)
   } catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : '题卷下载失败') }
   finally { downloading.value = '' }
+}
+/** 原卷预览：先下载到内存再交给弹窗渲染，避免弹窗自己重复请求。 */
+const previewOpen = ref(false)
+const previewing = ref('')
+const previewTitle = ref('')
+const previewBlob = ref<Blob | null>(null)
+async function preview(row: ClassPaper) {
+  if (previewing.value) return
+  previewing.value = row.id
+  try {
+    previewBlob.value = await downloadPaperDocument(row.id)
+    previewTitle.value = row.title
+    previewOpen.value = true
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : ''
+    ElMessage.error(message.includes('原卷') ? '该作业没有原卷文件，可用「下载题卷」获取结构化题卷' : (message || '原卷预览加载失败，请重试'))
+  } finally { previewing.value = '' }
 }
 function submissionStatus(paper: ClassPaper) {
   if (!paper.practiceId) return overdue(paper) ? '已截止' : paper.claimedAt ? '已认领待提交' : '未认领'
@@ -64,19 +98,30 @@ function submissionStatus(paper: ClassPaper) {
   return ['等待批改', '正在批改', '已批改', '批改失败'][Number(paper.practiceStatus)] ?? '已交'
 }
 
-/** 打印视图：认领后把题卷渲染到隐藏容器再调起浏览器打印，学生在打印对话框里可直接打印或存 PDF。 */
 const printRows = ref<Omit<import('./assembly/exportWord').WordQuestion, 'answer' | 'explanation'>[]>([])
 const printTitle = ref('')
 const printing = ref('')
+
+/**
+ * 认领并打印。
+ * 导入的文档作业（sourceType=document）打印**原卷**：PDF 新窗口内联预览可直接打印/存 PDF，
+ * Word 作为附件下载，由学生用 Word 打开打印，避免结构化重排导致版式、图片丢失。
+ * 题库组卷没有原卷，继续用结构化题目渲染打印视图。
+ */
 async function claimOrPrint(row: ClassPaper) {
   if (printing.value) return
   printing.value = row.id
   try {
     if (!row.claimedAt) await claimPaper(row.id)
+    await refresh()
+    if (row.sourceType === 'document') {
+      const opened = openDocument(await downloadPaperDocument(row.id), row.title)
+      ElMessage.success(opened ? '已打开原卷，可在浏览器里直接打印或另存为 PDF' : '已下载原卷 Word，请用 Word 打开后打印')
+      return
+    }
     const { data } = await paperQuestions(row.id)
     printRows.value = data
     printTitle.value = row.title
-    await refresh()
     await nextTick()
     window.print()
   } catch (cause) {
@@ -160,6 +205,8 @@ async function submit() {
       </el-table-column>
       <el-table-column label="操作" min-width="240">
         <template #default="{ row }">
+          <el-button v-if="row.sourceType === 'document'" link type="primary" :loading="previewing === row.id"
+            @click="preview(row)">预览</el-button>
           <el-button link type="primary" :loading="downloading === row.id" @click="download(row)">下载题卷</el-button>
           <el-button v-if="!row.practiceId && !overdue(row)" link type="primary" :loading="printing === row.id"
             @click="claimOrPrint(row)">{{ row.claimedAt ? '打印题卷' : '认领并打印' }}</el-button>
@@ -173,11 +220,16 @@ async function submit() {
       </el-table-column>
     </el-table>
   </el-card>
+  <PaperDocumentPreview v-model="previewOpen" :title="previewTitle" :blob="previewBlob" />
   <!-- 打印视图：屏幕上隐藏，认领后点「认领并打印」时输出。 -->
   <div class="paper-print" aria-hidden="true">
     <h1>{{ printTitle }}</h1>
     <p class="paper-print-tip">共 {{ printRows.length }} 题。请在题目下方或答题区作答，完成拍照后回到本页点「提交作业」。</p>
     <section v-for="(question, index) in printRows" :key="`print-${question.id}`" class="paper-print-item">
+      <div v-if="index === 0 || printRows[index - 1].group !== question.group" class="paper-print-group">
+        <h2 class="paper-print-group-title">{{ question.group || '试题' }}</h2>
+        <p v-if="question.material" class="paper-print-material">{{ question.material }}</p>
+      </div>
       <h2>{{ index + 1 }}.（{{ question.type }}，{{ question.score }} 分）</h2>
       <p class="paper-print-stem">{{ question.stem }}</p>
       <ol v-if="question.choices.length" class="paper-print-choices">
@@ -242,6 +294,9 @@ async function submit() {
   .paper-print h1 { margin: 0 0 6px; font-size: 20px; }
   .paper-print-tip { margin: 0 0 16px; font-size: 12px; color: #475569; }
   .paper-print-item { break-inside: avoid; page-break-inside: avoid; margin-bottom: 16px; }
+  .paper-print-group { margin: 0 0 10px; }
+  .paper-print-group-title { margin: 0 0 4px; font-size: 15px; color: #0f172a; }
+  .paper-print-material { margin: 0; font-size: 13px; line-height: 1.8; color: #1f2937; white-space: pre-wrap; }
   .paper-print-item h2 { margin: 0 0 6px; font-size: 13px; color: #166534; }
   .paper-print-stem { margin: 0 0 6px; font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
   .paper-print-choices { margin: 0 0 10px; padding-left: 22px; font-size: 14px; line-height: 1.8; list-style: none; }

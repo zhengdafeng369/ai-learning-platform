@@ -425,22 +425,25 @@ if HAS_FASTAPI and APIRouter is not None:
 
     @router.post("/parse-paper")
     async def parse_paper_document(file: UploadFile = File(..., description="原生 PDF 或 DOCX 试卷文件")):
-        """把可复制文字的试卷文件切成题目列表，供教师校对后布置作业。
+        """把试卷切成「大题 → 材料 → 小问」三层结构，供教师校对后布置作业。
 
-        只做文本抽取与规则切分，不做 OCR、不调用大模型；扫描版 PDF 会返回空列表。
+        优先使用文档文字层，图片型 PDF 会逐页本地 OCR；不做大模型调用。
         """
-        from app.service.ocr.document_paper import parse_document_questions
+        from app.service.ocr.document_paper import parse_document
 
         body = await file.read()
         if not body:
             raise HTTPException(status_code=400, detail="文件为空")
         try:
-            questions = await asyncio.to_thread(parse_document_questions, body)
+            groups = await asyncio.to_thread(parse_document, body)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=f"无法解析该文件：{error}") from error
+        questions = [question for group in groups for question in group["questions"]]
         if not questions:
-            raise HTTPException(status_code=400, detail="未识别到题目，请确认上传的是含文字层的 PDF 或 Word")
-        return {"success": True, "count": len(questions), "questions": questions}
+            raise HTTPException(status_code=400, detail=(
+                "未识别到题目：可能是扫描件（PDF 无文字层），或题号不是「1.」「1、」这类行首编号。"
+                "扫描件请改用拍照上传；Word 自动编号的试卷请先把题号转成普通文字。"))
+        return {"success": True, "count": len(questions), "groups": groups, "questions": questions}
 
     @router.post("/recognize")
     async def ocr_recognize(

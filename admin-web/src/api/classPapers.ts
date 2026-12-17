@@ -29,6 +29,8 @@ export interface ClassPaper {
   practicePartial?: boolean
   dueAt: string | null
   claimedAt?: string | null
+  /** document 表示由 PDF/Word 导入，学生打印用原卷；assembled 为题库组卷。 */
+  sourceType?: string
 }
 export interface Submission {
   studentId: string
@@ -45,6 +47,18 @@ export interface ParsedQuestion {
   answer: string
   score: number
   issue?: string
+}
+/** 大题：标题 + 材料（阅读短文、完形/语法填空正文）+ 小问。 */
+export interface ParsedGroup {
+  title: string
+  material: string
+  questions: ParsedQuestion[]
+}
+/** 解析结果：分组 + 原卷暂存路径（发布时回传）+ 原文件名。 */
+export interface ParseDocumentResult {
+  groups: ParsedGroup[]
+  stored: string
+  name: string
 }
 const base = '/api/practice/assignments'
 type Response<T> = Promise<{ data: T }>
@@ -70,20 +84,27 @@ export interface ClassPaperReport {
 export const classPaperReports = (className?: string): Response<ClassPaperReport[]> =>
   request.get(`${base}/report`, { params: { className } })
 
-/** 上传原生 PDF/Word 解析成题目，供教师校对；不产生任何数据。 */
-export const parsePaperDocument = (file: File): Response<{ success: boolean; count: number; questions: ParsedQuestion[] }> => {
+/** 上传原生 PDF/Word 解析成「大题 + 材料 + 小问」，同时把原卷暂存到服务器（学生打印原卷用）。图片型 PDF 会在后端逐页本地 OCR，耗时可达数分钟。 */
+export const parsePaperDocument = (file: File): Response<ParseDocumentResult> => {
   const form = new FormData()
   form.append('file', file)
-  return request.post(`${base}/parse-document`, form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  return request.post(`${base}/parse-document`, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 600000 })
 }
 
 /** 用校对后的题目直接布置作业并发布到班级。 */
 export const publishDocumentPaper = (payload: {
   title: string; subject?: string; classId: string; dueAt?: string
-  sourceName?: string; questions: ParsedQuestion[]
-}): Response<string> => request.post(`${base}/document`, payload.questions, {
-  params: { title: payload.title, subject: payload.subject, classId: payload.classId, dueAt: payload.dueAt, sourceName: payload.sourceName }
+  sourceName?: string; stored?: string; groups: ParsedGroup[]
+}): Response<string> => request.post(`${base}/document`, payload.groups, {
+  params: {
+    title: payload.title, subject: payload.subject, classId: payload.classId, dueAt: payload.dueAt,
+    sourceName: payload.sourceName, stored: payload.stored
+  }
 })
+
+/** 下载原卷：PDF 可在浏览器内直接打印，Word 会作为附件下载。 */
+export const downloadPaperDocument = (id: string): Promise<Blob> =>
+  request.get(`${base}/${id}/document`, { responseType: 'blob' })
 
 /** 学生认领作业，返回认领时间；认领后才能提交。 */
 export const claimPaper = (id: string): Response<string> => request.post(`${base}/${id}/claim`)

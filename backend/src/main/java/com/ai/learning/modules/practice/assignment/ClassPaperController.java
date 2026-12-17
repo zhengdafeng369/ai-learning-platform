@@ -22,6 +22,10 @@ import java.util.List;
 public class ClassPaperController {
     private final ClassPaperAssignments papers;
     private final PaperDocumentClient documents;
+    private final com.ai.learning.framework.util.FileStorageService storage;
+
+    /** 解析结果：大题分组 + 原卷存储路径（发布时回传）+ 原文件名。 */
+    public record ParseResult(List<ClassPaperAssignments.ParsedGroup> groups, String stored, String name) {}
 
     /**
      * 班级作业统计报告，仅平台账号与机构管理员可调用；className 为班级名关键字，可空。
@@ -32,17 +36,22 @@ public class ClassPaperController {
     }
 
     /**
-     * 上传原生 PDF/Word 布置作业：服务端解析出题目后由前端校对，再把校对结果提交到这里发布。
-     * 这里只负责第一次解析，不落库，教师放弃即不产生任何数据。
+     * 上传原生 PDF/Word 布置作业：解析题目并暂存原卷文件。
+     *
+     * <p>原卷用于学生打印（版式、图片不丢），结构化题目只用于批改与统计；解析失败会删除暂存文件。
+     * 教师放弃发布时文件会残留，属于可接受的临时占用。</p>
      */
     @PostMapping("/parse-document")
-    public Result<List<ClassPaperAssignments.ParsedQuestion>> parseDocument(@RequestParam("file") MultipartFile file) {
+    public Result<ParseResult> parseDocument(@RequestParam("file") MultipartFile file) throws java.io.IOException {
         if (file.getSize() > 20L * 1024 * 1024) throw new BusinessException("文件不能超过 20MB");
         String name = java.util.Objects.toString(file.getOriginalFilename(), "").toLowerCase();
         if (!name.endsWith(".pdf") && !name.endsWith(".docx")) {
             throw new BusinessException("仅支持原生 PDF 或 Word（.docx）试卷");
         }
-        return Result.success(documents.parse(file));
+        // 先解析再落盘：transferTo 会移走 multipart 临时文件，之后就无法再读取文件字节。
+        var groups = documents.parse(file);
+        String stored = storage.saveDocument(file, "assignments");
+        return Result.success(new ParseResult(groups, stored, file.getOriginalFilename()));
     }
 
     /**
@@ -53,7 +62,8 @@ public class ClassPaperController {
      * @param classId   目标班级
      * @param dueAt     截止时间（ISO），可空
      * @param sourceName 原始文件名，仅用于追溯
-     * @param questions 校对后的题目
+     * @param stored     解析时暂存的原卷路径，学生打印原卷用
+     * @param groups     校对后的大题
      * @return 新作业 ID
      */
     @PostMapping("/document")
@@ -64,8 +74,16 @@ public class ClassPaperController {
                                           @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
                                           LocalDateTime dueAt,
                                           @RequestParam(required = false) String sourceName,
-                                          @RequestBody List<ClassPaperAssignments.ParsedQuestion> questions) {
-        return Result.success(papers.importDocument(title, subject, classId, dueAt, sourceName, questions));
+                                          @RequestParam(required = false) String stored,
+                                          @RequestBody List<ClassPaperAssignments.ParsedGroup> groups) {
+        return Result.success(papers.importDocument(title, subject, classId, dueAt, sourceName, stored, groups));
+    }
+
+    /** 下载/预览原卷：PDF 内联打开可直接打印，Word 作为附件下载。教师、机构管理员与学生均可取本人可见的作业。 */
+    @GetMapping("/{id}/document")
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.Resource> document(@PathVariable long id) {
+        var document = papers.document(id);
+        return storage.document(document.path(), document.name());
     }
 
     /** 学生认领作业，返回认领时间；认领是提交的前置条件。 */

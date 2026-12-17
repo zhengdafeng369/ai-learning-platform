@@ -13,6 +13,7 @@ const selected = ref<ClassPaper>()
 const classId = ref('')
 const roster = ref<Submission[]>()
 const submitted = computed(() => roster.value?.filter(student => student.submittedAt).length ?? 0)
+const claimed = computed(() => roster.value?.filter(student => student.claimedAt).length ?? 0)
 
 async function perform(action: () => Promise<void>) {
   if (busy.value) return
@@ -44,6 +45,9 @@ async function publish() {
     selected.value = undefined
     ElMessage.success('试卷已发布，班级学生可下载并交卷')
     list.value = (await teacherPapers()).data
+    // 发布完直接展示名单，教师不用再找一次入口确认学生是否已认领。
+    const published = list.value.find(item => item.id === id)
+    if (published) await showRoster(published)
   })
 }
 async function showRoster(paper: ClassPaper) {
@@ -83,7 +87,7 @@ defineExpose({ open })
       </section>
       <section v-if="selected?.publishedAt && roster">
         <h3>{{ selected.title }} · 交卷名单</h3>
-        <p>已交 {{ submitted }} 人，未交 {{ roster.length - submitted }} 人</p>
+        <p>已认领 {{ claimed }} 人（已认领未交 {{ claimed - submitted }} 人），未认领 {{ roster.length - claimed }} 人，已交 {{ submitted }} 人，共 {{ roster.length }} 人。</p>
         <el-table :data="roster">
           <el-table-column prop="name" label="学生" min-width="110" />
           <el-table-column label="认领状态" width="90">

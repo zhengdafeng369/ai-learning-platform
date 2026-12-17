@@ -38,8 +38,8 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 抽取文本并按题号切题，只返回题目草稿，不落库；扫描版 PDF 返回 400「未识别到题目」 |
-| `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是校对后的题目数组 `[{no,type,stem,choices,answer,score}]`。服务端校验题干/答案非空、选择题四个选项、分值大于 0，然后建草稿并直接发布 |
+| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 切分为「大题 → 材料 → 小问」，返回 `[{title,material,questions:[...]}]`，不落库。大题按「第X部分/第X节」切分，阅读理解再按 A–D 篇拆分；正文中带空格的题号（完形、语法填空、七选五）会反向生成小问并把所在句作为题干，材料放在大题上。文字层只有水印的图片型 PDF 会逐页本地 OCR（≤20 页，10 页约 5 分钟，前端超时 10 分钟，反向代理读超时 ≥600s）。加密 PDF、超页数返回 400 并说明原因；未识别到题目返回 400，提示改用拍照上传 |
+| `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是大题数组 `[{title,material,questions:[{no,type,stem,choices,answer,score}]}]`。服务端校验题干非空、选择题 2–7 个选项、分值大于 0；`answer` 可留空（学生版试卷通常不含答案），空答案的题在批改时自动求解选项或转人工判分。大题标题与材料随题目存入草稿，学生打印时按「材料 + 小问」排版 |
 | `POST /{id}/claim` | 学生认领作业，写入 `t_class_paper_submission.claimed_at`，返回认领时间；认领是提交的前置条件 |
 | `GET /{id}/submissions` | 返回 `claimedAt` 与 `submittedAt`，教师据此监督认领与交卷 |
 

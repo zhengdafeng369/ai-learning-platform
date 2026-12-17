@@ -33,6 +33,7 @@ import java.util.UUID;
 @Component
 public class FileStorageService {
     private static final Set<String> IMAGE_EXTENSIONS = Set.of(".jpg", ".jpeg", ".png", ".bmp", ".webp");
+    private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".pdf", ".docx", ".doc");
 
     @Value("${file.upload-path}")
     private String basePath;
@@ -42,11 +43,49 @@ public class FileStorageService {
      * 确保读取方只看到完整文件，应用无需把整个文件读取到堆内存。
      */
     public String saveFile(MultipartFile file, String subDir) throws IOException {
+        return save(file, subDir, IMAGE_EXTENSIONS, "请上传有效的 JPG、PNG、BMP 或 WEBP 图片");
+    }
+
+    /**
+     * 保存教师上传的原生试卷（PDF / Word），用于学生打印原卷。
+     * 与图片共用同一套落盘与目录校验逻辑，只放开后缀。
+     */
+    public String saveDocument(MultipartFile file, String subDir) throws IOException {
+        return save(file, subDir, DOCUMENT_EXTENSIONS, "请上传 PDF 或 Word（.docx）试卷");
+    }
+
+    /** 回读学生/教师下载的原卷，PDF 内联预览，Word 作为附件下载。 */
+    public ResponseEntity<Resource> document(String storedPath, String downloadName) {
+        if (storedPath == null || storedPath.isBlank()) return ResponseEntity.notFound().build();
+        try {
+            Path root = Path.of(basePath).toRealPath();
+            Path file = root.resolve(storedPath).normalize().toRealPath();
+            String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+            int dot = name.lastIndexOf('.');
+            if (!file.startsWith(root) || !Files.isRegularFile(file) || dot < 0) return ResponseEntity.notFound().build();
+            String type = switch (name.substring(dot)) {
+                case ".pdf" -> "application/pdf";
+                case ".docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                case ".doc" -> "application/msword";
+                default -> null;
+            };
+            if (type == null) return ResponseEntity.notFound().build();
+            boolean inline = ".pdf".equals(name.substring(dot));
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType(type))
+                    .header("Content-Disposition", (inline ? "inline" : "attachment") + "; filename*=UTF-8''"
+                            + java.net.URLEncoder.encode(downloadName, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20"))
+                    .body(new UrlResource(file.toUri()));
+        } catch (IOException | java.nio.file.InvalidPathException e) {
+            return ResponseEntity.notFound().build();
+        }
+    }
+
+    private String save(MultipartFile file, String subDir, Set<String> extensions, String message) throws IOException {
         String original = file.getOriginalFilename();
         String extension = original == null || original.lastIndexOf('.') < 0 ? ""
                 : original.substring(original.lastIndexOf('.')).toLowerCase(Locale.ROOT);
-        if (file.isEmpty() || !IMAGE_EXTENSIONS.contains(extension)) {
-            throw new com.ai.learning.framework.exception.BusinessException("请上传有效的 JPG、PNG、BMP 或 WEBP 图片");
+        if (file.isEmpty() || !extensions.contains(extension)) {
+            throw new com.ai.learning.framework.exception.BusinessException(message);
         }
 
         Path root = Files.createDirectories(Path.of(basePath).toAbsolutePath().normalize()).toRealPath();

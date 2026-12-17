@@ -17,6 +17,7 @@
     "@element-plus/icons-vue": "^2.3.2",
     "axios": "^1.16.0",
     "docx": "^9.16.1",
+    "docx-preview": "^0.4.1",
     "echarts": "^6.0.0",
     "element-plus": "^2.14.0",
     "html2canvas": "^1.4.1",

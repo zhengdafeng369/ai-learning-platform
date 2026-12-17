@@ -40,14 +40,19 @@ public class ClassPaperAssignments {
     private final ObjectMapper json;
     private final PracticeAccess access;
 
-    public record Summary(String id, String title, String className, String publishedAt, String practiceId, LocalDateTime dueAt, String subject, Integer practiceStatus, boolean practicePartial, String claimedAt) {}
+    public record Summary(String id, String title, String className, String publishedAt, String practiceId, LocalDateTime dueAt, String subject, Integer practiceStatus, boolean practicePartial, String claimedAt, String sourceType) {}
+    /** 原卷文件：source_file 里的存储路径 + 给下载用的文件名。 */
+    public record PaperDocument(String path, String name) {}
     public record ClassOption(String id, String name) {}
     public record Submission(String studentId, String name, String submittedAt, String claimedAt) {}
     public record Draft(String title, JsonNode state) {}
     public record Heading(String title, String subject, Long previousPracticeId) {}
-    public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure) {}
-    /** 教师上传文档解析出的题目，answer 为空表示缺答案，必须在校对后补齐才能发布。 */
+    public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure,
+                           String group, String material) {}
+    /** 教师上传文档解析出的题目；answer 可为空（学生版试卷通常不含答案），批改时自动求解或转人工判分。 */
     public record ParsedQuestion(int no, String type, String stem, List<String> choices, String answer, double score) {}
+    /** 大题：标题 + 材料（阅读短文、完形/语法填空正文）+ 小问。 */
+    public record ParsedGroup(String title, String material, List<ParsedQuestion> questions) {}
 
     record Actor(long id, long tenant) {}
     /**
@@ -110,14 +115,14 @@ public class ClassPaperAssignments {
         Actor staff = staffActor();
         if (!"TEACHER".equals(roleName())) {
             return db.query("""
-                SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL
+                SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL,a.source_type
                 FROM t_class_paper_assignment a
                 LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
                 WHERE a.tenant_id=? ORDER BY a.updated_at DESC, a.id DESC
                 """, this::summary, staff.tenant);
         }
         return db.query("""
-            SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL FROM t_class_paper_assignment a
+            SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL,a.source_type FROM t_class_paper_assignment a
             LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
             WHERE a.tenant_id=? AND a.teacher_id=? ORDER BY a.updated_at DESC, a.id DESC
             """, this::summary, staff.tenant, staff.id);
@@ -136,7 +141,7 @@ public class ClassPaperAssignments {
                    p.status=2 AND (NULLIF(p.failed_pages,'') IS NOT NULL OR EXISTS (
                        SELECT 1 FROM t_student_answer a WHERE a.exam_activity_id=p.id
                            AND a.student_code=p.student_code AND a.grade_status='ungraded')),
-                   s.claimed_at
+                   s.claimed_at, a.source_type
             FROM t_class_paper_submission s
             JOIN t_class_paper_assignment a ON a.id=s.assignment_id
             LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
@@ -149,7 +154,7 @@ public class ClassPaperAssignments {
     private Summary summary(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         return new Summary(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getObject(6, LocalDateTime.class),
                 SubjectRules.schoolSubject(java.util.Objects.toString(rs.getString(7), "JHighSchool_Math")), rs.getObject(8, Integer.class), rs.getBoolean(9),
-                rs.getString(10));
+                rs.getString(10), rs.getString(11));
     }
 
     public record ClassReport(String assignmentId, String className, String title, long assigned, long submitted,
@@ -386,7 +391,8 @@ public class ClassPaperAssignments {
     /**
      * 用上传文档解析出的题目直接布置作业：建草稿 → 发布到班级 → 记录来源文件与截止时间。
      *
-     * <p>题目要求：题干与答案非空、题型合法、分值大于 0、选择题必须四个选项；
+     * <p>题目要求：题干非空、题型合法、分值大于 0、选择题 2–4 个选项。答案允许留空：
+     * 教师上传的通常是学生版试卷，本身不含答案；空答案的题在批改时记为待人工判分，不影响发布。
      * 任何一条不满足都抛业务异常，不产生草稿与名单。</p>
      *
      * @param title    作业名称（1–120 字）
@@ -399,12 +405,14 @@ public class ClassPaperAssignments {
      */
     @Transactional
     public String importDocument(String title, String subject, long classId, LocalDateTime due,
-                                 String fileName, List<ParsedQuestion> questions) {
+                                 String fileName, String storedPath, List<ParsedGroup> groups) {
         Actor staff = staffActor();
         String paperTitle = title == null ? "" : title.strip();
         if (paperTitle.isEmpty() || paperTitle.length() > 120) throw new BusinessException("请输入 1–120 字的作业名称");
-        if (questions == null || questions.isEmpty()) throw new BusinessException("请先上传并解析试卷");
-        if (questions.size() > 100) throw new BusinessException("单份作业最多 100 题");
+        if (groups == null || groups.isEmpty()) throw new BusinessException("请先上传并解析试卷");
+        int total = groups.stream().mapToInt(group -> group.questions() == null ? 0 : group.questions().size()).sum();
+        if (total == 0) throw new BusinessException("请先上传并解析试卷");
+        if (total > 100) throw new BusinessException("单份作业最多 100 题");
         if (due != null && !due.isAfter(shanghaiNow())) throw new BusinessException("截止时间必须晚于当前时间");
         String schoolSubject = SubjectRules.schoolSubject(subject == null || subject.isBlank() ? "JHighSchool_Math" : subject);
 
@@ -412,34 +420,76 @@ public class ClassPaperAssignments {
         var blueprint = state.putObject("blueprint");
         var rows = blueprint.putArray("rows");
         var items = blueprint.putArray("items");
-        for (int i = 0; i < questions.size(); i++) {
-            ParsedQuestion question = questions.get(i);
-            String stem = question.stem() == null ? "" : question.stem().strip();
-            String answer = question.answer() == null ? "" : question.answer().strip();
-            String type = question.type() == null ? "" : question.type().strip();
-            if (stem.isEmpty()) throw new BusinessException("第 " + (i + 1) + " 题缺少题干");
-            if (answer.isEmpty()) throw new BusinessException("第 " + (i + 1) + " 题缺少答案，请补齐后再发布");
-            if (!List.of("选择题", "填空题", "解答题").contains(type)) throw new BusinessException("第 " + (i + 1) + " 题题型无效");
-            if (question.score() <= 0) throw new BusinessException("第 " + (i + 1) + " 题分值必须大于 0");
-            List<String> choices = question.choices() == null ? List.of() : question.choices();
-            if ("选择题".equals(type) && (choices.size() != 4 || choices.stream().anyMatch(choice -> choice == null || choice.isBlank())))
-                throw new BusinessException("第 " + (i + 1) + " 题需要四个有效选项");
-            rows.addObject().put("id", i + 1).put("type", type).put("score", question.score());
-            var exercise = items.addObject().put("id", i + 1).putObject("exercise");
-            exercise.put("stem", stem);
-            var choiceArray = exercise.putArray("choices");
-            choices.forEach(choiceArray::add);
-            exercise.put("answer", answer);
-            exercise.put("explanation", "");
-            exercise.putNull("shape");
+        int index = 0;
+        for (ParsedGroup group : groups) {
+            if (group.questions() == null) continue;
+            String groupTitle = group.title() == null ? "" : group.title().strip();
+            String material = group.material() == null ? "" : group.material().strip();
+            for (ParsedQuestion question : group.questions()) {
+                index++;
+                String stem = question.stem() == null ? "" : question.stem().strip();
+                String answer = question.answer() == null ? "" : question.answer().strip();
+                String type = question.type() == null ? "" : question.type().strip();
+                if (stem.isEmpty()) throw new BusinessException("第 " + index + " 题缺少题干");
+                if (!List.of("选择题", "填空题", "解答题").contains(type)) throw new BusinessException("第 " + index + " 题题型无效");
+                if (question.score() <= 0) throw new BusinessException("第 " + index + " 题分值必须大于 0");
+                List<String> choices = question.choices() == null ? List.of() : question.choices();
+                if ("选择题".equals(type) && (choices.size() < 2 || choices.size() > 7
+                        || choices.stream().anyMatch(choice -> choice == null || choice.isBlank())))
+                    throw new BusinessException("第 " + index + " 题需要 2–7 个有效选项");
+                rows.addObject().put("id", index).put("type", type).put("score", question.score());
+                var exercise = items.addObject().put("id", index).putObject("exercise");
+                exercise.put("stem", stem);
+                var choiceArray = exercise.putArray("choices");
+                choices.forEach(choiceArray::add);
+                exercise.put("answer", answer);
+                exercise.put("explanation", "");
+                exercise.put("group", groupTitle);
+                exercise.put("material", material);
+                exercise.putNull("shape");
+            }
         }
         long id = Long.parseLong(save(null, new Draft(paperTitle, state)));
-        db.update("UPDATE t_class_paper_assignment SET source_type='document', source_file=? WHERE id=?", fileName, id);
+        db.update("UPDATE t_class_paper_assignment SET source_type='document', source_file=? WHERE id=?",
+                storedPath == null || storedPath.isBlank() ? fileName : storedPath, id);
         publish(id, classId);
         if (due != null) db.update("UPDATE t_class_paper_assignment SET due_at=? WHERE id=?", due, id);
-        log.info("文档作业发布 tenantId={}, staffId={}, assignmentId={}, file={}, questions={}",
-                staff.tenant, staff.id, id, fileName, questions.size());
+        log.info("文档作业发布 tenantId={}, staffId={}, assignmentId={}, file={}, stored={}, groups={}, questions={}",
+                staff.tenant, staff.id, id, fileName, storedPath, groups.size(), total);
         return Long.toString(id);
+    }
+
+    /**
+     * 原卷文件路径与下载文件名，供学生打印原卷。
+     *
+     * <p>权限：教师只能取自己的作业，机构管理员限本机构，学生必须已收到该作业（有交卷名单行），
+     * 防止通过枚举 id 下载其他班级的试卷。</p>
+     */
+    public PaperDocument document(long id) {
+        Long tenant = TenantContext.getTenantId();
+        if (tenant == null || tenant <= 0) throw new BusinessException("当前账号无权查看该试卷");
+        Long uid = (Long) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
+        String role = roleName();
+        List<Map<String, Object>> rows;
+        if ("STUDENT".equals(role)) {
+            rows = db.queryForList("""
+                    SELECT a.source_file, a.title FROM t_class_paper_assignment a
+                    JOIN t_class_paper_submission s ON s.assignment_id=a.id AND s.student_id=?
+                    WHERE a.id=? AND a.tenant_id=? AND a.published_at IS NOT NULL
+                    """, uid, id, tenant);
+        } else if ("TEACHER".equals(role)) {
+            rows = db.queryForList("SELECT a.source_file, a.title FROM t_class_paper_assignment a WHERE a.id=? AND a.tenant_id=? AND a.teacher_id=?",
+                    id, tenant, uid);
+        } else if (List.of("ADMIN", "TENANT_ADMIN", "INSTITUTION_ADMIN").contains(role)) {
+            rows = db.queryForList("SELECT a.source_file, a.title FROM t_class_paper_assignment a WHERE a.id=? AND a.tenant_id=?", id, tenant);
+        } else {
+            throw new BusinessException("当前账号无权查看该试卷");
+        }
+        if (rows.isEmpty()) throw new BusinessException("作业不存在或无权查看");
+        String path = java.util.Objects.toString(rows.get(0).get("source_file"), "");
+        if (path.isBlank() || path.indexOf('.') < 0) throw new BusinessException("该作业没有原卷文件");
+        String title = java.util.Objects.toString(rows.get(0).get("title"), "试卷");
+        return new PaperDocument(path, title + path.substring(path.lastIndexOf('.')));
     }
 
     private static LocalDateTime shanghaiNow() {
@@ -622,14 +672,14 @@ public class ClassPaperAssignments {
             double score = row.path("score").asDouble();
             String stem = exercise.path("stem").asText();
             if (row.path("id").asInt() != i + 1 || item.path("id").asInt() != i + 1
-                    || stem.isBlank() || exercise.path("answer").asText().isBlank()
+                    || stem.isBlank()
                     || !List.of("选择题", "填空题", "解答题").contains(type) || score <= 0 || score > 1000) {
-                throw new BusinessException("试卷有无效题位，请补齐后再发布");
+                throw new BusinessException("试卷有无效题位，请补齐题干和分值后再发布");
             }
             List<String> choices = new ArrayList<>();
             exercise.path("choices").forEach(choice -> choices.add(choice.asText()));
-            if ("选择题".equals(type) && (choices.size() != 4 || choices.stream().anyMatch(String::isBlank))) {
-                throw new BusinessException("选择题必须有四个有效选项");
+            if ("选择题".equals(type) && (choices.size() < 2 || choices.size() > 7 || choices.stream().anyMatch(String::isBlank))) {
+                throw new BusinessException("选择题需要 2–7 个有效选项");
             }
             JsonNode shape = exercise.get("shape");
             if (shape instanceof com.fasterxml.jackson.databind.node.ObjectNode geometry) {
@@ -637,7 +687,8 @@ public class ClassPaperAssignments {
                 printable.remove("steps");
                 shape = printable;
             }
-            result.add(new Question(i + 1, type, score, stem, choices, shape, exercise.get("figure")));
+            result.add(new Question(i + 1, type, score, stem, choices, shape, exercise.get("figure"),
+                    exercise.path("group").asText(""), exercise.path("material").asText("")));
         }
         return result;
     }

@@ -42,9 +42,9 @@ public class PaperDocumentClient {
      * 解析上传的试卷文件。
      *
      * @param file 教师上传的原生 PDF 或 DOCX，大小上限由控制器先行校验
-     * @return 题目列表；扫描件或无可识别题目时抛业务异常
+     * @return 「大题 → 材料 → 小问」分组；扫描件或无可识别题目时抛业务异常
      */
-    public List<ClassPaperAssignments.ParsedQuestion> parse(MultipartFile file) {
+    public List<ClassPaperAssignments.ParsedGroup> parse(MultipartFile file) {
         byte[] body;
         try {
             body = file.getBytes();
@@ -55,7 +55,8 @@ public class PaperDocumentClient {
 
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000);
-        factory.setReadTimeout(60000);
+        // 图片型 PDF 会逐页跑本地 PaddleOCR（单页约 15 秒），10 页需要数分钟，读超时必须给足。
+        factory.setReadTimeout(600000);
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
         if (apiKey != null && !apiKey.isBlank()) headers.set("X-API-Key", apiKey);
@@ -66,7 +67,7 @@ public class PaperDocumentClient {
         });
         try {
             String response = new RestTemplate(factory).postForObject(parseUrl, new HttpEntity<>(form, headers), String.class);
-            return readQuestions(json.readTree(response == null ? "{}" : response));
+            return readGroups(json.readTree(response == null ? "{}" : response));
         } catch (RestClientResponseException error) {
             log.warn("试卷解析失败 status={}", error.getRawStatusCode());
             throw new BusinessException(readReason(error.getResponseBodyAsString()));
@@ -78,10 +79,30 @@ public class PaperDocumentClient {
         }
     }
 
-    private List<ClassPaperAssignments.ParsedQuestion> readQuestions(JsonNode root) throws IOException {
-        JsonNode items = root.path("questions");
-        if (!items.isArray() || items.isEmpty()) throw new BusinessException("未识别到题目，请确认上传的是含文字层的 PDF 或 Word");
+    private List<ClassPaperAssignments.ParsedGroup> readGroups(JsonNode root) throws IOException {
+        List<ClassPaperAssignments.ParsedGroup> groups = new ArrayList<>();
+        JsonNode nodes = root.path("groups");
+        if (nodes.isArray()) {
+            for (JsonNode node : nodes) {
+                groups.add(new ClassPaperAssignments.ParsedGroup(
+                        node.path("title").asText(""),
+                        node.path("material").asText(""),
+                        readQuestions(node.path("questions"))));
+            }
+        }
+        if (groups.isEmpty()) {
+            // 兼容只返回扁平 questions 的旧版本 ocr-service。
+            List<ClassPaperAssignments.ParsedQuestion> questions = readQuestions(root.path("questions"));
+            if (!questions.isEmpty()) groups.add(new ClassPaperAssignments.ParsedGroup("", "", questions));
+        }
+        if (groups.stream().allMatch(group -> group.questions().isEmpty())) throw new BusinessException(
+                "未识别到题目：可能是扫描件，或题号不是行首「1.」「1、」这类编号，请改用拍照上传");
+        return groups;
+    }
+
+    private List<ClassPaperAssignments.ParsedQuestion> readQuestions(JsonNode items) throws IOException {
         List<ClassPaperAssignments.ParsedQuestion> questions = new ArrayList<>();
+        if (!items.isArray()) return questions;
         for (JsonNode item : items) {
             List<String> choices = new ArrayList<>();
             item.path("choices").forEach(choice -> choices.add(choice.asText()));

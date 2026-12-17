@@ -60,6 +60,62 @@ def test_分值缺失时按5分兜底并标记():
     assert "分值缺失" in questions[0]["issue"]
 
 
-def test_扫描版或空内容返回空列表():
+def test_卷头说明与答题卡提示不算题目():
+    body = docx_bytes([
+        "说明：1．本试卷分第Ⅰ卷（选择题）和第Ⅱ卷（非选择题），满分150分。",
+        "2．考试时间：120分钟。",
+        "3．将第Ⅰ卷的答案代表字母填（涂）在答题卡上。",
+        "第一节（共5小题；每小题1.5分，满分7.5分）",
+        "1. What does the woman think of the man's suggestion?",
+        "A. Timely. B. Unnecessary. C. Practical.",
+    ])
+    questions = parse_document_questions(body)
+    assert [q["no"] for q in questions] == [1]
+    assert questions[0]["type"] == "选择题"
+    assert questions[0]["choices"] == ["A. Timely.", "B. Unnecessary.", "C. Practical."]
+    assert questions[0]["score"] == 1.5
+
+
+def test_题号与选项写在同一行():
+    body = docx_bytes([
+        "1. A. subject B. game C. lesson D. trade",
+        "2. A. complex B. simple C. boring D. funny",
+    ])
+    questions = parse_document_questions(body)
+    assert [len(q["choices"]) for q in questions] == [4, 4]
+    assert questions[0]["choices"][2] == "C. lesson"
+
+
+def test_第X部分卷头与每小题分值():
+    body = docx_bytes([
+        "第一部分 听力（共两节，满分30分）每小题1.5分",
+        "1. What are the speakers talking about?",
+        "A. A song.", "B. A hero.", "C. A hobby.",
+    ])
+    questions = parse_document_questions(body)
+    assert len(questions) == 1
+    assert questions[0]["score"] == 1.5
+    assert questions[0]["type"] == "选择题"
+
+
+def test_图片型PDF回退本地OCR(monkeypatch):
+    import app.service.ocr.document_paper as parser
+
+    monkeypatch.setattr(parser, "document_text", lambda body: "{#{QQABbQE0wgCQkBbACQ4rQQ3gCguYsIKjJIoEQVAHOEwLyAFIBIA=}#}")
+    monkeypatch.setattr(parser, "_ocr_pdf_text", lambda body: "1. What is your name?\nA. Tom\nB. Jim\nC. Li\nD. Wang")
+    questions = parser.parse_document_questions(b"%PDF-1.7 image-only")
+    assert len(questions) == 1
+    assert questions[0]["type"] == "选择题"
+    assert questions[0]["choices"] == ["A. Tom", "B. Jim", "C. Li", "D. Wang"]
+
+
+def test_只有水印或空内容时给出明确错误():
     empty = docx_bytes([])
-    assert parse_document_questions(empty) == []
+    watermark = docx_bytes(["{#{QQABbQE0wgCQkBbACQ4rQQ3gCguYsIKjJIoEQVAHOEwLyAFIBIA=}#}"] * 3)
+    for body in (empty, watermark):
+        try:
+            parse_document_questions(body)
+        except ValueError as error:
+            assert "水印" in str(error)
+        else:
+            raise AssertionError("没有文字层时应抛出 ValueError")

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /**
- * 布置作业弹层：上传原生 PDF/Word → 解析成题目 → 教师校对 → 发布到班级。
+ * 布置作业弹层：上传原生 PDF/Word → 解析成「大题 + 材料 + 小问」→ 教师校对 → 发布到班级。
  *
- * 解析只在服务端做文本抽取，不调用批改；发布后学生才能在「班级试卷与练习」里认领。
- * 校验口径与后端一致：题干、答案非空，选择题必须四个选项，分值大于 0。
+ * 解析只在服务端做文本抽取（图片型 PDF 走本地 OCR），不调用批改；发布后学生才能在「班级试卷与练习」里认领。
+ * 校验口径与后端一致：题干非空、分值大于 0、选择题 2–7 个选项；答案可留空（学生版试卷通常不含答案）。
  */
 import { computed, ref, watch } from 'vue'
 import { ElMessage, type UploadUserFile } from 'element-plus'
-import { parsePaperDocument, publishDocumentPaper, type ParsedQuestion } from '@/api/classPapers'
+import { parsePaperDocument, publishDocumentPaper, type ParsedGroup, type ParsedQuestion } from '@/api/classPapers'
 import {
   practiceSubjects, practiceSchoolStages, practiceSubjectsForStage, type PracticeSchoolStage
 } from '@/api/practiceSubjects'
@@ -21,7 +21,9 @@ const subject = ref('')
 const dueAt = ref('')
 const files = ref<UploadUserFile[]>([])
 const sourceName = ref('')
-const questions = ref<ParsedQuestion[]>([])
+const stored = ref('')
+const groups = ref<ParsedGroup[]>([])
+const questions = computed(() => groups.value.flatMap(group => group.questions))
 const parsing = ref(false)
 const publishing = ref(false)
 const error = ref('')
@@ -46,7 +48,8 @@ watch(() => props.modelValue, (open) => {
   dueAt.value = ''
   files.value = []
   sourceName.value = ''
-  questions.value = []
+  groups.value = []
+  stored.value = ''
   error.value = ''
 })
 
@@ -64,13 +67,15 @@ function onFileChange(file: UploadUserFile) {
   if ((file.size ?? 0) > MAX_DOCUMENT_BYTES) {
     files.value = []
     sourceName.value = ''
-    questions.value = []
+    groups.value = []
+  stored.value = ''
     error.value = 'PDF / Word 文件不能超过 20 MB，请压缩或拆分后重新上传'
     return
   }
   files.value = [file]
   sourceName.value = file.name
-  questions.value = []
+  groups.value = []
+  stored.value = ''
   error.value = ''
   // 选完文件直接解析，少一步操作；失败时还能点「解析题目」重试。
   void parse(file)
@@ -83,9 +88,14 @@ async function parse(file?: UploadUserFile) {
   error.value = ''
   try {
     const { data } = await parsePaperDocument(raw)
-    questions.value = data.questions.map(question => ({ ...question, choices: [...question.choices] }))
+    stored.value = data.stored
+    groups.value = data.groups.map(group => ({
+      title: group.title ?? '',
+      material: group.material ?? '',
+      questions: (group.questions ?? []).map(question => ({ ...question, choices: [...(question.choices ?? [])] })),
+    }))
     if (!title.value) title.value = sourceName.value.replace(/\.[^.]+$/, '')
-    ElMessage.success(`已解析 ${data.count} 题，请核对题干、答案与分值`)
+    ElMessage.success(`已解析 ${questions.value.length} 题、${groups.value.length} 个大题，请核对材料与题干`)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '解析失败，请重试'
   } finally {
@@ -93,12 +103,12 @@ async function parse(file?: UploadUserFile) {
   }
 }
 
-/** 选择题的四个选项用多行文本框编辑，逐行对应 A–D。 */
+/** 选择题选项用多行文本框编辑，逐行对应 A–G。 */
 function choiceText(question: ParsedQuestion) {
   return question.choices.join('\n')
 }
 function setChoiceText(question: ParsedQuestion, text: string) {
-  question.choices = text.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 4)
+  question.choices = text.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 7)
 }
 
 const invalid = computed(() => {
@@ -108,12 +118,13 @@ const invalid = computed(() => {
   if (!questions.value.length) return '请先上传试卷并解析题目'
   for (const [index, question] of questions.value.entries()) {
     if (!question.stem.trim()) return `第 ${index + 1} 题缺少题干`
-    if (!question.answer.trim()) return `第 ${index + 1} 题缺少答案`
     if (question.score <= 0) return `第 ${index + 1} 题分值必须大于 0`
-    if (question.type === '选择题' && question.choices.length !== 4) return `第 ${index + 1} 题需要四个选项`
+    if (question.type === '选择题' && (question.choices.length < 2 || question.choices.length > 7)) return `第 ${index + 1} 题需要 2–7 个选项`
   }
   return ''
 })
+/** 学生版试卷通常不含答案：留空不阻断发布，但需要提醒教师这些题只能人工判分。 */
+const missingAnswers = computed(() => questions.value.filter(question => !question.answer.trim()).length)
 
 async function publish() {
   if (publishing.value) return
@@ -122,20 +133,28 @@ async function publish() {
   publishing.value = true
   error.value = ''
   try {
+    let no = 0
     await publishDocumentPaper({
       title: title.value.trim(),
       subject: subject.value,
       classId: props.classId,
       dueAt: dueAt.value || undefined,
       sourceName: sourceName.value || undefined,
-      questions: questions.value.map((question, index) => ({
-        no: index + 1,
-        type: question.type,
-        stem: question.stem.trim(),
-        choices: question.type === '选择题' ? question.choices : [],
-        answer: question.answer.trim(),
-        score: question.score,
-      })),
+      stored: stored.value || undefined,
+      groups: groups.value
+        .map(group => ({
+          title: group.title.trim(),
+          material: group.material.trim(),
+          questions: group.questions.map(question => ({
+            no: ++no,
+            type: question.type,
+            stem: question.stem.trim(),
+            choices: question.type === '选择题' ? question.choices : [],
+            answer: question.answer.trim(),
+            score: question.score,
+          })),
+        }))
+        .filter(group => group.questions.length),
     })
     ElMessage.success('作业已发布，班级学生可以认领并打印')
     visible.value = false
@@ -176,37 +195,58 @@ async function publish() {
     </el-form>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <el-alert v-else-if="questions.length" type="info" :closable="false"
-      title="解析结果只是初稿：请核对题干、答案、分值与题型，确认无误后发布。" />
+    <el-alert v-else-if="parsing" type="warning" :closable="false"
+      title="正在解析：文字型 PDF/Word 几秒完成；图片型 PDF 会逐页本地 OCR，10 页约需 5 分钟，请勿关闭窗口。" />
+    <el-alert v-else-if="questions.length" :type="missingAnswers ? 'warning' : 'info'" :closable="false"
+      :title="missingAnswers
+        ? `解析结果只是初稿：有 ${missingAnswers} 题未填答案。学生版试卷一般不含答案，可以留空发布，但这些题只能人工判分；题干、分值与题型仍需核对。`
+        : '解析结果只是初稿：请核对题干、答案、分值与题型，确认无误后发布。'" />
 
-    <el-table v-if="questions.length" :data="questions" border max-height="420" class="parsed">
-      <el-table-column label="题号" width="60" prop="no" />
-      <el-table-column label="题型" width="110">
-        <template #default="{ row }">
-          <el-select v-model="row.type" size="small">
-            <el-option label="选择题" value="选择题" />
-            <el-option label="填空题" value="填空题" />
-            <el-option label="解答题" value="解答题" />
-          </el-select>
-        </template>
-      </el-table-column>
-      <el-table-column label="分值" width="80">
-        <template #default="{ row }"><el-input-number v-model="row.score" :min="1" :max="100" size="small" controls-position="right" /></template>
-      </el-table-column>
-      <el-table-column label="题干" min-width="260">
-        <template #default="{ row }"><el-input v-model="row.stem" type="textarea" :rows="2" size="small" /></template>
-      </el-table-column>
-      <el-table-column label="选项（每行一个）" min-width="150">
-        <template #default="{ row }">
-          <el-input v-if="row.type === '选择题'" :model-value="choiceText(row)" type="textarea" :rows="4" size="small"
-            @update:model-value="(text: string) => setChoiceText(row, text)" />
-          <span v-else class="muted">—</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="答案" min-width="120">
-        <template #default="{ row }"><el-input v-model="row.answer" size="small" placeholder="必填" /></template>
-      </el-table-column>
-    </el-table>
+    <div v-if="groups.length" class="groups">
+      <section v-for="(group, groupIndex) in groups" :key="groupIndex" class="group">
+        <header class="group-head">
+          <strong>{{ group.title || '未分组' }}</strong>
+          <span class="muted">{{ group.questions.length }} 道小问</span>
+          <el-button link type="danger" size="small" @click="groups.splice(groupIndex, 1)">删除大题</el-button>
+        </header>
+        <el-input v-if="group.material || group.title.includes('阅读')" v-model="group.material"
+          type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" size="small" class="material"
+          placeholder="大题材料（阅读短文、完形/语法填空正文），学生打印时会显示在小问前面" />
+        <el-table :data="group.questions" border class="parsed">
+          <el-table-column label="题号" width="60" prop="no" />
+          <el-table-column label="题型" width="110">
+            <template #default="{ row }">
+              <el-select v-model="row.type" size="small">
+                <el-option label="选择题" value="选择题" />
+                <el-option label="填空题" value="填空题" />
+                <el-option label="解答题" value="解答题" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="分值" width="80">
+            <template #default="{ row }"><el-input-number v-model="row.score" :min="1" :max="100" size="small" controls-position="right" /></template>
+          </el-table-column>
+          <el-table-column label="题干" min-width="240">
+            <template #default="{ row }"><el-input v-model="row.stem" type="textarea" :rows="2" size="small" /></template>
+          </el-table-column>
+          <el-table-column label="选项（每行一个）" min-width="150">
+            <template #default="{ row }">
+              <el-input v-if="row.type === '选择题'" :model-value="choiceText(row)" type="textarea" :rows="4" size="small"
+                @update:model-value="(text: string) => setChoiceText(row, text)" />
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="答案" min-width="110">
+            <template #default="{ row }"><el-input v-model="row.answer" size="small" placeholder="可留空" /></template>
+          </el-table-column>
+          <el-table-column label="操作" width="70" align="center">
+            <template #default="{ $index }">
+              <el-button link type="danger" size="small" @click="group.questions.splice($index, 1)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+    </div>
 
     <template #footer>
       <span v-if="invalid" class="warn">{{ invalid }}</span>
@@ -219,7 +259,11 @@ async function publish() {
 </template>
 
 <style scoped>
-.parsed { margin-top: 12px; }
+.groups { margin-top: 12px; max-height: 460px; overflow: auto; }
+.group { margin-bottom: 16px; }
+.group-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.material { margin-bottom: 8px; }
+.parsed { margin-top: 4px; }
 .muted { color: var(--el-text-color-secondary); }
 .hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
 .warn { margin-right: auto; color: var(--el-color-warning); font-size: 12px; }
