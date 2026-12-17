@@ -220,4 +220,31 @@ describe('错题集生成 PDF', () => {
     expect(submit.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
+
+  it('翻页后再次打开弹层会累计已选题目，取消过的不会被重新勾上', async () => {
+    const items = Array.from({ length: 6 }, (_, index) => boardItem({
+      mistakeId: String(index + 1),
+      mistake: mistake({ questionId: String(index + 1), questionNo: String(index + 1), title: `周测${index + 1}` })
+    }))
+    mock.mistakesBoard.mockResolvedValue(board(items))
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '生成 PDF / 打印')!.trigger('click')
+    await flushPromises()
+    // 第一页 5 题默认勾选，取消第 1 题。
+    await wrapper.findAll('.export-item')[0]!.find('input').setValue(false)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '取消')!.trigger('click')
+    await flushPromises()
+    // 翻到第 2 页后再次打开弹层。
+    await wrapper.find('.el-pagination .btn-next').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '生成 PDF / 打印')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.export-item').length).toBe(1)
+    const submit = wrapper.findAll('button.el-button--primary').find(button => button.text().includes('（5 题）'))
+    expect(submit).toBeTruthy()
+    expect(wrapper.text()).toContain('其中 4 题在其他页')
+    wrapper.unmount()
+  })
 })

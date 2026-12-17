@@ -84,10 +84,12 @@ const testResult = ref<ReviewStateResult>()
 
 /**
  * 生成 PDF：先让用户勾选本次要输出的题目，再交给浏览器打印（对话框里可选「存储为 PDF」）。
- * printRows 只承载打印视图，屏幕上隐藏，因此不影响列表交互。
+ * 勾选跨页累计：翻到下一页再打开弹层，会把本页题目追加进已选集合，取消过的题目不会被自动加回。
  */
 const exportOpen = ref(false)
-const exportKeys = ref<string[]>([])
+const picked = ref<MistakeRow[]>([])
+/** 用户主动取消过的题目键，避免翻页后又被默认勾上。 */
+const dismissed = ref<string[]>([])
 const printRows = ref<MistakeRow[]>([])
 const exportedAt = ref('')
 const exportScopeName = computed(() => {
@@ -101,9 +103,44 @@ function rowKey(row: MistakeRow) {
   return `${row.practiceId}:${row.questionId}`
 }
 
+/** 勾选框的数据源：既包含本页，也包含之前页已选中的题目。 */
+const exportKeys = computed<string[]>({
+  get: () => picked.value.map(rowKey),
+  set: (keys) => {
+    const kept = picked.value.filter(row => keys.includes(rowKey(row)))
+    for (const row of picked.value) {
+      const key = rowKey(row)
+      if (!keys.includes(key) && !dismissed.value.includes(key)) dismissed.value.push(key)
+    }
+    for (const row of mistakes.value) {
+      const key = rowKey(row)
+      if (keys.includes(key) && !kept.some(item => rowKey(item) === key)) kept.push(row)
+    }
+    picked.value = kept
+    dismissed.value = dismissed.value.filter(key => !keys.includes(key))
+  }
+})
+
 function openExport() {
-  exportKeys.value = mistakes.value.map(rowKey)
+  for (const row of mistakes.value) {
+    const key = rowKey(row)
+    if (dismissed.value.includes(key) || picked.value.some(item => rowKey(item) === key)) continue
+    picked.value.push(row)
+  }
   exportOpen.value = true
+}
+
+/** 已选但在其他页的题目数量，用于在弹层里说明跨页累计的结果。 */
+const offPagePicked = computed(() => picked.value
+  .filter(row => !mistakes.value.some(item => rowKey(item) === rowKey(row))).length)
+
+function selectAllPicked() {
+  exportKeys.value = [...new Set([...picked.value.map(rowKey), ...mistakes.value.map(rowKey)])]
+}
+
+function clearPicked() {
+  dismissed.value = [...new Set([...dismissed.value, ...mistakes.value.map(rowKey)])]
+  picked.value = []
 }
 
 function pointsText(row: MistakeRow) {
@@ -111,9 +148,8 @@ function pointsText(row: MistakeRow) {
 }
 
 async function printSelected() {
-  const chosen = mistakes.value.filter(row => exportKeys.value.includes(rowKey(row)))
-  if (!chosen.length) return
-  printRows.value = chosen
+  if (!picked.value.length) return
+  printRows.value = [...picked.value]
   exportedAt.value = new Date().toLocaleString('zh-CN', { hour12: false })
   exportOpen.value = false
   await nextTick()
@@ -500,7 +536,11 @@ onMounted(async () => {
       <template #footer><el-button @click="testOpen = false">关闭</el-button></template>
     </el-dialog>
     <el-dialog v-model="exportOpen" width="min(680px, 95vw)" title="选择要生成的错题">
-      <p class="export-hint">勾选需要输出的题目；生成后在打印对话框里选「存储为 PDF」，建议同时关掉「页眉和页脚」。</p>
+      <p class="export-hint">
+        勾选需要输出的题目，已选 {{ picked.length }} 题<template v-if="offPagePicked">（其中 {{ offPagePicked }} 题在其他页）</template>；
+        可以关掉弹层翻页继续勾选，已选题目会累计。
+        生成后在打印对话框里选「存储为 PDF」，建议同时关掉「页眉和页脚」。
+      </p>
       <el-checkbox-group v-model="exportKeys" class="export-list">
         <el-checkbox v-for="row in mistakes" :key="rowKey(row)" :value="rowKey(row)" class="export-item">
           {{ row.title }} · 第 {{ row.questionNo }} 题
@@ -508,11 +548,11 @@ onMounted(async () => {
         </el-checkbox>
       </el-checkbox-group>
       <template #footer>
-        <el-button @click="exportKeys = mistakes.map(rowKey)">全选</el-button>
-        <el-button @click="exportKeys = []">清空</el-button>
+        <el-button @click="selectAllPicked">全选本页</el-button>
+        <el-button @click="clearPicked">清空</el-button>
         <el-button @click="exportOpen = false">取消</el-button>
-        <el-button type="primary" :disabled="!exportKeys.length" @click="printSelected">
-          生成 PDF / 打印{{ exportKeys.length ? `（${exportKeys.length} 题）` : '' }}
+        <el-button type="primary" :disabled="!picked.length" @click="printSelected">
+          生成 PDF / 打印{{ picked.length ? `（${picked.length} 题）` : '' }}
         </el-button>
       </template>
     </el-dialog>
