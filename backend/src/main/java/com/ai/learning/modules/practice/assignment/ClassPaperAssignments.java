@@ -289,8 +289,23 @@ public class ClassPaperAssignments {
               AND u.role='STUDENT' AND u.status=1 AND u.deleted=0
             """, id, classId, teacher.tenant);
         if (count == 0) throw new BusinessException("该班级暂无可交卷学生");
+        // 一条通知 + 名单目标行：只有名单内的学生能看到，避免给全机构学生刷屏。
+        long noticeId = new SimpleJdbcInsert(db).withTableName("t_system_notice")
+                .usingColumns("scope_id", "audience", "title", "body").usingGeneratedKeyColumns("id")
+                .executeAndReturnKey(Map.of("scope_id", teacher.tenant, "audience", "STUDENT",
+                        "title", cut("新作业：" + draft.title(), 100),
+                        "body", "老师布置了「" + draft.title() + "」，请到「智能批改 → 班级试卷与练习」点「认领并打印」，完成后提交作业照片。")).longValue();
+        db.update("""
+            INSERT INTO t_class_paper_notice_target(notice_id,student_id)
+            SELECT ?, student_id FROM t_class_paper_submission WHERE assignment_id=?
+            """, noticeId, id);
         log.info("班级试卷发布 tenantId={}, teacherId={}, assignmentId={}, classId={}, students={}",
                 teacher.tenant, teacher.id, id, classId, count);
+    }
+
+    /** 通知标题最长 100 字，超长时截断，避免因标题校验导致发布回滚。 */
+    private static String cut(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     /** 可分配给班级名单或教师已绑定的学生，所有查询都限定在当前机构。 */
@@ -543,8 +558,29 @@ public class ClassPaperAssignments {
             UPDATE t_class_paper_submission SET practice_id=?, submitted_at=COALESCE(submitted_at,CURRENT_TIMESTAMP)
             WHERE assignment_id=? AND student_id=? AND practice_id <=> ?
             """, practiceId, id, student.id, previousPracticeId) != 1) throw new BusinessException("交卷状态更新失败");
+        notifyTeacherOnSubmit(id, student);
         log.info("班级试卷交卷 tenantId={}, studentId={}, assignmentId={}, practiceId={}",
                 student.tenant, student.id, id, practiceId);
+    }
+
+    /**
+     * 学生交卷后提醒老师：写一条 TEACHER 受众的站内通知。
+     * 通知失败不影响交卷结果（交卷已在上方事务内完成，通知只是提醒）。
+     */
+    private void notifyTeacherOnSubmit(long assignmentId, Actor student) {
+        try {
+            var heading = db.query("""
+                SELECT a.title, u.user_name FROM t_class_paper_assignment a
+                JOIN t_user u ON u.id=? WHERE a.id=? AND a.tenant_id=?
+                """, (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, student.id, assignmentId, student.tenant)
+                .stream().findFirst().orElse(null);
+            if (heading == null) return;
+            db.update("INSERT INTO t_system_notice (scope_id, audience, title, body) VALUES (?, 'TEACHER', ?, ?)",
+                    student.tenant, cut("作业已提交：" + heading[0], 100),
+                    "「" + heading[1] + "」提交了作业「" + heading[0] + "」，可到「智能批改 → 我的试卷」查看交卷名单与批改结果。");
+        } catch (Exception error) {
+            log.warn("交卷提醒通知写入失败 assignmentId={}, studentId={}", assignmentId, student.id, error);
+        }
     }
 
     /**
