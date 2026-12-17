@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PracticeDisciplineTabs from '@/components/PracticeDisciplineTabs.vue'
 import AppPagination from '@/components/AppPagination.vue'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElCard, ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/modules/user'
@@ -81,6 +81,46 @@ const testing = ref<MistakeRow>()
 const testOpen = ref(false)
 const testBusy = ref(false)
 const testResult = ref<ReviewStateResult>()
+
+/**
+ * 生成 PDF：先让用户勾选本次要输出的题目，再交给浏览器打印（对话框里可选「存储为 PDF」）。
+ * printRows 只承载打印视图，屏幕上隐藏，因此不影响列表交互。
+ */
+const exportOpen = ref(false)
+const exportKeys = ref<string[]>([])
+const printRows = ref<MistakeRow[]>([])
+const exportedAt = ref('')
+const exportScopeName = computed(() => {
+  if (ownStudent.value) return user.userInfo?.userName || '本人'
+  const chosen = students.value.find(item => String(item.id) === studentId.value)
+  return chosen?.name || (studentId.value ? '指定学生' : defaultScope.value)
+})
+
+/** 同一份试卷里的题号唯一，用练习 + 题目组合做勾选键。 */
+function rowKey(row: MistakeRow) {
+  return `${row.practiceId}:${row.questionId}`
+}
+
+function openExport() {
+  exportKeys.value = mistakes.value.map(rowKey)
+  exportOpen.value = true
+}
+
+function pointsText(row: MistakeRow) {
+  return [...new Set([...(row.knowledgePoints ?? []).map(point => point.name), row.knowledgePoint].filter(Boolean))].join('、')
+}
+
+async function printSelected() {
+  const chosen = mistakes.value.filter(row => exportKeys.value.includes(rowKey(row)))
+  if (!chosen.length) return
+  printRows.value = chosen
+  exportedAt.value = new Date().toLocaleString('zh-CN', { hour12: false })
+  exportOpen.value = false
+  await nextTick()
+  // 题目配图按下发数量异步请求，等一小段再唤起打印，避免 PDF 里缺图。
+  await new Promise(resolve => setTimeout(resolve, 800))
+  window.print()
+}
 /** 后端 write_numbers_as_strings 会把 figureCount 下发成字符串，"0" 在模板里是真值，先归一成数字。 */
 const selectedFigureCount = computed(() => Number(selected.value?.figureCount) || 0)
 const testingFigureCount = computed(() => Number(testing.value?.figureCount) || 0)
@@ -250,7 +290,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="history" :class="{ 'role-workspace': useWorkspace }" v-loading="loading">
+  <div class="history mistake-book" :class="{ 'role-workspace': useWorkspace }" v-loading="loading">
     <WorkspacePageHeader v-if="ownStudent" title="错题集" description="按复习状态查找错题，回看作答、错因和解析，并就地自测。" />
     <WorkspacePageHeader v-else-if="teacherWorkspace" title="错题辅导"
       description="按学生、试卷或知识点查找错题，查看作答、标准答案和错因。" />
@@ -344,6 +384,10 @@ onMounted(async () => {
       </el-card>
       <el-empty v-else-if="!mistakes.length" :description="stateFilter ? `暂无「${stateLabel(stateFilter)}」错题` : '暂无错题'" />
       <template v-else>
+        <div class="export-bar">
+          <span class="export-tip">可勾选需要输出到 PDF 的题目</span>
+          <el-button @click="openExport">生成 PDF / 打印</el-button>
+        </div>
         <div v-if="useWorkspace" class="mistake-results">
           <div class="results-heading">
             <h2>错题列表</h2>
@@ -455,8 +499,55 @@ onMounted(async () => {
       </template>
       <template #footer><el-button @click="testOpen = false">关闭</el-button></template>
     </el-dialog>
+    <el-dialog v-model="exportOpen" width="min(680px, 95vw)" title="选择要生成的错题">
+      <p class="export-hint">勾选需要输出的题目；生成后在打印对话框里选「存储为 PDF」，建议同时关掉「页眉和页脚」。</p>
+      <el-checkbox-group v-model="exportKeys" class="export-list">
+        <el-checkbox v-for="row in mistakes" :key="rowKey(row)" :value="rowKey(row)" class="export-item">
+          {{ row.title }} · 第 {{ row.questionNo }} 题
+          <span class="export-meta">{{ labels[row.subject] || row.subject }} · {{ stateLabel(row.state) }} · {{ questionTypes[row.type ?? 0] || '其他' }}</span>
+        </el-checkbox>
+      </el-checkbox-group>
+      <template #footer>
+        <el-button @click="exportKeys = mistakes.map(rowKey)">全选</el-button>
+        <el-button @click="exportKeys = []">清空</el-button>
+        <el-button @click="exportOpen = false">取消</el-button>
+        <el-button type="primary" :disabled="!exportKeys.length" @click="printSelected">
+          生成 PDF / 打印{{ exportKeys.length ? `（${exportKeys.length} 题）` : '' }}
+        </el-button>
+      </template>
+    </el-dialog>
+    <!-- 打印视图：屏幕上隐藏，仅在打印时输出勾选的题目。 -->
+    <div class="mistake-print" aria-hidden="true">
+      <header class="sheet-head">
+        <h1>错题集</h1>
+        <p>{{ exportScopeName }} · 共 {{ printRows.length }} 题 · 生成于 {{ exportedAt }}</p>
+      </header>
+      <section v-for="(row, index) in printRows" :key="`print-${rowKey(row)}`" class="sheet-item">
+        <h2>
+          <span>{{ index + 1 }}. {{ row.title }} · 第 {{ row.questionNo }} 题</span>
+          <em>{{ questionTypes[row.type ?? 0] || '其他' }} · {{ stateLabel(row.state) }} · {{ labels[row.subject] || row.subject }}</em>
+        </h2>
+        <div class="sheet-stem"><QuestionText :content="row.content || '暂无题干文本'" /></div>
+        <QuestionFigures v-if="Number(row.figureCount) || row.hasCrop" :practice-id="row.practiceId"
+          :question-id="row.questionId" :count="Number(row.figureCount) || 0" :has-crop="row.hasCrop" />
+        <dl class="sheet-answers">
+          <div><dt>作答</dt><dd><MathText :text="row.studentAnswer || '—'" /></dd></div>
+          <div><dt>标准答案</dt><dd><MathText :text="row.standardAnswer || '—'" /></dd></div>
+          <div v-if="pointsText(row)"><dt>知识点</dt><dd>{{ pointsText(row) }}</dd></div>
+          <div v-if="row.errorReason"><dt>错因</dt><dd><MathText :text="reasonBody(row.errorReason) || '—'" /></dd></div>
+          <div v-if="row.solutionSteps?.length"><dt>解题步骤</dt><dd>
+            <ol><li v-for="(step, i) in row.solutionSteps" :key="i"><MathText :text="step" /></li></ol>
+          </dd></div>
+          <div v-if="row.feedback"><dt>学习建议</dt><dd><MathText :text="row.feedback" /></dd></div>
+        </dl>
+      </section>
+    </div>
   </div>
 </template>
+
+<style lang="scss">
+@use './mistake-print.scss';
+</style>
 
 <style scoped>
 .history { padding: 20px; }
@@ -480,5 +571,11 @@ onMounted(async () => {
 .mistake-stem { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; margin-bottom: 10px; }
 .test-actions { margin-top: 14px; }
 .test-hint, .test-summary { color: var(--el-text-color-secondary); font-size: 13px; }
+.export-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: 12px; }
+.export-tip { color: var(--el-text-color-secondary); font-size: 13px; }
+.export-hint { margin: 0 0 12px; color: var(--el-text-color-secondary); font-size: 13px; }
+.export-list { display: grid; gap: 8px; max-height: 50vh; overflow: auto; }
+.export-item { height: auto; align-items: flex-start; }
+.export-meta { margin-left: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 @media (max-width: 850px) { .mistake-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

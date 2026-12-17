@@ -1,0 +1,50 @@
+/**
+ * 错题集打印视图样式。
+ * 屏幕上完全隐藏 .mistake-print，打印时只输出它，并隐藏布局外壳与列表界面；
+ * 与 weekly-profile.scss 一样用 page 级选择器，因为布局外壳不在组件作用域内。
+ */
+.mistake-book .mistake-print { display: none; }
+
+@media print {
+  body:has(.mistake-book) .layout-aside,
+  body:has(.mistake-book) .layout-header { display: none !important; }
+
+  body:has(.mistake-book) .layout-container,
+  body:has(.mistake-book) .layout-content {
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0;
+    background: #fff;
+  }
+
+  .mistake-book { padding: 0 !important; }
+  .mistake-book > *:not(.mistake-print) { display: none !important; }
+
+  /* 题目里的答案底色、标签依赖背景色，不强制输出会被浏览器丢弃。 */
+  .mistake-book .mistake-print {
+    display: block;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .mistake-print .sheet-head { border-bottom: 2px solid #1f2937; padding-bottom: 8px; margin-bottom: 16px; }
+  .mistake-print .sheet-head h1 { margin: 0 0 4px; font-size: 20px; }
+  .mistake-print .sheet-head p { margin: 0; font-size: 12px; color: #475569; }
+  .mistake-print .sheet-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px dashed #cbd5e1;
+  }
+  .mistake-print .sheet-item:last-child { border-bottom: 0; }
+  .mistake-print .sheet-item h2 { margin: 0 0 8px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+  .mistake-print .sheet-item h2 em { font-style: normal; font-size: 12px; color: #166534; }
+  .mistake-print .sheet-stem { font-size: 13px; line-height: 1.7; }
+  .mistake-print .sheet-answers { margin: 8px 0 0; font-size: 12px; display: grid; gap: 4px; }
+  .mistake-print .sheet-answers > div { display: flex; gap: 8px; }
+  .mistake-print .sheet-answers dt { flex: none; width: 64px; color: #475569; }
+  .mistake-print .sheet-answers dd { margin: 0; flex: 1; min-width: 0; }
+  .mistake-print .sheet-answers ol { margin: 0; padding-left: 18px; }
+  .mistake-print img { max-width: 100%; }
+}

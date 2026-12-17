@@ -179,3 +179,45 @@ describe('错题集配图', () => {
     wrapper.unmount()
   })
 })
+
+describe('错题集生成 PDF', () => {
+  it('默认勾选当前页全部题目，只把选中的题目放进打印视图', async () => {
+    mock.mistakesBoard.mockResolvedValue(board([
+      boardItem({ mistakeId: '1', mistake: mistake({ questionId: '1', questionNo: '1', title: '周测一' }) }),
+      boardItem({ mistakeId: '2', mistake: mistake({ questionId: '2', questionNo: '2', title: '周测二' }) })
+    ]))
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '生成 PDF / 打印')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.export-item').length).toBe(2)
+    // 取消第一题后，按钮上出现已选数量。
+    await wrapper.findAll('.export-item')[0]!.find('input').setValue(false)
+    await flushPromises()
+    const submit = wrapper.findAll('button.el-button--primary').find(button => button.text().includes('（1 题）'))
+    expect(submit).toBeTruthy()
+    await submit!.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 900))
+    expect(print).toHaveBeenCalledTimes(1)
+    const sheet = wrapper.findAll('.mistake-print .sheet-item')
+    expect(sheet.length).toBe(1)
+    expect(sheet[0]!.text()).toContain('周测二')
+    expect(wrapper.find('.mistake-print .sheet-head').text()).toContain('共 1 题')
+    print.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('一题都不选时生成按钮不可用', async () => {
+    mock.mistakesBoard.mockResolvedValue(board([boardItem()]))
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '生成 PDF / 打印')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '清空')!.trigger('click')
+    await flushPromises()
+    const submit = wrapper.findAll('button.el-button--primary').find(button => button.text().includes('生成 PDF / 打印'))!
+    expect(submit.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+})
