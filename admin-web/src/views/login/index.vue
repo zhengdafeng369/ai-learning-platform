@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { schoolStages, stageOfGrade, schoolSubjects, validEmail, validIdCard, validNewPassword, passwordHint } from '@/utils/registration'
+import { schoolStages, stageOfGrade, schoolSubjects, validEmail, validIdCard, validNewPassword, passwordHint, identityFromIdCard } from '@/utils/registration'
 import { computed, reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -94,11 +94,35 @@ function switchMode(next: typeof mode.value) {
     smsCode: '', inviteCode: linkedInvite, password: '', confirmPassword: '', role: 'INDEPENDENT_STUDENT', email: '', idCard: '', subject: '', grade: '', address: '', birthday: '', gender: undefined })
   if (next === 'register') draft.restore(inviteOverride)
   gradeStage.value = stageOfGrade(accountForm.grade)
+  idCardError.value = ''
   loginForm.password = ''
   mode.value = next
 }
 
 const isFutureDate = (date: Date) => date.getTime() > Date.now()
+
+/** 身份证号的行内错误提示；为空表示无错误。 */
+const idCardError = ref('')
+
+/**
+ * 身份证号输入联动：只保留数字与校验位 X（统一大写），满 18 位且校验位正确时
+ * 回填出生日期与性别，校验不通过时在字段下方直接给出错误。
+ * @param value 输入框的原始字符串，可能含空格、小写 x 或非数字字符。
+ * @returns 无返回值，副作用是改写 accountForm.idCard / birthday / gender 与 idCardError。
+ */
+function handleIdCardInput(value: string) {
+  const idCard = value.replace(/[^0-9xX]/g, '').toUpperCase().slice(0, 18)
+  accountForm.idCard = idCard
+  idCardError.value = ''
+  if (idCard.length !== 18) return
+  const identity = identityFromIdCard(idCard)
+  if (!identity) {
+    idCardError.value = '身份证号格式或校验位不正确'
+    return
+  }
+  accountForm.birthday = identity.birthday
+  accountForm.gender = identity.gender
+}
 
 function validPhone(phone: string) {
   if (/^1[3-9][0-9]{9}$/.test(phone)) return true
@@ -142,9 +166,15 @@ const handleLogin = async () => {
 
 async function submitAccountForm() {
   if (loading.value || sendingSms.value) return
+  const reset = mode.value === 'reset'
+  // 身份证先于手机号校验：避免用户刚填完身份证却看到手机号的提示，误以为身份证按手机号规则校验。
+  if (!reset && accountForm.idCard && !validIdCard(accountForm.idCard)) {
+    idCardError.value = '身份证号格式或校验位不正确'
+    ElMessage.warning('身份证号格式不正确')
+    return
+  }
   if (!validPhone(accountForm.phone)) return
   if (mode.value === 'register' && !accountForm.userName) { ElMessage.warning('请输入姓名'); return }
-  const reset = mode.value === 'reset'
   if ((mode.value === 'reset' || registrationNeedsSms.value) && !/^[0-9]{6}$/.test(accountForm.smsCode)) { ElMessage.warning('请输入 6 位短信验证码'); return }
   if (!validNewPassword(accountForm.password)) {
     ElMessage.warning(passwordHint)
@@ -154,7 +184,6 @@ async function submitAccountForm() {
   const { userName, phone, smsCode, password, role, inviteCode, email, idCard, subject, grade, address, birthday, gender } = accountForm
   if (!reset && !validEmail(email)) { ElMessage.warning('邮箱格式不正确'); return }
   const teacher = role === 'INDEPENDENT_TEACHER'
-  if (!reset && !validIdCard(idCard)) { ElMessage.warning('身份证号格式不正确'); return }
   if (!reset && teacher && !subject) { ElMessage.warning('请选择任教科目'); return }
   if (!reset && !teacher && !grade) { ElMessage.warning('请选择年级'); return }
   loading.value = true
@@ -237,6 +266,10 @@ async function submitAccountForm() {
                 </el-select>
               </div>
             </el-form-item>
+            <el-form-item :error="idCardError">
+              <el-input :model-value="accountForm.idCard" aria-label="身份证号" maxlength="18"
+                placeholder="身份证号（选填，填后自动带出出生日期与性别）" autocomplete="off" @input="handleIdCardInput" />
+            </el-form-item>
             <el-form-item>
               <el-select v-model="accountForm.gender" aria-label="性别" placeholder="性别（选填）" clearable>
                 <el-option label="男" :value="1" />
@@ -246,9 +279,6 @@ async function submitAccountForm() {
             <el-form-item>
               <el-date-picker v-model="accountForm.birthday" type="date" value-format="YYYY-MM-DD"
                 aria-label="出生日期" placeholder="出生日期（选填）" :disabled-date="isFutureDate" />
-            </el-form-item>
-            <el-form-item>
-              <el-input v-model.trim="accountForm.idCard" aria-label="身份证号" maxlength="18" placeholder="身份证号（选填）" autocomplete="off" />
             </el-form-item>
             <el-form-item>
               <el-input v-model.trim="accountForm.address" aria-label="地址" maxlength="255" placeholder="地址（选填）" autocomplete="street-address" />
