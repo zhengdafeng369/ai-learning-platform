@@ -53,6 +53,11 @@ const useWorkspace = computed(() => ownStudent.value || teacherWorkspace.value)
 /** 定位到具体学生时才有逐题状态；全平台或整机构视图后端统一按待巩固返回。 */
 const scopedStudentId = computed(() => studentId.value
   || (ownStudent.value || teacherWorkspace.value ? String(user.userInfo?.id ?? '') : ''))
+/** 能在查询条件里按学生筛选的角色：教师、机构管理员、平台超管；学生本人没有可切换的名单。 */
+const canFilterStudent = computed(() => (teacherWorkspace.value || institutionAdmin.value || platformAdmin.value)
+  && students.value.length > 0)
+/** 学生下拉第一项的含义：教师看本人，机构看本机构全部，平台看全平台。 */
+const studentScopeLabel = computed(() => (teacherWorkspace.value ? '本人' : defaultScope.value))
 const tracksState = computed(() => scopedStudentId.value !== '')
 const canSelfTest = computed(() => !permissions.effective.readOnlyPages.includes(route.path))
 const derivedTotal = ref(0)
@@ -332,11 +337,6 @@ onMounted(async () => {
       description="按学生、试卷或知识点查找错题，查看作答、标准答案和错因。" />
     <div v-else class="history-header">
       <h2>错题集</h2>
-      <el-select v-if="(platformAdmin || institutionAdmin || students.length) && !selected" v-model="studentId" filterable aria-label="学生范围"
-        :placeholder="defaultScope" style="width: 180px">
-        <el-option :label="defaultScope" value="" />
-        <el-option v-for="student in students" :key="student.id" :label="student.name" :value="student.id" />
-      </el-select>
     </div>
     <el-card v-if="selected" :shadow="useWorkspace ? 'never' : 'always'">
       <template #header>
@@ -385,9 +385,9 @@ onMounted(async () => {
         </el-radio-group>
         <p v-else class="scope-note">全平台 / 整机构视图不跟踪逐题复习状态，统一按「待巩固」显示。</p>
         <el-form :inline="true" :model="searchForm" @submit.prevent="searchMistakes">
-          <el-form-item v-if="teacherWorkspace && students.length" label="学生">
-            <el-select v-model="studentId" filterable placeholder="本人" style="width: 160px">
-              <el-option label="本人" value="" />
+          <el-form-item v-if="canFilterStudent" label="学生">
+            <el-select v-model="studentId" filterable :placeholder="studentScopeLabel" aria-label="学生" style="width: 160px">
+              <el-option :label="studentScopeLabel" value="" />
               <el-option v-for="student in students" :key="student.id" :label="student.name" :value="student.id" />
             </el-select>
           </el-form-item>

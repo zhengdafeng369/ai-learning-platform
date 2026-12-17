@@ -55,10 +55,10 @@ function board(records: MistakeBoardItem[], total = records.length): { data: Mis
   return { data: { total, records } }
 }
 
-function mountPage() {
+function mountPage(role = 'STUDENT', id = 7) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useUserStore().userInfo = { id: 7, userName: '小明', role: 'STUDENT' }
+  useUserStore().userInfo = { id, userName: '小明', role }
   return mount(PracticeHistory, {
     global: {
       plugins: [pinia, ElementPlus],
@@ -176,6 +176,34 @@ describe('错题集配图', () => {
     await views()[1]!.trigger('click')
     await flushPromises()
     expect(wrapper.find('.empty-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('错题集学生查询条件', () => {
+  const students = [{ id: '101', name: '王小羽' }, { id: '102', name: '刘诗晗' }]
+
+  it.each([
+    ['TEACHER', 9, '本人'],
+    ['ADMIN', 8, '本机构全部学生'],
+    ['TENANT_ADMIN', 8, '本机构全部学生'],
+    ['SUPER_ADMIN', 1, '全平台']
+  ])('%s 能在查询条件里按学生筛选', async (role, id, scope) => {
+    mock.practiceManagedStudents.mockResolvedValue({ data: students })
+    mock.mistakesBoard.mockResolvedValue(board([]))
+    const wrapper = mountPage(role, id)
+    await flushPromises()
+    const item = wrapper.findAll('.el-form-item').find(node => node.find('.el-form-item__label').text() === '学生')
+    expect(item).toBeTruthy()
+    expect(item!.text()).toContain(scope)
+    wrapper.unmount()
+  })
+
+  it('学生本人看不到学生筛选，只有辅导员/管理角色才有名单', async () => {
+    const wrapper = mountPage('STUDENT')
+    await flushPromises()
+    const labels = wrapper.findAll('.el-form-item__label').map(label => label.text())
+    expect(labels).not.toContain('学生')
     wrapper.unmount()
   })
 })
