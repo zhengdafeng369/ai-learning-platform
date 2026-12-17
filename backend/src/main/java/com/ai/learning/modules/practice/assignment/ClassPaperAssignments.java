@@ -564,20 +564,28 @@ public class ClassPaperAssignments {
     }
 
     /**
-     * 学生交卷后提醒老师：写一条 TEACHER 受众的站内通知。
+     * 学生交卷后提醒这份作业的责任老师：写一条只对该老师可见的站内通知。
      * 通知失败不影响交卷结果（交卷已在上方事务内完成，通知只是提醒）。
      */
     private void notifyTeacherOnSubmit(long assignmentId, Actor student) {
         try {
             var heading = db.query("""
-                SELECT a.title, u.user_name FROM t_class_paper_assignment a
+                SELECT a.title, a.teacher_id, u.user_name, u.role FROM t_class_paper_assignment a
                 JOIN t_user u ON u.id=? WHERE a.id=? AND a.tenant_id=?
-                """, (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, student.id, assignmentId, student.tenant)
+                """, (rs, n) -> new Object[]{rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4)},
+                    student.id, assignmentId, student.tenant)
                 .stream().findFirst().orElse(null);
             if (heading == null) return;
-            db.update("INSERT INTO t_system_notice (scope_id, audience, title, body) VALUES (?, 'TEACHER', ?, ?)",
-                    student.tenant, cut("作业已提交：" + heading[0], 100),
-                    "「" + heading[1] + "」提交了作业「" + heading[0] + "」，可到「智能批改 → 我的试卷」查看交卷名单与批改结果。");
+            // 责任老师是教师时按 TEACHER 受众；管理员代发作业时按其管理员受众，避免教师收到与自己无关的提醒。
+            String audience = "TEACHER".equals(heading[3]) ? "TEACHER" : "ADMIN";
+            long noticeId = new SimpleJdbcInsert(db).withTableName("t_system_notice")
+                    .usingColumns("scope_id", "audience", "title", "body").usingGeneratedKeyColumns("id")
+                    .executeAndReturnKey(Map.of("scope_id", student.tenant, "audience", audience,
+                            "title", cut("作业已提交：" + heading[0], 100),
+                            "body", "「" + heading[2] + "」提交了作业「" + heading[0]
+                                    + "」，可到「智能批改 → 我的试卷」查看交卷名单与批改结果。")).longValue();
+            db.update("INSERT INTO t_system_notice_staff_target(notice_id,user_id) VALUES (?,?)",
+                    noticeId, (Long) heading[1]);
         } catch (Exception error) {
             log.warn("交卷提醒通知写入失败 assignmentId={}, studentId={}", assignmentId, student.id, error);
         }

@@ -45,7 +45,9 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 未认领直接调用 `POST /api/practice/upload` 提交会返回「请先在作业列表点『认领』再提交」。机构管理员可看到本机构全部班级与作业，教师仅限自己任教的班级。
 
-发布时会写入一条 `audience=STUDENT` 的站内通知，`t_class_paper_notice_target` 只挂本次名单内的学生，未在名单内的学生看不到（不会给全机构学生刷屏）。学生交卷后写入一条 `audience=TEACHER` 的通知提醒老师，通知写入失败只记日志，不影响交卷本身。
+发布时会写入一条 `audience=STUDENT` 的站内通知，`t_class_paper_notice_target` 按名单逐个挂学生，未在名单内的学生看不到（不会给全机构学生刷屏）。学生交卷后写入一条教师通知，并通过 `t_system_notice_staff_target` 只挂该作业的责任老师，其他老师看不到；责任老师是管理员时受众按 `ADMIN` 处理。通知写入失败只记日志，不影响交卷本身。
+
+`t_class_paper_notice_target` 的主键为 `(notice_id, student_id)`，因此一条通知可以挂多名学生；`t_system_notice_staff_target` 主键为 `(notice_id, user_id)`，通知列表与已读接口都会排除「目标不是我」的通知。
 
 ## 批改状态与结算
 

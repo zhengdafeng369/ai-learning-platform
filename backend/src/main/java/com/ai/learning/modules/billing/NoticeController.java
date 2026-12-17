@@ -37,10 +37,11 @@ public class NoticeController extends BaseController {
                 FROM t_system_notice n LEFT JOIN t_system_notice_read r ON r.notice_id = n.id AND r.user_id = ?
                 WHERE n.scope_id IN (0, ?) AND n.audience IN ('ALL', ?)
                   AND NOT EXISTS (SELECT 1 FROM t_class_paper_notice_target t WHERE t.notice_id=n.id AND t.student_id<>?)
+                  AND NOT EXISTS (SELECT 1 FROM t_system_notice_staff_target t WHERE t.notice_id=n.id AND t.user_id<>?)
                 ORDER BY n.id DESC LIMIT 100
                 """, (rs, n) -> new Notice(rs.getString("id"), rs.getString("title"), rs.getString("body"),
                 rs.getObject("created_at", LocalDateTime.class), rs.getBoolean("is_read")),
-                access.currentUser(), tenant(), audience(), access.currentUser()));
+                access.currentUser(), tenant(), audience(), access.currentUser(), access.currentUser()));
     }
 
     /** 标记通知已读；通知不可见或不存在时不产生记录，重复调用无副作用。 */
@@ -50,8 +51,9 @@ public class NoticeController extends BaseController {
                 INSERT INTO t_system_notice_read (notice_id, user_id)
                 SELECT n.id, ? FROM t_system_notice n WHERE n.id = ? AND n.scope_id IN (0, ?) AND n.audience IN ('ALL', ?)
                   AND NOT EXISTS (SELECT 1 FROM t_class_paper_notice_target t WHERE t.notice_id=n.id AND t.student_id<>?)
+                  AND NOT EXISTS (SELECT 1 FROM t_system_notice_staff_target t WHERE t.notice_id=n.id AND t.user_id<>?)
                 ON DUPLICATE KEY UPDATE read_at = read_at
-                """, access.currentUser(), id, tenant(), audience(), access.currentUser());
+                """, access.currentUser(), id, tenant(), audience(), access.currentUser(), access.currentUser());
         return success();
     }
 
