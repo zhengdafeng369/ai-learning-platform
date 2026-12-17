@@ -1,9 +1,12 @@
 package com.ai.learning.modules.practice.assignment;
 
+import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.framework.response.Result;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -18,6 +21,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ClassPaperController {
     private final ClassPaperAssignments papers;
+    private final PaperDocumentClient documents;
 
     /**
      * 班级作业统计报告，仅平台账号与机构管理员可调用；className 为班级名关键字，可空。
@@ -25,6 +29,49 @@ public class ClassPaperController {
     @GetMapping("/report")
     public Result<List<ClassPaperAssignments.ClassReport>> report(@RequestParam(required = false) String className) {
         return Result.success(papers.reports(className));
+    }
+
+    /**
+     * 上传原生 PDF/Word 布置作业：服务端解析出题目后由前端校对，再把校对结果提交到这里发布。
+     * 这里只负责第一次解析，不落库，教师放弃即不产生任何数据。
+     */
+    @PostMapping("/parse-document")
+    public Result<List<ClassPaperAssignments.ParsedQuestion>> parseDocument(@RequestParam("file") MultipartFile file) {
+        if (file.getSize() > 20L * 1024 * 1024) throw new BusinessException("文件不能超过 20MB");
+        String name = java.util.Objects.toString(file.getOriginalFilename(), "").toLowerCase();
+        if (!name.endsWith(".pdf") && !name.endsWith(".docx")) {
+            throw new BusinessException("仅支持原生 PDF 或 Word（.docx）试卷");
+        }
+        return Result.success(documents.parse(file));
+    }
+
+    /**
+     * 用校对后的题目直接布置作业并发布到班级。
+     *
+     * @param title     作业名称
+     * @param subject   学科编码，可空（默认初中数学）
+     * @param classId   目标班级
+     * @param dueAt     截止时间（ISO），可空
+     * @param sourceName 原始文件名，仅用于追溯
+     * @param questions 校对后的题目
+     * @return 新作业 ID
+     */
+    @PostMapping("/document")
+    public Result<String> publishDocument(@RequestParam String title,
+                                          @RequestParam(required = false) String subject,
+                                          @RequestParam long classId,
+                                          @RequestParam(required = false)
+                                          @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+                                          LocalDateTime dueAt,
+                                          @RequestParam(required = false) String sourceName,
+                                          @RequestBody List<ClassPaperAssignments.ParsedQuestion> questions) {
+        return Result.success(papers.importDocument(title, subject, classId, dueAt, sourceName, questions));
+    }
+
+    /** 学生认领作业，返回认领时间；认领是提交的前置条件。 */
+    @PostMapping("/{id}/claim")
+    public Result<String> claim(@PathVariable long id) {
+        return Result.success(papers.claim(id));
     }
 
     /** 教师自己创建的作业列表（含未发布草稿）。 */

@@ -28,11 +28,23 @@ export interface ClassPaper {
   practiceStatus?: number | string | null
   practicePartial?: boolean
   dueAt: string | null
+  claimedAt?: string | null
 }
 export interface Submission {
   studentId: string
   name: string
   submittedAt: string | null
+  claimedAt?: string | null
+}
+/** 文档解析出的题目：answer 为空表示需要教师补全后才能发布。 */
+export interface ParsedQuestion {
+  no: number
+  type: string
+  stem: string
+  choices: string[]
+  answer: string
+  score: number
+  issue?: string
 }
 const base = '/api/practice/assignments'
 type Response<T> = Promise<{ data: T }>
@@ -57,3 +69,21 @@ export interface ClassPaperReport {
 }
 export const classPaperReports = (className?: string): Response<ClassPaperReport[]> =>
   request.get(`${base}/report`, { params: { className } })
+
+/** 上传原生 PDF/Word 解析成题目，供教师校对；不产生任何数据。 */
+export const parsePaperDocument = (file: File): Response<{ success: boolean; count: number; questions: ParsedQuestion[] }> => {
+  const form = new FormData()
+  form.append('file', file)
+  return request.post(`${base}/parse-document`, form, { headers: { 'Content-Type': 'multipart/form-data' } })
+}
+
+/** 用校对后的题目直接布置作业并发布到班级。 */
+export const publishDocumentPaper = (payload: {
+  title: string; subject?: string; classId: string; dueAt?: string
+  sourceName?: string; questions: ParsedQuestion[]
+}): Response<string> => request.post(`${base}/document`, payload.questions, {
+  params: { title: payload.title, subject: payload.subject, classId: payload.classId, dueAt: payload.dueAt, sourceName: payload.sourceName }
+})
+
+/** 学生认领作业，返回认领时间；认领后才能提交。 */
+export const claimPaper = (id: string): Response<string> => request.post(`${base}/${id}/claim`)

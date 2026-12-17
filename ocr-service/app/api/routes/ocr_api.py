@@ -423,6 +423,25 @@ if HAS_FASTAPI and APIRouter is not None:
 
     router = APIRouter(tags=["OCR识别"])
 
+    @router.post("/parse-paper")
+    async def parse_paper_document(file: UploadFile = File(..., description="原生 PDF 或 DOCX 试卷文件")):
+        """把可复制文字的试卷文件切成题目列表，供教师校对后布置作业。
+
+        只做文本抽取与规则切分，不做 OCR、不调用大模型；扫描版 PDF 会返回空列表。
+        """
+        from app.service.ocr.document_paper import parse_document_questions
+
+        body = await file.read()
+        if not body:
+            raise HTTPException(status_code=400, detail="文件为空")
+        try:
+            questions = await asyncio.to_thread(parse_document_questions, body)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=f"无法解析该文件：{error}") from error
+        if not questions:
+            raise HTTPException(status_code=400, detail="未识别到题目，请确认上传的是含文字层的 PDF 或 Word")
+        return {"success": True, "count": len(questions), "questions": questions}
+
     @router.post("/recognize")
     async def ocr_recognize(
         subject: PaperSubject = Form(..., description="试卷学科编码"),

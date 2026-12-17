@@ -40,12 +40,14 @@ public class ClassPaperAssignments {
     private final ObjectMapper json;
     private final PracticeAccess access;
 
-    public record Summary(String id, String title, String className, String publishedAt, String practiceId, LocalDateTime dueAt, String subject, Integer practiceStatus, boolean practicePartial) {}
+    public record Summary(String id, String title, String className, String publishedAt, String practiceId, LocalDateTime dueAt, String subject, Integer practiceStatus, boolean practicePartial, String claimedAt) {}
     public record ClassOption(String id, String name) {}
-    public record Submission(String studentId, String name, String submittedAt) {}
+    public record Submission(String studentId, String name, String submittedAt, String claimedAt) {}
     public record Draft(String title, JsonNode state) {}
     public record Heading(String title, String subject, Long previousPracticeId) {}
     public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure) {}
+    /** 教师上传文档解析出的题目，answer 为空表示缺答案，必须在校对后补齐才能发布。 */
+    public record ParsedQuestion(int no, String type, String stem, List<String> choices, String answer, double score) {}
 
     record Actor(long id, long tenant) {}
     /**
@@ -62,30 +64,63 @@ public class ClassPaperAssignments {
         return new Actor((Long) SecurityContextHolder.getContext().getAuthentication().getPrincipal(), tenant);
     }
 
+    /** 角色名，用于区分教师与机构管理员的不同数据范围。 */
+    String roleName() {
+        return String.valueOf(TenantContext.getTenantName());
+    }
+
     /**
-     * 当前教师可发布的班级列表：仅返回其担任班主任或助教（role_type 为 HEAD_TEACHER/ASSISTANT_TEACHER）且有效的班级。
+     * 可以布置作业的角色：教师与机构管理员（含租户管理员）。
+     * 管理员没有「任教班级」，其可见班级按机构范围放大，见 {@link #classes()}。
+     */
+    Actor staffActor() {
+        String role = roleName();
+        if (!List.of("TEACHER", "ADMIN", "TENANT_ADMIN", "INSTITUTION_ADMIN").contains(role)) {
+            throw new BusinessException("当前账号无权布置作业");
+        }
+        Long tenant = TenantContext.getTenantId();
+        if (tenant == null || tenant <= 0) throw new BusinessException("当前账号无权布置作业");
+        return new Actor((Long) SecurityContextHolder.getContext().getAuthentication().getPrincipal(), tenant);
+    }
+
+    /**
+     * 可发布班级：教师只看到自己担任班主任/助教的班级，机构管理员可看到本机构全部班级。
      */
     public List<ClassOption> classes() {
-        Actor teacher = actor("TEACHER");
+        Actor staff = staffActor();
+        if (!"TEACHER".equals(roleName())) {
+            return db.query("""
+                SELECT c.id, c.class_name FROM t_class c
+                WHERE c.tenant_id=? AND c.deleted=0 ORDER BY c.class_name, c.id
+                """, (rs, n) -> new ClassOption(rs.getString(1), rs.getString(2)), staff.tenant);
+        }
         return db.query("""
             SELECT DISTINCT c.id, c.class_name FROM t_class c
             JOIN t_class_user m ON m.class_id=c.id AND m.tenant_id=c.tenant_id
             WHERE c.tenant_id=? AND c.deleted=0 AND m.user_id=? AND m.status=1
               AND m.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
             ORDER BY c.class_name, c.id
-            """, (rs, n) -> new ClassOption(rs.getString(1), rs.getString(2)), teacher.tenant, teacher.id);
+            """, (rs, n) -> new ClassOption(rs.getString(1), rs.getString(2)), staff.tenant, staff.id);
     }
 
     /**
-     * 当前教师创建的作业列表（含未发布草稿，此时 practiceId/practiceStatus 为 null），按更新时间倒序。
+     * 当前账号创建的作业列表（含未发布草稿）；机构管理员看到本机构全部作业。
      */
     public List<Summary> teacherPapers() {
-        Actor teacher = actor("TEACHER");
+        Actor staff = staffActor();
+        if (!"TEACHER".equals(roleName())) {
+            return db.query("""
+                SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL
+                FROM t_class_paper_assignment a
+                LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
+                WHERE a.tenant_id=? ORDER BY a.updated_at DESC, a.id DESC
+                """, this::summary, staff.tenant);
+        }
         return db.query("""
-            SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE FROM t_class_paper_assignment a
+            SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL FROM t_class_paper_assignment a
             LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
             WHERE a.tenant_id=? AND a.teacher_id=? ORDER BY a.updated_at DESC, a.id DESC
-            """, this::summary, teacher.tenant, teacher.id);
+            """, this::summary, staff.tenant, staff.id);
     }
 
     /**
@@ -100,7 +135,8 @@ public class ClassPaperAssignments {
             SELECT a.id,a.title,c.class_name,a.published_at,s.practice_id,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),p.status,
                    p.status=2 AND (NULLIF(p.failed_pages,'') IS NOT NULL OR EXISTS (
                        SELECT 1 FROM t_student_answer a WHERE a.exam_activity_id=p.id
-                           AND a.student_code=p.student_code AND a.grade_status='ungraded'))
+                           AND a.student_code=p.student_code AND a.grade_status='ungraded')),
+                   s.claimed_at
             FROM t_class_paper_submission s
             JOIN t_class_paper_assignment a ON a.id=s.assignment_id
             LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
@@ -112,7 +148,8 @@ public class ClassPaperAssignments {
 
     private Summary summary(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         return new Summary(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getObject(6, LocalDateTime.class),
-                SubjectRules.schoolSubject(java.util.Objects.toString(rs.getString(7), "JHighSchool_Math")), rs.getObject(8, Integer.class), rs.getBoolean(9));
+                SubjectRules.schoolSubject(java.util.Objects.toString(rs.getString(7), "JHighSchool_Math")), rs.getObject(8, Integer.class), rs.getBoolean(9),
+                rs.getString(10));
     }
 
     public record ClassReport(String assignmentId, String className, String title, long assigned, long submitted,
@@ -188,7 +225,7 @@ public class ClassPaperAssignments {
      * 读取当前教师的未发布草稿；已发布或不属于该教师时抛业务异常（不返回空）。
      */
     public Draft draft(long id) {
-        return readDraft(id, actor("TEACHER"), false);
+        return readDraft(id, staffActor(), false);
     }
 
     private Draft readDraft(long id, Actor teacher, boolean lock) {
@@ -206,7 +243,7 @@ public class ClassPaperAssignments {
      * 更新使用带 published_at IS NULL 的条件更新，影响行数不为 1 即视为并发发布，抛业务异常要求重新打开。</p>
      */
     public String save(Long id, Draft draft) {
-        Actor teacher = actor("TEACHER");
+        Actor teacher = staffActor();
         String title = draft.title() == null ? "" : draft.title().strip();
         if (title.isEmpty() || title.length() > 120 || draft.state() == null || !draft.state().isObject()) {
             throw new BusinessException("请输入 1–120 字的试卷名称并保留组卷草稿");
@@ -232,7 +269,7 @@ public class ClassPaperAssignments {
     /** 发布时固定名单和试卷，后续交卷状态通过名单与练习编号关联。 */
     @Transactional
     public void publish(long id, long classId) {
-        Actor teacher = actor("TEACHER");
+        Actor teacher = staffActor();
         if (classes().stream().noneMatch(c -> c.id().equals(Long.toString(classId)))) {
             throw new BusinessException("请选择自己任教的班级");
         }
@@ -262,7 +299,7 @@ public class ClassPaperAssignments {
      * 用于收藏题分配的学生选择列表。
      */
     public List<PracticeAccess.Student> assignableStudents() {
-        Actor teacher = actor("TEACHER");
+        Actor teacher = staffActor();
         var students = new java.util.LinkedHashMap<String, PracticeAccess.Student>();
         access.directlyManagedStudents(access.current()).forEach(student -> students.put(student.id(), student));
         db.query("""
@@ -289,7 +326,7 @@ public class ClassPaperAssignments {
     /** 一份练习共享同一截止时间，名单、通知在同一事务中提交。 */
     @Transactional
     public String assignFavorite(long favoriteId, List<Long> studentIds, String title, LocalDateTime due) {
-        Actor teacher = actor("TEACHER");
+        Actor teacher = staffActor();
         if (due == null || !due.isAfter(shanghaiNow()) || title == null || title.isBlank() || title.length() > 90) {
             throw new BusinessException("请填写 1–90 字练习名称和未来的截止时间");
         }
@@ -330,6 +367,65 @@ public class ClassPaperAssignments {
         return Long.toString(id);
     }
 
+    /**
+     * 用上传文档解析出的题目直接布置作业：建草稿 → 发布到班级 → 记录来源文件与截止时间。
+     *
+     * <p>题目要求：题干与答案非空、题型合法、分值大于 0、选择题必须四个选项；
+     * 任何一条不满足都抛业务异常，不产生草稿与名单。</p>
+     *
+     * @param title    作业名称（1–120 字）
+     * @param subject  学科编码，空值按初中数学处理
+     * @param classId  发布到的班级，必须是当前账号可见班级
+     * @param due      截止时间，可空
+     * @param fileName 原始文件名，仅用于追溯
+     * @param questions 已由教师校对过的题目列表
+     * @return 新作业 ID
+     */
+    @Transactional
+    public String importDocument(String title, String subject, long classId, LocalDateTime due,
+                                 String fileName, List<ParsedQuestion> questions) {
+        Actor staff = staffActor();
+        String paperTitle = title == null ? "" : title.strip();
+        if (paperTitle.isEmpty() || paperTitle.length() > 120) throw new BusinessException("请输入 1–120 字的作业名称");
+        if (questions == null || questions.isEmpty()) throw new BusinessException("请先上传并解析试卷");
+        if (questions.size() > 100) throw new BusinessException("单份作业最多 100 题");
+        if (due != null && !due.isAfter(shanghaiNow())) throw new BusinessException("截止时间必须晚于当前时间");
+        String schoolSubject = SubjectRules.schoolSubject(subject == null || subject.isBlank() ? "JHighSchool_Math" : subject);
+
+        var state = json.createObjectNode().put("subject", schoolSubject);
+        var blueprint = state.putObject("blueprint");
+        var rows = blueprint.putArray("rows");
+        var items = blueprint.putArray("items");
+        for (int i = 0; i < questions.size(); i++) {
+            ParsedQuestion question = questions.get(i);
+            String stem = question.stem() == null ? "" : question.stem().strip();
+            String answer = question.answer() == null ? "" : question.answer().strip();
+            String type = question.type() == null ? "" : question.type().strip();
+            if (stem.isEmpty()) throw new BusinessException("第 " + (i + 1) + " 题缺少题干");
+            if (answer.isEmpty()) throw new BusinessException("第 " + (i + 1) + " 题缺少答案，请补齐后再发布");
+            if (!List.of("选择题", "填空题", "解答题").contains(type)) throw new BusinessException("第 " + (i + 1) + " 题题型无效");
+            if (question.score() <= 0) throw new BusinessException("第 " + (i + 1) + " 题分值必须大于 0");
+            List<String> choices = question.choices() == null ? List.of() : question.choices();
+            if ("选择题".equals(type) && (choices.size() != 4 || choices.stream().anyMatch(choice -> choice == null || choice.isBlank())))
+                throw new BusinessException("第 " + (i + 1) + " 题需要四个有效选项");
+            rows.addObject().put("id", i + 1).put("type", type).put("score", question.score());
+            var exercise = items.addObject().put("id", i + 1).putObject("exercise");
+            exercise.put("stem", stem);
+            var choiceArray = exercise.putArray("choices");
+            choices.forEach(choiceArray::add);
+            exercise.put("answer", answer);
+            exercise.put("explanation", "");
+            exercise.putNull("shape");
+        }
+        long id = Long.parseLong(save(null, new Draft(paperTitle, state)));
+        db.update("UPDATE t_class_paper_assignment SET source_type='document', source_file=? WHERE id=?", fileName, id);
+        publish(id, classId);
+        if (due != null) db.update("UPDATE t_class_paper_assignment SET due_at=? WHERE id=?", due, id);
+        log.info("文档作业发布 tenantId={}, staffId={}, assignmentId={}, file={}, questions={}",
+                staff.tenant, staff.id, id, fileName, questions.size());
+        return Long.toString(id);
+    }
+
     private static LocalDateTime shanghaiNow() {
         return LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
     }
@@ -338,14 +434,21 @@ public class ClassPaperAssignments {
      * 查看某份作业的交卷情况（学生、姓名、交卷时间），仅作业创建教师可读。
      */
     public List<Submission> submissions(long id) {
-        Actor teacher = actor("TEACHER");
+        Actor staff = staffActor();
+        String owner = "TEACHER".equals(roleName()) ? " AND a.teacher_id=?" : "";
+        var args = new java.util.ArrayList<Object>();
+        args.add(id); args.add(staff.tenant);
+        if (!owner.isEmpty()) args.add(staff.id);
         return db.query("""
-            SELECT s.student_id,s.student_name,s.submitted_at FROM t_class_paper_submission s
+            SELECT s.student_id,s.student_name,
+                   DATE_FORMAT(s.submitted_at,'%Y-%m-%d %H:%i:%s'),
+                   DATE_FORMAT(s.claimed_at,'%Y-%m-%d %H:%i:%s')
+            FROM t_class_paper_submission s
             JOIN t_class_paper_assignment a ON a.id=s.assignment_id
-            WHERE a.id=? AND a.tenant_id=? AND a.teacher_id=?
+            WHERE a.id=? AND a.tenant_id=?""" + owner + """
             ORDER BY s.student_name,s.student_id
-            """, (rs, n) -> new Submission(rs.getString(1), rs.getString(2), rs.getString(3)),
-                id, teacher.tenant, teacher.id);
+            """, (rs, n) -> new Submission(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)),
+                args.toArray());
     }
 
     /**
@@ -363,11 +466,11 @@ public class ClassPaperAssignments {
             .stream().findFirst().orElseThrow(() -> new BusinessException("试卷不存在或未发布给你"));
     }
 
-    /** 与批改任务登记共用事务，锁定名单行，重复上传只保留第一次提交。 */
+    /** 与批改任务登记共用事务，锁定名单行，重复上传只保留第一次提交；未认领不允许提交。 */
     public Heading lockForUpload(long id) {
         Actor student = actor("STUDENT");
         return db.query("""
-            SELECT a.title,s.practice_id,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),p.status
+            SELECT a.title,s.practice_id,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),p.status,s.claimed_at
             FROM t_class_paper_submission s
             JOIN t_class_paper_assignment a ON a.id=s.assignment_id
             LEFT JOIN t_practice p ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
@@ -379,10 +482,38 @@ public class ClassPaperAssignments {
                 LocalDateTime due = rs.getObject(3, LocalDateTime.class);
                 if (previous == null && due != null && !due.isAfter(shanghaiNow()))
                     throw new BusinessException("已超过练习截止时间");
+                if (rs.getObject(6, LocalDateTime.class) == null)
+                    throw new BusinessException("请先在作业列表点「认领」再提交");
                 return new Heading(rs.getString(1), SubjectRules.schoolSubject(
                         java.util.Objects.toString(rs.getString(4), "JHighSchool_Math")), previous);
             }, id, student.tenant, student.id).stream().findFirst()
                 .orElseThrow(() -> new BusinessException("试卷不存在或未发布给你"));
+    }
+
+    /**
+     * 学生认领作业：记录认领时间，作为「已认领待完成」的监督口径，也是提交的前置条件。
+     *
+     * @return 认领时间（首次认领的时间；重复调用保持原值）
+     */
+    @Transactional
+    public String claim(long id) {
+        Actor student = actor("STUDENT");
+        var due = db.query("""
+            SELECT a.due_at FROM t_class_paper_submission s
+            JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+            WHERE a.id=? AND a.tenant_id=? AND s.student_id=? AND a.published_at IS NOT NULL
+            """, (rs, n) -> rs.getObject(1, LocalDateTime.class), id, student.tenant, student.id)
+            .stream().findFirst().orElseThrow(() -> new BusinessException("作业不存在或未发布给你"));
+        if (due != null && !due.isAfter(shanghaiNow())) throw new BusinessException("作业已过截止时间，无法认领");
+        db.update("""
+            UPDATE t_class_paper_submission SET claimed_at=COALESCE(claimed_at,CURRENT_TIMESTAMP)
+            WHERE assignment_id=? AND student_id=?
+            """, id, student.id);
+        log.info("作业认领 tenantId={}, studentId={}, assignmentId={}", student.tenant, student.id, id);
+        return db.queryForObject("""
+            SELECT DATE_FORMAT(claimed_at,'%Y-%m-%d %H:%i:%s') FROM t_class_paper_submission
+            WHERE assignment_id=? AND student_id=?
+            """, String.class, id, student.id);
     }
 
     /**

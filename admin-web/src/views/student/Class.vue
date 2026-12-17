@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppPagination from '@/components/AppPagination.vue'
+import AssignHomeworkDialog from '@/views/exam/AssignHomeworkDialog.vue'
 import { schoolGrades } from '@/utils/registration'
 import { reactive, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -33,6 +34,17 @@ const classList = ref<ClassInfo[]>([])
 const total = ref(0)
 const pageNum = ref(1)
 const pageSize = ref(10)
+
+/** 布置作业：把当前行的班级传给弹层，发布成功后提示教师去「我的试卷」查看认领与提交。 */
+const homeworkOpen = ref(false)
+const homeworkTarget = ref<{ id: string; name: string }>()
+function assignHomework(row: ClassInfo) {
+  homeworkTarget.value = { id: String(row.id), name: row.className }
+  homeworkOpen.value = true
+}
+function onHomeworkPublished() {
+  ElMessage.success('作业已发布，学生可在「班级试卷与练习」里认领')
+}
 
 // ============ 搜索 ============
 const searchForm = reactive({ className: '', gradeCode: '', status: null as number | null })
@@ -236,16 +248,20 @@ onMounted(() => {
         <el-table-column prop="classroom" label="教室" width="100" />
         <el-table-column label="状态" width="80"><template #default="{row}"><el-tag :type="getStatusTag(row.status).type" size="small">{{ getStatusTag(row.status).text }}</el-tag></template></el-table-column>
         <el-table-column prop="createTime" label="创建时间" width="120" />
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{row}">
             <el-button type="primary" size="small" link @click="handleDetail(row)">详情</el-button>
             <el-button type="primary" size="small" link @click="handleEdit(row)">编辑</el-button>
+            <el-button type="success" size="small" link @click="assignHomework(row)">布置作业</el-button>
             <el-button type="danger" size="small" link @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
 
       <AppPagination v-model:current-page="pageNum" v-model:page-size="pageSize" :total="total" :page-sizes="[10,20,50]" />
+    </el-card>
+    <AssignHomeworkDialog v-model="homeworkOpen" :class-id="homeworkTarget?.id ?? ''"
+      :class-name="homeworkTarget?.name ?? ''" @published="onHomeworkPublished" />
     </el-card>
 
     <!-- 新增/编辑弹窗 -->

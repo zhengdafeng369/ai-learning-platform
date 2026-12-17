@@ -82,6 +82,10 @@ server:
 # 部署时可用 PRACTICE_CROP_ROOT 覆盖为绝对路径。
 practice:
   crop-root: ${PRACTICE_CROP_ROOT:../ocr-service/outputs/crops}
+  # 布置作业：上传原生 PDF/Word 时调用的 Python 文档解析接口（只抽文本切题，不做批改）。
+  # Python 侧开启 X-API-Key 鉴权时，用 PRACTICE_DOCUMENT_PARSE_KEY 注入同一个密钥。
+  document-parse-url: ${PRACTICE_DOCUMENT_PARSE_URL:http://127.0.0.1:8000/api/ocr/parse-paper}
+  document-parse-key: ${PRACTICE_DOCUMENT_PARSE_KEY:}
   # 错题对账：后台定时把「已批改且判错」的作答幂等登记进错题状态表 t_mistake_item，
   # 与 Python 批改结果解耦，不依赖学生打开错题集。关闭后只保留学生查看错题集时的懒登记。
   mistake-reconcile-enabled: ${PRACTICE_MISTAKE_RECONCILE_ENABLED:true}

@@ -32,6 +32,19 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 `POST /api/practice/upload` 的 multipart 字段 `examTime` 接收北京时间 ISO 本地日期时间，例如 `2026-12-07T09:30:00`。上传页面要求填写。服务端拒绝未来时间，旧客户端省略时仍可上传。周、月、季度学情报告按考试时间归属，未记录考试时间时使用练习完成时间。
 
+## 布置作业（教师 / 机构管理员）
+
+教师与机构管理员可以在班级列表直接上传原生 PDF / Word 布置作业，学生认领后打印、拍照提交。接口都在 `/api/practice/assignments` 下。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 抽取文本并按题号切题，只返回题目草稿，不落库；扫描版 PDF 返回 400「未识别到题目」 |
+| `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是校对后的题目数组 `[{no,type,stem,choices,answer,score}]`。服务端校验题干/答案非空、选择题四个选项、分值大于 0，然后建草稿并直接发布 |
+| `POST /{id}/claim` | 学生认领作业，写入 `t_class_paper_submission.claimed_at`，返回认领时间；认领是提交的前置条件 |
+| `GET /{id}/submissions` | 返回 `claimedAt` 与 `submittedAt`，教师据此监督认领与交卷 |
+
+未认领直接调用 `POST /api/practice/upload` 提交会返回「请先在作业列表点『认领』再提交」。机构管理员可看到本机构全部班级与作业，教师仅限自己任教的班级。
+
 ## 批改状态与结算
 
 学生班级试卷列表的 `practicePartial` 表示已完成处理但部分题目或页面仍无法判定。新批改中整卷无法判定时返回失败状态并保留逐题诊断，班级交卷可补传。同类解答题正在处理时，重复请求提示稍后查看，已完成的重复请求返回原练习编号。

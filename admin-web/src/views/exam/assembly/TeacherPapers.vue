@@ -86,13 +86,20 @@ defineExpose({ open })
         <p>已交 {{ submitted }} 人，未交 {{ roster.length - submitted }} 人</p>
         <el-table :data="roster">
           <el-table-column prop="name" label="学生" min-width="110" />
+          <el-table-column label="认领状态" width="90">
+            <template #default="{ row }">{{ row.claimedAt ? '已认领' : '未认领' }}</template>
+          </el-table-column>
           <el-table-column label="交卷状态" width="90">
             <template #default="{ row }">{{ row.submittedAt ? '已交' : '未交' }}</template>
+          </el-table-column>
+          <el-table-column label="认领时间" min-width="145">
+            <template #default="{ row }">{{ row.claimedAt || '—' }}</template>
           </el-table-column>
           <el-table-column label="交卷时间" min-width="145">
             <template #default="{ row }">{{ row.submittedAt || '—' }}</template>
           </el-table-column>
         </el-table>
+        <p class="roster-hint">学生需先在「班级试卷与练习」中点「认领并打印」，才会出现提交入口。</p>
       </section>
     </div>
   </el-dialog>
