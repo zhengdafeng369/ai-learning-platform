@@ -8,6 +8,7 @@
 import { defineStore } from 'pinia'
 import { loginApi, getUserInfoApi } from '@/api/user'
 import { usePermissionStore } from '@/stores/permission'
+import { markActive } from '@/utils/idleSession'
 
 /** 登录用户信息：字段与 /api/user/info 返回对齐，缺字段时按可选处理。 */
 interface UserInfo {
@@ -65,6 +66,8 @@ export const useUserStore = defineStore('user', {
             localStorage.setItem('tenantName', tenantName || '')
             localStorage.setItem('userType', userType || '')
             this.setToken(token)
+            // 登录本身算一次操作：否则登录前遗留的闲置时间会被当成刚离开，登录后立刻被自动退出。
+            markActive()
             await this.getUserInfo()
             return localStorage.getItem('token') === token ? response.data : null
         },

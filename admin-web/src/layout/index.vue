@@ -6,8 +6,10 @@ import { ElMessage } from 'element-plus'
 import LayoutAside from './components/LayoutAside.vue'
 import LayoutHeader from './components/LayoutHeader.vue'
 import { useLayoutNavigation } from '@/composables/useLayoutNavigation'
-import { changePassword, logoutApi, readMyAvatar, saveMyAvatar, loginPhoneStatus, sendLoginPhoneCode, verifyLoginPhone } from '@/api/user'
+import { changePassword, logoutApi, readMyAvatar, saveMyAvatar, loginPhoneStatus, sendLoginPhoneCode, touchSession, verifyLoginPhone } from '@/api/user'
 import { identityFromIdCard, validIdCard } from '@/utils/registration'
+import { IDLE_TIMEOUT_MS, idleExpired, startIdleWatcher } from '@/utils/idleSession'
+import { setLoginNotice } from '@/utils/loginNotice'
 import { useUserStore } from '@/stores/modules/user'
 import { currentAccess, publishNotice, readNotice, systemNotices, updateMyProfile, type AccessState, type SystemNotice } from '@/api/billing'
 
@@ -187,7 +189,35 @@ function reloadOnSessionChange(event: StorageEvent) {
   }
 }
 
+/**
+ * 闲置自动退出：先吊销服务端会话，再清本地登录态并回登录页。
+ * 服务端会话可能已经失效，登出接口失败不影响本地清理。
+ */
+let stopIdleWatcher: (() => void) | undefined
+let idleLoggingOut = false
+async function logoutForIdle() {
+  if (idleLoggingOut) return
+  idleLoggingOut = true
+  stopIdleWatcher?.()
+  stopIdleWatcher = undefined
+  try { await logoutApi() } catch { /* 会话已失效时照常清理本地状态 */ }
+  user.logout()
+  // 登录页展示退出原因，替代一闪而过的全局提示。
+  setLoginNotice(`超过 ${IDLE_TIMEOUT_MS / 60000} 分钟未操作，已自动退出登录`)
+  await router.push('/login')
+}
+
 onMounted(async () => {
+  // 先判断离开期间（关标签页、休眠、切走）是否已闲置超时，再开始监听本次会话的活动。
+  if (idleExpired()) {
+    void logoutForIdle()
+    return
+  }
+  stopIdleWatcher = startIdleWatcher(() => { void logoutForIdle() }, IDLE_TIMEOUT_MS, () => {
+    // 只有真实操作才向服务端续期，后台轮询不带这个心跳，会话闲置 30 分钟后 token 就会失效。
+    void touchSession().catch(() => {})
+  })
+  void touchSession().catch(() => {})
   window.addEventListener('storage', reloadOnSessionChange)
   window.addEventListener('storage', refreshOnSessionChange)
   window.addEventListener('billing-access-restricted', refreshMembership)
@@ -203,6 +233,7 @@ onMounted(async () => {
   await refreshMembership()
 })
 onUnmounted(() => {
+  stopIdleWatcher?.()
   window.removeEventListener('storage', reloadOnSessionChange)
   window.clearInterval(noticeTimer)
   window.removeEventListener('storage', refreshOnSessionChange)

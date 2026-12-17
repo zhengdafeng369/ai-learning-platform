@@ -42,6 +42,12 @@ public interface AuthService {
     void logout(String token);
 
     /**
+     * 活跃续期：只应由前端在真实用户操作后调用，把该 token 的服务端会话闲置计时重置。
+     * 后台轮询不调用此方法，因此闲置超时后会话会自然过期，token 随之失效。
+     */
+    void touch(String token);
+
+    /**
      * 注册页可选机构列表：只取正常状态机构，按创建时间倒序，仅暴露 ID 与名称。
      */
     List<TenantOptionVO> getActiveTenantList();

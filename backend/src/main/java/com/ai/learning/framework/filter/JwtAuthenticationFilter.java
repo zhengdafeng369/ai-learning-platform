@@ -54,7 +54,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Autowired private AuthSessions sessions;
 
     private static final Set<String> ACCOUNT_PATHS = Set.of(
-            "/api/auth/logout", "/api/permissions/me", "/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/wallet", "/api/billing/recharge/mine/invite-quote", "/api/billing/recharge/mine/bind-invite", "/api/user/info", "/api/user/profile", "/api/user/profile/avatar", "/api/user/changePassword", "/api/user/login-phone", "/api/user/login-phone/code", "/api/notices"
+            "/api/auth/logout", "/api/auth/touch", "/api/permissions/me", "/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/wallet", "/api/billing/recharge/mine/invite-quote", "/api/billing/recharge/mine/bind-invite", "/api/user/info", "/api/user/profile", "/api/user/profile/avatar", "/api/user/changePassword", "/api/user/login-phone", "/api/user/login-phone/code", "/api/notices"
     );
 
     private static final Set<String> READ_ONLY_POSTS = Set.of("/api/user/page", "/api/role/page");
@@ -96,6 +96,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         } else {
             Long userId = jwtUtil.getUserId(token);
             if (!sessions.valid(token, userId)) {
+                // 登出必须幂等：token 合法但服务端会话已过期/已被清理时也放行，
+                // 由控制器照常清理并返回成功，前端才能正常退出而不是收到 401。
+                if ("/api/auth/logout".equals(path)) {
+                    chain.doFilter(request, response);
+                    return;
+                }
                 reject(response, 401, "登录会话已失效，请重新登录");
                 return;
             }

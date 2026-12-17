@@ -146,6 +146,19 @@ public class AuthController {
     }
 
     /**
+     * 活跃续期（前端心跳）：只在用户真实操作后调用，用于重置服务端会话的闲置计时。
+     *
+     * <p>未带 token 或服务端会话已闲置过期时返回 401，前端据此清理登录态，
+     * 这就是闲置超时的强制生效点。后台轮询不走这个接口，所以不会续期。
+     */
+    @PostMapping("/touch")
+    public Result<Void> touch(HttpServletRequest request) {
+        String token = request.getHeader("Authorization");
+        if (token != null && token.startsWith("Bearer ")) authService.touch(token.substring(7));
+        return Result.success();
+    }
+
+    /**
      * 登出：吊销请求头里携带的这个 token 对应的服务端会话。
      *
      * <p>未带 Bearer 头时直接返回成功（幂等），便于前端无论如何都能清本地状态。

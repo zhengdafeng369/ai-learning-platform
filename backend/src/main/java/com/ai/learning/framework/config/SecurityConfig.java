@@ -42,6 +42,8 @@ public class SecurityConfig {
      */
     private static final String[] PERMIT_ALL_URLS = {
             "/api/auth/login",
+            // 登出必须幂等：本地登录态已清或 token 已过期时也要能成功返回，不能把用户卡在 401。
+            "/api/auth/logout",
             "/api/practice/events/stream",
             "/api/auth/register",
             "/api/auth/registration-sms-required", "/api/auth/student-invite", "/api/auth/sms/code", "/api/auth/password-reset/sms",

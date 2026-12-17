@@ -210,6 +210,14 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
+     * 活跃续期：前端在真实用户操作后调用，刷新会话的闲置计时；轮询类请求不走这里。
+     */
+    @Override
+    public void touch(String token) {
+        sessions.touch(token);
+    }
+
+    /**
      * 注册页的机构下拉数据：只查状态正常的机构，且只回填 ID 与名称（不暴露地址、联系方式等）。
      */
     @Override

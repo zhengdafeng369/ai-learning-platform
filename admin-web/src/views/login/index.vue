@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { registerApi, sendSmsCode, resetPasswordBySms, previewStudentInvite, registrationSmsRequired } from '@/api/user'
 import { registrationDraft } from '@/utils/registrationDraft'
+import { takeLoginNotice } from '@/utils/loginNotice'
 import { useUserStore } from '@/stores/modules/user'
 
 const router = useRouter()
@@ -13,6 +14,8 @@ const linkedInvite = typeof route.query.invite === 'string' && /^[A-Za-z0-9]{12}
 const userStore = useUserStore()
 
 const mode = ref<'login' | 'register' | 'reset'>(linkedInvite ? 'register' : 'login')
+/** 退出原因（闲置超时、会话失效），由登录页展示一次。 */
+const notice = ref(takeLoginNotice())
 const loading = ref(false)
 const loginError = ref('')
 const clock = ref(Date.now())
@@ -214,6 +217,8 @@ async function submitAccountForm() {
         <p>智能学习分析 SaaS 平台</p>
       </div>
 
+      <el-alert v-if="notice" class="login-notice" :title="notice" type="warning" @close="notice = ''" />
+
       <template v-if="mode === 'login'">
         <el-form @submit.prevent="handleLogin">
           <el-form-item>
@@ -310,6 +315,7 @@ async function submitAccountForm() {
 .form-hint { color: var(--el-text-color-secondary); margin-bottom: 16px; }
 .login-container { display: flex; justify-content: center; align-items: center; min-height: 100vh; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
 .login-box { box-sizing: border-box; width: min(500px, 94vw); padding: 40px; background: #fff; border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15); }
+.login-notice { margin-bottom: 14px; }
 .title-box { text-align: center; margin-bottom: 30px; h1 { font-size: 28px; color: #303133; margin: 0 0 8px 0; } p { font-size: 14px; color: #909399; margin: 0; } }
 .bottom-action { text-align: center; margin-top: 16px; font-size: 14px; color: #909399; }
 </style>

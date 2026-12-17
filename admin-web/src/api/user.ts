@@ -179,6 +179,14 @@ export function logoutApi() {
 }
 
 /**
+ * 活跃心跳：只在用户真实操作后调用，把服务端会话的闲置计时重置。
+ * 会话已闲置过期时后端返回 401，由请求层按登录失效提示并清理本地登录态。
+ */
+export function touchSession() {
+    return request({ url: '/api/auth/touch', method: 'post' })
+}
+
+/**
  * 发送短信验证码。
  * @param phone 接收手机号。
  * @param purpose 用途：register 注册、institution 机构入驻、reset 找回密码。

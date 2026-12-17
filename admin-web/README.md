@@ -64,7 +64,7 @@ npm run preview
 ```nginx
 location /api/ {
     client_max_body_size 100m;   # 至少大于 20m，建议与 PRACTICE_MAX_REQUEST_SIZE 对齐
-    proxy_read_timeout 120s;     # 20 MB 文档解析和整卷上传需要更长的读超时
+    proxy_read_timeout 600s;     # 图片型 PDF 逐页本地 OCR，10 页约 5 分钟；整卷上传也需要更长时间
     proxy_pass http://127.0.0.1:8080;
 }
 
@@ -107,6 +107,8 @@ location /api/practice/events/stream {
 
 
 切换账号后，仍在途的旧凭证请求及图片响应会被取消交付。退出登录、修改密码等异步操作在返回时再次核对当前会话。
+
+闲置 30 分钟没有真实操作（鼠标移动/点击、键盘、触摸、滚动）会自动退出：吊销服务端会话、清本地登录态并回登录页，登录页顶部展示退出原因。后台轮询和自动刷新不算操作，关掉标签页或电脑休眠的时间也计入闲置；活动时间记在 localStorage，多标签页共用。真实操作还会按分钟节流调用 `POST /api/auth/touch`，服务端会话同样按闲置上限过期（默认 30 分钟，`JWT_IDLE_EXPIRE` 可调），因此 token 被复制到别处闲置后也不可用。前端阈值可用 `VITE_IDLE_TIMEOUT_MINUTES` 覆盖，需与服务端保持一致，冲突时以服务端为准。
 
 
 切换其他标签页的登录账号或退出后，当前页面重新加载。权限结果按当前凭证应用，避免继续使用旧账号菜单。

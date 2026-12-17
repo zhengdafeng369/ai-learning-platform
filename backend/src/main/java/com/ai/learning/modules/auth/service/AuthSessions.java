@@ -14,10 +14,15 @@ import java.util.HexFormat;
 import java.util.Objects;
 
 /**
- * 登录会话登记与校验：把 token 与「用户 ID + 密码指纹」绑定在 Redis，生命周期跟随 JWT 有效期。
+ * 登录会话登记与校验：把 token 与「用户 ID + 密码指纹」绑定在 Redis，有效期取
+ * JWT 有效期与闲置上限中较短的一个。
  *
  * <p>校验时会回查数据库里的密码，因此改密码、停用账号（或逻辑删除）后，旧 token 立刻失效，
  * 不需要等 JWT 自然过期。Redis key 只存指纹，不落明文 token 与密码。
+ *
+ * <p>闲置控制：会话默认 30 分钟过期，只有前端在<b>真实用户操作</b>后调用的 {@link #touch(String)}
+ * 才会续期，后台轮询与自动刷新不会续期。这样 token 被复制到别处闲置超过 30 分钟后即不可用，
+ * 而不是一直有效到 JWT 的 7 天到期。
  */
 @Service
 @RequiredArgsConstructor
@@ -28,15 +33,33 @@ public class AuthSessions {
     @Value("${jwt.expire:604800000}")
     private long lifetimeMs;
 
+    @Value("${jwt.idle-expire:1800000}")
+    private long idleMs;
+
     private static String sessionKey(String token) {
         return "login:session:v2:" + fingerprint(token);
     }
 
+    /** 会话 TTL：闲置上限与 JWT 有效期取较短值，避免出现「会话比 token 活得久」的配置错误。 */
+    private long sessionDurationMs() {
+        return idleMs > 0 ? Math.min(lifetimeMs, idleMs) : lifetimeMs;
+    }
+
     /**
-     * 登录成功后登记会话；key 由 token 指纹派生，值为「用户 ID + 密码指纹」，过期时间与 JWT 一致。
+     * 登录成功后登记会话；key 由 token 指纹派生，值为「用户 ID + 密码指纹」，过期时间取会话 TTL。
      */
     public void create(String token, Long user, String passwordHash) {
-        redis.opsForValue().set(sessionKey(token), user + ":" + fingerprint(passwordHash), Duration.ofMillis(lifetimeMs));
+        redis.opsForValue().set(sessionKey(token), user + ":" + fingerprint(passwordHash),
+                Duration.ofMillis(sessionDurationMs()));
+    }
+
+    /**
+     * 活跃续期：只在真实用户操作后由前端调用，把会话 TTL 重置为闲置上限。
+     * 会话已过期或已被吊销时什么都不做，下一次请求会按未登录处理。
+     */
+    public void touch(String token) {
+        if (token == null || token.isBlank()) return;
+        redis.expire(sessionKey(token), Duration.ofMillis(sessionDurationMs()));
     }
 
     /**

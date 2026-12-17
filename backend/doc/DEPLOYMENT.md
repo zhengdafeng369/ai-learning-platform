@@ -8,6 +8,7 @@
 | `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` | 应用 MySQL 连接。OCR worker 使用同一个库 |
 | `SPRING_REDIS_HOST`、`SPRING_REDIS_PORT`、`SPRING_REDIS_PASSWORD` | 按实际环境配置 Redis 会话及认证 |
 | `JWT_SECRET`、`AES_SECRET_KEY` | 部署环境提供的签名和加密密钥 |
+| `JWT_IDLE_EXPIRE` | 服务端会话闲置上限（毫秒），默认 `1800000`（30 分钟）。只有前端活跃心跳 `POST /api/auth/touch` 会续期，轮询类请求不续期；须 ≤ JWT 有效期 |
 | `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`DASHSCOPE_VISION_MODEL` | Java 视觉功能可选凭证和模型；OCR 兜底由 Python 独立读取同名配置 |
 | `FILE_UPLOAD_PATH` | Java 写入练习原图的目录，数据库中保存的路径必须能被 Python 读取 |
 | `PRACTICE_CROP_ROOT` | Java 读取切片的根目录，与 Python `OCR_CROP_DIR` 对应 |

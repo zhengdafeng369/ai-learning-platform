@@ -1,5 +1,6 @@
 import axios, { type AxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
+import { setLoginNotice } from '@/utils/loginNotice'
 
 const request = axios.create({
     baseURL: import.meta.env.VITE_API_BASE_URL || '',
@@ -33,6 +34,12 @@ function reportFailure(config: { method?: string; url?: string } | undefined, st
 
 function isLoginRequest(url?: string) {
     return url?.split(/[?#]/, 1)[0] === '/api/auth/login'
+}
+
+/** 登录生命周期接口（登录、登出）：不弹全局错误、不触发跳转，由页面自己决定下一步。 */
+function isAuthLifecycle(url?: string) {
+    const path = url?.split(/[?#]/, 1)[0]
+    return path === '/api/auth/login' || path === '/api/auth/logout'
 }
 
 const accessDenied = /^(?:access[\s_-]*denied|forbidden|permission[\s_-]*denied)[.!。]?$/i
@@ -120,10 +127,14 @@ request.interceptors.response.use(
         const rejectedAuth = error.config?.headers?.get('Authorization')
         const isCurrentSession = !!token && rejectedAuth === `Bearer ${token}`
         const status = error.response?.status
-        if (status === 401 && !isLoginRequest(error.config?.url) && isCurrentSession) {
+        // 只有「当前本地会话」被服务端判定失效才清本地状态并回登录页；
+        // 退出登录、切换账号期间在途的旧请求不参与，否则会和页面自身的跳转抢跑。
+        if (status === 401 && !isAuthLifecycle(error.config?.url) && isCurrentSession) {
             for (const key of ['token', 'userId', 'userName', 'role', 'tenantId', 'tenantName', 'userType']) {
                 localStorage.removeItem(key)
             }
+            // 整页跳到登录页会丢掉内存状态，原因先落到 sessionStorage 由登录页展示。
+            setLoginNotice('登录已失效，请重新登录。')
             window.location.href = '/login'
         }
         const message = transportMessage(error)
@@ -132,7 +143,12 @@ request.interceptors.response.use(
         // 文件下载类请求（responseType=blob，如题目切片图片）由调用方自行处理失败状态，
         // 不弹全局错误提示，避免"切片未生成"这类正常边界情况刷屏红条。
         const isBlobDownload = error.config?.responseType === 'blob'
-        if (!isLoginRequest(error.config?.url) && !isBlobDownload && !error.config?.silent) ElMessage.error(message)
+        // 401 且请求发出时的登录态已不是本地当前会话（退出登录、切号、已清本地会话）时，
+        // 说明这是会话收尾过程中的遗留请求，提示「登录已失效」只会干扰退出流程，静默交给调用方。
+        const staleSession = status === 401 && !isCurrentSession
+        if (!isAuthLifecycle(error.config?.url) && !isBlobDownload && !staleSession && !error.config?.silent) {
+            ElMessage.error(message)
+        }
         return Promise.reject(error)
     }
 )
