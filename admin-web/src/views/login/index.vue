@@ -250,38 +250,38 @@ async function submitAccountForm() {
           </el-form-item>
           <el-form-item v-if="mode === 'register'"><el-input v-model.trim="accountForm.userName" aria-label="姓名" placeholder="姓名" autocomplete="name" maxlength="64" size="large" clearable /></el-form-item>
           <template v-if="mode === 'register'">
-            <el-form-item><el-input v-model.trim="accountForm.email" type="email" maxlength="100" placeholder="邮箱（选填）" autocomplete="email" /></el-form-item>
+            <el-form-item><el-input v-model.trim="accountForm.email" type="email" maxlength="100" placeholder="邮箱（选填）" autocomplete="email" size="large" /></el-form-item>
             <el-form-item v-if="accountForm.role === 'INDEPENDENT_TEACHER'">
-              <el-select v-model="accountForm.subject" placeholder="选择任教科目" aria-label="任教科目">
+              <el-select v-model="accountForm.subject" placeholder="选择任教科目" aria-label="任教科目" size="large">
                 <el-option v-for="subject in schoolSubjects" :key="subject" :label="subject" :value="subject" />
               </el-select>
             </el-form-item>
             <el-form-item v-else>
               <div style="display:flex;gap:8px;width:100%">
-                <el-select v-model="gradeStage" aria-label="学段" placeholder="学段（必选）" style="flex:1" @change="accountForm.grade = ''">
+                <el-select v-model="gradeStage" aria-label="学段" placeholder="学段（必选）" style="flex:1" size="large" @change="accountForm.grade = ''">
                   <el-option v-for="item in schoolStages" :key="item.stage" :label="item.stage" :value="item.stage" />
                 </el-select>
-                <el-select v-model="accountForm.grade" aria-label="年级" :placeholder="gradeStage ? '年级（必选）' : '请先选学段'" :disabled="!gradeStage" style="flex:1">
+                <el-select v-model="accountForm.grade" aria-label="年级" :placeholder="gradeStage ? '年级（必选）' : '请先选学段'" :disabled="!gradeStage" style="flex:1" size="large">
                   <el-option v-for="grade in gradeOptions" :key="grade" :label="grade" :value="grade" />
                 </el-select>
               </div>
             </el-form-item>
             <el-form-item :error="idCardError">
-              <el-input :model-value="accountForm.idCard" aria-label="身份证号" maxlength="18"
+              <el-input :model-value="accountForm.idCard" aria-label="身份证号" maxlength="18" size="large"
                 placeholder="身份证号（选填，填后自动带出出生日期与性别）" autocomplete="off" @input="handleIdCardInput" />
             </el-form-item>
             <el-form-item>
-              <el-select v-model="accountForm.gender" aria-label="性别" placeholder="性别（选填）" clearable>
+              <el-select v-model="accountForm.gender" aria-label="性别" placeholder="性别（选填）" size="large" clearable>
                 <el-option label="男" :value="1" />
                 <el-option label="女" :value="2" />
               </el-select>
             </el-form-item>
             <el-form-item>
-              <el-date-picker v-model="accountForm.birthday" type="date" value-format="YYYY-MM-DD"
+              <el-date-picker v-model="accountForm.birthday" type="date" value-format="YYYY-MM-DD" size="large" style="width:100%"
                 aria-label="出生日期" placeholder="出生日期（选填）" :disabled-date="isFutureDate" />
             </el-form-item>
             <el-form-item>
-              <el-input v-model.trim="accountForm.address" aria-label="地址" maxlength="255" placeholder="地址（选填）" autocomplete="street-address" />
+              <el-input v-model.trim="accountForm.address" aria-label="地址" maxlength="255" placeholder="地址（选填）" autocomplete="street-address" size="large" />
             </el-form-item>
           </template>
           <el-form-item><el-input v-model.trim="accountForm.phone" aria-label="手机号" placeholder="登录手机号" autocomplete="tel-national" inputmode="tel" maxlength="11" size="large" clearable /></el-form-item>
