@@ -39,6 +39,14 @@ function viewQuestion(question: StudyEvidence) {
 function openEvidence(title: string, entries: StudyEvidence[]) {
   evidenceDialog.value?.open(title, entries)
 }
+
+/**
+ * 打印当前报告。浏览器打印对话框里选「存储为 PDF」即得到 PDF 文件，
+ * 打印样式由 weekly-profile.scss 的 @media print 负责：隐藏导航、筛选器与按钮，只保留报告正文。
+ */
+function printReport() {
+  window.print()
+}
 </script>
 
 <template>
@@ -66,6 +74,7 @@ function openEvidence(title: string, entries: StudyEvidence[]) {
         <el-button :disabled="!canAdvance" @click="movePeriod(1)">下{{ periodName }}</el-button>
         <el-button v-if="fallbackToHistory || (week && week !== today())" text @click="week = today()">回到本期</el-button>
         <el-button :disabled="loading || (managed && !studentId)" @click="refresh()">刷新</el-button>
+        <el-button v-if="report" @click="printReport">打印 / 导出 PDF</el-button>
       </div>
     </header>
 
@@ -74,6 +83,11 @@ function openEvidence(title: string, entries: StudyEvidence[]) {
     </el-alert>
     <el-empty v-else-if="managed && !studentId && !studentsLoading" description="请选择可查看的学生" />
     <template v-if="report">
+      <!-- 仅打印时出现：补上被隐藏的筛选器里包含的学生、周期与学科信息。 -->
+      <div class="print-meta">
+        <h1>{{ managed ? `${studentName || ''} 学生侧写`.trim() : '我的学情报告' }}</h1>
+        <p>{{ periodName }}统计：{{ report.current.from }} 至 {{ report.current.to }} · {{ subject ? subjectLabel(subject) : '全部学科' }}</p>
+      </div>
       <p v-if="fallbackToHistory" class="muted">
         本期暂无逐题作答，正在显示最近有记录的周期（{{ report.current.from }} 至 {{ report.current.to }}）。
       </p>

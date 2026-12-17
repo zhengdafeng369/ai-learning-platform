@@ -77,4 +77,36 @@
   .study-heat [data-outcome="wrong"], .study-map [data-outcome="wrong"] { background: #fae9e6; }
   .study-heat [data-outcome="blank"], .study-map [data-outcome="blank"] { background: #fff3da; }
   .study-map > button, .study-history summary { cursor: pointer; }
+  // 打印专用抬头：屏幕上不显示，只在打印视图中出现。
+  .print-meta { display: none; }
+}
+
+/* 打印 / 导出 PDF：隐藏布局外壳与交互控件，只保留报告正文，并避免卡片被分页截断。 */
+@media print {
+  body:has(.weekly-profile-root) .layout-aside,
+  body:has(.weekly-profile-root) .layout-header,
+  .weekly-profile-root .profile-header,
+  .weekly-profile-root .el-alert { display: none !important; }
+
+  body:has(.weekly-profile-root) .layout-container,
+  body:has(.weekly-profile-root) .layout-content {
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0;
+    background: #fff;
+  }
+
+  .weekly-profile-root { display: block; padding: 0; gap: 0; }
+  .weekly-profile-root .print-meta { display: block; margin-bottom: 14px; }
+  .weekly-profile-root .print-meta h1 { margin: 0 0 4px; font-size: 20px; }
+  .weekly-profile-root .print-meta p { margin: 0; color: #475569; font-size: 13px; }
+  .weekly-profile-root .el-button,
+  .weekly-profile-root .el-select,
+  .weekly-profile-root .el-date-editor { display: none !important; }
+  .weekly-profile-root .panel,
+  .weekly-profile-root .metrics div,
+  .weekly-profile-root .task,
+  .weekly-profile-root .priority,
+  .weekly-profile-root .study-heat > div { break-inside: avoid; }
+  .weekly-profile-root .panel { background: #fff; box-shadow: none; }
 }
