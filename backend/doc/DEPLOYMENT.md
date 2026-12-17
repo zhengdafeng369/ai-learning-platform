@@ -12,6 +12,7 @@
 | `FILE_UPLOAD_PATH` | Java 写入练习原图的目录，数据库中保存的路径必须能被 Python 读取 |
 | `PRACTICE_CROP_ROOT` | Java 读取切片的根目录，与 Python `OCR_CROP_DIR` 对应 |
 | `AI_RUNTIME_WORKER_URL`、`AI_RUNTIME_PROBE_TOKEN`、`AI_RUNTIME_WORKER_API_KEY` | Python 内网地址、两端共用的诊断令牌、启用 Python 全局鉴权时使用的 API Key |
+| `UPLOAD_MAX_FILE_SIZE_MB` | 单张图片上限（MB），默认 5，与 ocr-service 同名；需 ≤ `UPLOAD_MAX_FILE_SIZE`（默认 20MB） |
 
 生产凭证由部署环境注入。短信凭证及 AI 配置见 [API 使用指南](../API_GUIDE.md)。
 
@@ -51,6 +52,8 @@ Java 的 `local` 配置预填阿里云短信认证快速测试的签名、模板
 识别反馈上线前执行 [add_question_recognition_feedback.sql](../sql/add_question_recognition_feedback.sql)，再同批发布 Java、Python 与管理前端。回滚时可保留新增表。
 
 整卷 multipart 请求总大小默认 100 MB，可设置 `PRACTICE_MAX_REQUEST_SIZE`。反向代理的请求体上限需同步。 超限返回 HTTP 413。Java 根据容器报告区分单张文件和整批请求超限，并在日志记录命中的上限。原卷检索状态沿用批改来源表，无需新增迁移。
+
+布置作业的 PDF/Word 解析走 `POST /api/practice/assignments/parse-document`，单文件上限 20 MB，由 `UPLOAD_MAX_FILE_SIZE`（默认 `20MB`）配置 Spring multipart 的单文件上限，Java 侧另有 20 MB 业务校验。图片上限由 `UPLOAD_MAX_FILE_SIZE_MB`（默认 5，对应 `upload.max-image-mb`）控制，与 ocr-service 同名同值；改大时前端 `paperImageRules.maxMb` 和扫描仪压缩阈值需一起调整，且不要超过 multipart 单文件上限，否则图片会先被容器拒绝。
 
 发布定向搜卷前先执行 `sql/add_practice_upload_origin.sql`。若前端是本机可信反向代理，可显式启用 `practice.trust-local-upload-proxy` 并确保代理覆盖 `X-AiLearn-Upload-IP`。共享库中的历史练习无需回填 IP。
 

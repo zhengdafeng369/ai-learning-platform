@@ -59,6 +59,23 @@ npm run preview
 - 同源部署时保留相对 API 地址，由入口反向代理 `/api` 到 Java。代理须支持批改事件请求的 WebSocket 升级。
 - 前后端域名分开时，参考 [环境变量示例](.env.example)，在构建阶段用 `VITE_API_BASE_URL` 指定 Java 服务地址，同时核对 Java 的跨域配置及 WebSocket 连通性。Vite 环境变量会进入浏览器产物，配置中只放公开值。
 - 普通页面路由需要回退到 `index.html`，保证刷新深层路由时可加载应用。API 请求继续由反向代理处理。
+- 反向代理的请求体上限要与 Java 对齐。布置作业的 PDF/Word 单文件上限 20 MB（`UPLOAD_MAX_FILE_SIZE`），整卷上传整批默认 100 MB（`PRACTICE_MAX_REQUEST_SIZE`）；Nginx 默认 `client_max_body_size 1m`，不改会上传直接 413：
+
+```nginx
+location /api/ {
+    client_max_body_size 100m;   # 至少大于 20m，建议与 PRACTICE_MAX_REQUEST_SIZE 对齐
+    proxy_read_timeout 120s;     # 20 MB 文档解析和整卷上传需要更长的读超时
+    proxy_pass http://127.0.0.1:8080;
+}
+
+location /api/practice/events/stream {
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_pass http://127.0.0.1:8080;
+}
+```
 
 发布前验证登录、角色菜单、上传练习和批改状态刷新。变更页面入口、权限、API 对接、构建或发布方式时，同步更新本说明。涉及接口契约时，同时核对 Java 文档。
 

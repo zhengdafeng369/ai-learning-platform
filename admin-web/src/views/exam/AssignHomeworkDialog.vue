@@ -8,9 +8,12 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, type UploadUserFile } from 'element-plus'
 import { parsePaperDocument, publishDocumentPaper, type ParsedQuestion } from '@/api/classPapers'
-import { practiceSubjects } from '@/api/practiceSubjects'
+import {
+  practiceSubjects, practiceSchoolStages, practiceSubjectsForStage, type PracticeSchoolStage
+} from '@/api/practiceSubjects'
+import { stageOfGrade } from '@/utils/registration'
 
-const props = defineProps<{ modelValue: boolean; classId: string; className: string }>()
+const props = defineProps<{ modelValue: boolean; classId: string; className: string; grade?: string }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: boolean): void; (event: 'published'): void }>()
 
 const title = ref('')
@@ -23,7 +26,13 @@ const parsing = ref(false)
 const publishing = ref(false)
 const error = ref('')
 
-const subjectOptions = Object.entries(practiceSubjects).map(([value, label]) => ({ value, label }))
+/** 班级年级决定学段：小学班只列小学科目，避免选到高中化学这类跨学段学科。 */
+const stageName = computed(() => stageOfGrade(props.grade))
+const stageCode = computed<PracticeSchoolStage | ''>(() => (Object.keys(practiceSchoolStages) as PracticeSchoolStage[])
+  .find(code => practiceSchoolStages[code] === stageName.value) ?? '')
+const subjectOptions = computed(() => stageCode.value
+  ? practiceSubjectsForStage(stageCode.value).map(([value, label]) => ({ value, label }))
+  : Object.entries(practiceSubjects).map(([value, label]) => ({ value, label })))
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
@@ -41,15 +50,34 @@ watch(() => props.modelValue, (open) => {
   error.value = ''
 })
 
+/** 截止时间不能选到过去的日期，避免发布即过期。 */
+function pastDate(date: Date) {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return date.getTime() < today.getTime()
+}
+
+/** 与后端 parse-document 的上限保持一致，超限直接拦在浏览器，避免白传一次。 */
+const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
 function onFileChange(file: UploadUserFile) {
+  if ((file.size ?? 0) > MAX_DOCUMENT_BYTES) {
+    files.value = []
+    sourceName.value = ''
+    questions.value = []
+    error.value = 'PDF / Word 文件不能超过 20 MB，请压缩或拆分后重新上传'
+    return
+  }
   files.value = [file]
   sourceName.value = file.name
   questions.value = []
   error.value = ''
+  // 选完文件直接解析，少一步操作；失败时还能点「解析题目」重试。
+  void parse(file)
 }
 
-async function parse() {
-  const raw = files.value[0]?.raw
+async function parse(file?: UploadUserFile) {
+  const raw = (file ?? files.value[0])?.raw
   if (!raw || parsing.value) return
   parsing.value = true
   error.value = ''
@@ -75,7 +103,9 @@ function setChoiceText(question: ParsedQuestion, text: string) {
 
 const invalid = computed(() => {
   if (!title.value.trim()) return '请填写作业名称'
-  if (!questions.value.length) return '请先上传试卷并解析'
+  if (!subject.value) return `请选择${stageName.value || ''}学科`
+  if (dueAt.value && new Date(dueAt.value).getTime() <= Date.now()) return '截止时间必须晚于当前时间'
+  if (!questions.value.length) return '请先上传试卷并解析题目'
   for (const [index, question] of questions.value.entries()) {
     if (!question.stem.trim()) return `第 ${index + 1} 题缺少题干`
     if (!question.answer.trim()) return `第 ${index + 1} 题缺少答案`
@@ -94,7 +124,7 @@ async function publish() {
   try {
     await publishDocumentPaper({
       title: title.value.trim(),
-      subject: subject.value || undefined,
+      subject: subject.value,
       classId: props.classId,
       dueAt: dueAt.value || undefined,
       sourceName: sourceName.value || undefined,
@@ -124,14 +154,15 @@ async function publish() {
       <el-form-item label="作业名称" required>
         <el-input v-model="title" maxlength="120" show-word-limit placeholder="如：第十二周 一次函数练习" />
       </el-form-item>
-      <el-form-item label="学科">
-        <el-select v-model="subject" clearable placeholder="默认初中数学" style="width: 220px">
+      <el-form-item label="学科" required>
+        <el-select v-model="subject" clearable :placeholder="`请选择${stageName || ''}学科`" style="width: 220px">
           <el-option v-for="item in subjectOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
+        <span class="hint">按班级年级{{ grade ? `「${grade}」` : '' }}筛选{{ stageName ? `，仅列${stageName}科目` : '' }}</span>
       </el-form-item>
       <el-form-item label="截止时间">
         <el-date-picker v-model="dueAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss"
-          placeholder="不填表示不限制" style="width: 240px" />
+          :disabled-date="pastDate" placeholder="不填表示不限制" style="width: 240px" />
       </el-form-item>
       <el-form-item label="试卷文件">
         <el-upload v-model:file-list="files" :auto-upload="false" :limit="1" accept=".pdf,.docx"
@@ -178,7 +209,7 @@ async function publish() {
     </el-table>
 
     <template #footer>
-      <span v-if="invalid && questions.length" class="warn">{{ invalid }}</span>
+      <span v-if="invalid" class="warn">{{ invalid }}</span>
       <el-button :disabled="publishing" @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="publishing" :disabled="Boolean(invalid)" @click="publish">
         发布到班级
@@ -190,6 +221,7 @@ async function publish() {
 <style scoped>
 .parsed { margin-top: 12px; }
 .muted { color: var(--el-text-color-secondary); }
+.hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
 .warn { margin-right: auto; color: var(--el-color-warning); font-size: 12px; }
 :deep(.el-dialog__footer) { display: flex; align-items: center; gap: 10px; }
 </style>

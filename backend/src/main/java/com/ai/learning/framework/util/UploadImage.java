@@ -12,12 +12,21 @@ import java.util.Set;
 
 /** 校验实际图片格式，并在解码前限制像素数。按用途采样，避免将完整大图解码到堆内存。 */
 public final class UploadImage {
+    /** 单张图片默认上限 5 MB，启动时由 upload.max-image-mb（UPLOAD_MAX_FILE_SIZE_MB）覆盖。 */
+    private static final long DEFAULT_MAX_IMAGE_BYTES = 5L * 1024 * 1024;
+    private static volatile long maxImageBytes = DEFAULT_MAX_IMAGE_BYTES;
+
     private UploadImage() {}
+
+    /** 由 UploadLimits 在启动时调用，注入配置的单张图片上限（字节）。 */
+    public static void configureLimit(long bytes) {
+        if (bytes > 0) maxImageBytes = bytes;
+    }
 
     /**
      * 校验并解码上传图片。
      * <p>
-     * 校验顺序：非空与 5MB 上限 → 后缀白名单（jpg 归一为 jpeg）→ 用 ImageIO 探测真实格式并要求与后缀一致
+     * 校验顺序：非空 → 单张上限（默认 5MB，可配）→ 后缀白名单（jpg 归一为 jpeg）→ 用 ImageIO 探测真实格式并要求与后缀一致
      * → 短边与总像素上限（3200 万）→ 按 sampleSide 采样解码。采样解码是为了不把整张大图读进堆内存，
      * 因此返回的图像尺寸会小于原图，只适合做识别或缩略，不要用于需要原分辨率的输出。
      * 任何格式异常统一抛 {@code BusinessException}，给出可直接展示给用户的提示。
@@ -29,8 +38,11 @@ public final class UploadImage {
      * @return 解码后的图像
      */
     public static BufferedImage read(MultipartFile file, Set<String> formats, int minimumSide, int sampleSide) {
-        if (file == null || file.isEmpty() || file.getSize() > 5L * 1024 * 1024) {
-            throw new BusinessException("图片不能为空，单张最多 5 MB");
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("图片不能为空");
+        }
+        if (file.getSize() > maxImageBytes) {
+            throw new BusinessException("单张图片最多 " + maxImageBytes / (1024 * 1024) + " MB，请压缩后重新上传");
         }
         String name = file.getOriginalFilename();
         int dot = name == null ? -1 : name.lastIndexOf('.');

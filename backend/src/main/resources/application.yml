@@ -10,7 +10,8 @@ spring:
 
   servlet:
     multipart:
-      max-file-size: 5MB
+      # 单文件上限：布置作业的 PDF/Word 需要 20 MB；图片仍由 UploadImage 单独限制 5 MB。
+      max-file-size: ${UPLOAD_MAX_FILE_SIZE:20MB}
       max-request-size: ${PRACTICE_MAX_REQUEST_SIZE:100MB}
       # 大文件直接进入容器管理的临时区，请求结束后由容器释放。
       file-size-threshold: 0B
@@ -76,6 +77,11 @@ logging:
 server:
   # Java HTTP 监听端口。
   port: 8080
+
+# 图片上传上限（MB）：与 ocr-service 共用同名环境变量，两端改同一个值即可对齐。
+# 图片还要经过 multipart 单文件上限（UPLOAD_MAX_FILE_SIZE，默认 20MB），本值不应大于它。
+upload:
+  max-image-mb: ${UPLOAD_MAX_FILE_SIZE_MB:5}
 
 # 试卷批改：Python OCR 端切片输出目录。
 # 相对路径以 ai-learning 模块工作目录为基准，不依赖 spring profile；

@@ -58,20 +58,21 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 处理上传体积超限，区分「单张图片超限」与「本次上传总量超限」两种情况再给出可操作提示。
+     * 处理上传体积超限，区分「单个文件超限」与「本次上传总量超限」两种情况再给出可操作提示。
      * <p>
      * 上限值来自 Multipart 配置，取 Tomcat 解析出的实际允许字节数换算成 MB 展示，避免文案与实际配置不一致。
+     * 单文件上限对图片与作业文档同时生效，图片另有 {@code UploadImage} 的 5 MB 业务校验。
      */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
     public Result<?> handleUploadTooLarge(MaxUploadSizeExceededException error, HttpServletRequest request) {
         Throwable cause = error.getMostSpecificCause();
-        String limit = "上传内容超过大小限制，请压缩图片或分批提交";
+        String limit = "上传内容超过大小限制，请压缩文件或分批提交";
         if (cause instanceof FileSizeLimitExceededException file) {
-            limit = "单张图片超过大小限制（最多 " + formatUploadLimit(file.getPermittedSize()) + "），请压缩后重新提交";
+            limit = "单个文件超过大小限制（最多 " + formatUploadLimit(file.getPermittedSize()) + "），请压缩后重新上传";
         } else if (cause instanceof SizeLimitExceededException total) {
-            limit = "本次上传的图片总大小超过限制（单次最多 "
-                    + formatUploadLimit(total.getPermittedSize()) + "），请压缩图片或分批提交";
+            limit = "本次上传的文件总大小超过限制（单次最多 "
+                    + formatUploadLimit(total.getPermittedSize()) + "），请压缩文件或分批提交";
         }
         LogHelper.warn("[上传超限] uri={}, traceId={}, error={}", request.getRequestURI(), TraceContext.getTraceId(), limit);
         return Result.error(413, limit);

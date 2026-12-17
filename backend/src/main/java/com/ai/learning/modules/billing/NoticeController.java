@@ -26,21 +26,21 @@ public class NoticeController extends BaseController {
     private final JdbcTemplate db;
     private final BillingService access;
 
-    public record Notice(String id, String title, String body, LocalDateTime createdAt, boolean read) {}
+    public record Notice(String id, String title, String body, String linkUrl, LocalDateTime createdAt, boolean read) {}
     public record Publish(String title, String body, String audience) {}
 
     /** 列出当前用户可见的通知（最近 100 条），并带出本人是否已读。 */
     @GetMapping
     public Result<List<Notice>> list() {
         return success(db.query("""
-                SELECT n.id, n.title, n.body, n.created_at, r.user_id IS NOT NULL AS is_read
+                SELECT n.id, n.title, n.body, n.link_url, n.created_at, r.user_id IS NOT NULL AS is_read
                 FROM t_system_notice n LEFT JOIN t_system_notice_read r ON r.notice_id = n.id AND r.user_id = ?
                 WHERE n.scope_id IN (0, ?) AND n.audience IN ('ALL', ?)
                   AND NOT EXISTS (SELECT 1 FROM t_class_paper_notice_target t WHERE t.notice_id=n.id AND t.student_id<>?)
                   AND NOT EXISTS (SELECT 1 FROM t_system_notice_staff_target t WHERE t.notice_id=n.id AND t.user_id<>?)
                 ORDER BY n.id DESC LIMIT 100
                 """, (rs, n) -> new Notice(rs.getString("id"), rs.getString("title"), rs.getString("body"),
-                rs.getObject("created_at", LocalDateTime.class), rs.getBoolean("is_read")),
+                rs.getString("link_url"), rs.getObject("created_at", LocalDateTime.class), rs.getBoolean("is_read")),
                 access.currentUser(), tenant(), audience(), access.currentUser(), access.currentUser()));
     }
 

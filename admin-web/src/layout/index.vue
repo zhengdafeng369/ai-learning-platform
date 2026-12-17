@@ -52,6 +52,8 @@ async function updateAvatar(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file || avatarBusy.value) return
+  // 与后端 UploadImage 的 5 MB 上限一致，超限直接提示，避免上传后才报错。
+  if (file.size > 5 * 1024 * 1024) { ElMessage.warning('头像图片不能超过 5 MB'); return }
   const token = localStorage.getItem('token')
   avatarRevision++
   avatarBusy.value = true
@@ -123,9 +125,12 @@ async function openNotice(notice: SystemNotice) {
   }
 }
 
-function handleNoticeChange(value: unknown) {
-  const notice = noticeList.value.find(item => item.id === value)
-  if (notice) void openNotice(notice)
+/** 点击「去查看」：先标记已读，再关闭抽屉并跳到通知指定的前端路由。 */
+async function openNoticeLink(notice: SystemNotice) {
+  await openNotice(notice)
+  if (!notice.linkUrl) return
+  noticeVisible.value = false
+  await router.push(notice.linkUrl)
 }
 
 async function sendNotice() {
@@ -345,15 +350,25 @@ const handleChangePassword = async () => {
     </el-dialog>
 
     <el-drawer v-model="noticeVisible" title="系统通知" size="min(92vw, 480px)">
-      <el-button v-if="canPublish" type="primary" @click="publishVisible = true">发布公告</el-button>
+      <div class="notice-head">
+        <span class="notice-sub">{{ unread ? `${unread} 条未读` : '全部已读' }}</span>
+        <el-button v-if="canPublish" type="primary" @click="publishVisible = true">发布公告</el-button>
+      </div>
       <el-empty v-if="!noticeList.length" description="暂无通知" />
-      <el-collapse v-else accordion @change="handleNoticeChange">
-        <el-collapse-item v-for="notice in noticeList" :key="notice.id" :name="notice.id">
-          <template #title><el-badge is-dot :hidden="notice.read" style="margin-right: 12px">{{ notice.title }}</el-badge></template>
-          <time>{{ notice.createdAt.replace('T', ' ') }}</time>
-          <p style="white-space: pre-wrap; overflow-wrap: anywhere">{{ notice.body }}</p>
-        </el-collapse-item>
-      </el-collapse>
+      <ul v-else class="notice-list">
+        <li v-for="notice in noticeList" :key="notice.id" class="notice-item" :class="{ 'is-unread': !notice.read }">
+          <div class="notice-title">
+            <span class="notice-dot" :class="{ 'is-hidden': notice.read }" />
+            <span class="notice-title-text">{{ notice.title }}</span>
+            <time class="notice-time">{{ notice.createdAt.replace('T', ' ') }}</time>
+          </div>
+          <p class="notice-body">{{ notice.body }}</p>
+          <div v-if="notice.linkUrl || !notice.read" class="notice-actions">
+            <el-button v-if="notice.linkUrl" link type="primary" @click="openNoticeLink(notice)">去查看</el-button>
+            <el-button v-if="!notice.read" link @click="openNotice(notice)">标为已读</el-button>
+          </div>
+        </li>
+      </ul>
     </el-drawer>
 
     <el-dialog v-model="publishVisible" :title="platformPublisher ? '发布平台公告' : '发布机构公告'" width="500px">
@@ -401,6 +416,23 @@ const handleChangePassword = async () => {
 }
 .layout-content { background: var(--workspace-bg); padding: clamp(14px, 2.8vw, 36px); min-width: 0; overflow: auto; }
 .access-mode { margin-bottom: 14px; }
+.notice-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.notice-sub { color: var(--el-text-color-secondary); font-size: 13px; }
+.notice-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.notice-item { padding: 12px 14px; border: 1px solid #e4ebe6; border-radius: 10px; background: #fff; }
+.notice-item.is-unread { border-color: #cfe6d9; background: #f3faf5; }
+.notice-title { display: flex; align-items: center; gap: 8px; }
+.notice-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-danger); }
+.notice-dot.is-hidden { visibility: hidden; }
+.notice-title-text { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.notice-time { flex: none; margin-left: auto; font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; }
+.notice-body { margin: 8px 0 0; color: var(--el-text-color-regular); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice-actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.notice-actions .el-button + .el-button { margin-left: 0; }
+@media (max-width: 480px) {
+  .notice-title { flex-wrap: wrap; }
+  .notice-time { margin-left: 14px; }
+}
 .mobile-menu-backdrop { display: none; }
 @media (max-width: 720px) {
   .mobile-menu-backdrop {

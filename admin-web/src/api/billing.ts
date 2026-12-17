@@ -16,7 +16,11 @@ export interface BillingPayment {
   from: string; until: string; reference: string; createdAt: string
 }
 export interface AccessState { allowed: boolean; canViewHistory: boolean; reason: string; validUntil: string | null }
-export interface SystemNotice { id: string; title: string; body: string; createdAt: string; read: boolean }
+export interface SystemNotice {
+  id: string; title: string; body: string; createdAt: string; read: boolean
+  /** 前端路由地址；为空表示该通知没有可跳转的页面 */
+  linkUrl?: string | null
+}
 
 export function currentAccess(): Promise<Response<AccessState>> {
   return request({ url: '/api/billing/me', method: 'get' })

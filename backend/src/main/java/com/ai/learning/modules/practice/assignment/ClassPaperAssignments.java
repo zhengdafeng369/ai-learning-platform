@@ -291,10 +291,11 @@ public class ClassPaperAssignments {
         if (count == 0) throw new BusinessException("该班级暂无可交卷学生");
         // 一条通知 + 名单目标行：只有名单内的学生能看到，避免给全机构学生刷屏。
         long noticeId = new SimpleJdbcInsert(db).withTableName("t_system_notice")
-                .usingColumns("scope_id", "audience", "title", "body").usingGeneratedKeyColumns("id")
+                .usingColumns("scope_id", "audience", "title", "body", "link_url").usingGeneratedKeyColumns("id")
                 .executeAndReturnKey(Map.of("scope_id", teacher.tenant, "audience", "STUDENT",
                         "title", cut("新作业：" + draft.title(), 100),
-                        "body", "老师布置了「" + draft.title() + "」，请到「智能批改 → 班级试卷与练习」点「认领并打印」，完成后提交作业照片。")).longValue();
+                        "body", "老师布置了「" + draft.title() + "」，请到「智能批改」里的「班级试卷与练习」点「认领并打印」，完成后提交作业照片。",
+                        "link_url", "/exam/class-papers")).longValue();
         db.update("""
             INSERT INTO t_class_paper_notice_target(notice_id,student_id)
             SELECT ?, student_id FROM t_class_paper_submission WHERE assignment_id=?
@@ -577,13 +578,16 @@ public class ClassPaperAssignments {
                 .stream().findFirst().orElse(null);
             if (heading == null) return;
             // 责任老师是教师时按 TEACHER 受众；管理员代发作业时按其管理员受众，避免教师收到与自己无关的提醒。
-            String audience = "TEACHER".equals(heading[3]) ? "TEACHER" : "ADMIN";
+            // 跳转链接随受众走：教师去「智能组卷 → 我的试卷」，管理员去「批改记录」（管理员页面不渲染我的试卷）。
+            boolean teacher = "TEACHER".equals(heading[3]);
             long noticeId = new SimpleJdbcInsert(db).withTableName("t_system_notice")
-                    .usingColumns("scope_id", "audience", "title", "body").usingGeneratedKeyColumns("id")
-                    .executeAndReturnKey(Map.of("scope_id", student.tenant, "audience", audience,
+                    .usingColumns("scope_id", "audience", "title", "body", "link_url").usingGeneratedKeyColumns("id")
+                    .executeAndReturnKey(Map.of("scope_id", student.tenant, "audience", teacher ? "TEACHER" : "ADMIN",
                             "title", cut("作业已提交：" + heading[0], 100),
-                            "body", "「" + heading[2] + "」提交了作业「" + heading[0]
-                                    + "」，可到「智能批改 → 我的试卷」查看交卷名单与批改结果。")).longValue();
+                            "body", "「" + heading[2] + "」提交了作业「" + heading[0] + (teacher
+                                    ? "」，可到「智能组卷 → 我的试卷」查看交卷名单与批改结果。"
+                                    : "」，可到「试卷批改 → 智能批改与记录」查看批改结果。"),
+                            "link_url", teacher ? "/exam/assembly" : "/exam/record")).longValue();
             db.update("INSERT INTO t_system_notice_staff_target(notice_id,user_id) VALUES (?,?)",
                     noticeId, (Long) heading[1]);
         } catch (Exception error) {

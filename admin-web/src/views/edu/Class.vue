@@ -3,6 +3,7 @@ import AppPagination from '@/components/AppPagination.vue'
 import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
 import TeacherAvailability from './TeacherAvailability.vue'
 import ClassDetailDialog from './components/ClassDetailDialog.vue'
+import AssignHomeworkDialog from '@/views/exam/AssignHomeworkDialog.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
@@ -19,6 +20,8 @@ const canViewPlan = computed(() => !permissions.effective.hiddenPages.includes('
 const userStore = useUserStore()
 const teacherWorkspace = computed(() => (userStore.userInfo?.role || userStore.userInfo?.userType) === 'TEACHER')
 const canManage = computed(() => ['SUPER_ADMIN', 'ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN'].includes(userStore.userInfo?.role || userStore.userInfo?.userType || ''))
+/** 可布置作业的角色：教师与机构管理员；平台管理员没有所属机构，不显示入口。 */
+const canAssign = computed(() => ['TEACHER', 'ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN'].includes(userStore.userInfo?.role || userStore.userInfo?.userType || ''))
 
 const {
   loading, classList, total, pageNum, pageSize, searchForm, barRef, fetchList, handleSearch, handleReset
@@ -57,6 +60,17 @@ const handleSchedule = (row: any) => {
       className: row.className
     }
   })
+}
+
+/** 布置作业：上传试卷文档后发布到当前班级，学生认领后打印并拍照提交。 */
+const homeworkOpen = ref(false)
+const homeworkTarget = ref<{ id: string; name: string; grade: string }>()
+function assignHomework(row: any) {
+  homeworkTarget.value = { id: String(row.id), name: row.className, grade: row.gradeCode || '' }
+  homeworkOpen.value = true
+}
+function onHomeworkPublished() {
+  ElMessage.success('作业已发布，学生可在「班级试卷与练习」里认领')
 }
 
 onMounted(fetchList)
@@ -107,11 +121,12 @@ onMounted(fetchList)
         <el-table-column prop="endDate" label="结束日期" width="120">
           <template #default="{ row }">{{ row.endDate || '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" :width="teacherWorkspace ? (canViewPlan ? 156 : 88) : 320" fixed="right">
+        <el-table-column label="操作" :width="teacherWorkspace ? (canAssign ? 216 : 156) : (canAssign ? 390 : 320)" fixed="right">
           <template #default="{row}">
             <el-button type="primary" size="small" link @click="handleDetail(row)">详情</el-button>
             <el-button type="primary" size="small" link v-if="canManage" @click="handleEdit(row)">编辑</el-button>
             <el-button type="primary" size="small" link v-if="canManage" @click="addStudents(row)">增减学生</el-button>
+            <el-button type="success" size="small" link v-if="canAssign" @click="assignHomework(row)">布置作业</el-button>
             <el-button v-if="canViewPlan" type="success" size="small" link @click="handleSchedule(row)">课程计划</el-button>
             <el-button type="danger" size="small" link v-if="canManage" @click="handleDelete(row)">删除</el-button>
           </template>
@@ -121,6 +136,9 @@ onMounted(fetchList)
     </el-card>
 
     <ClassDetailDialog v-model="detailVisible" :detail-data="detailData" />
+    <AssignHomeworkDialog v-model="homeworkOpen" :class-id="homeworkTarget?.id ?? ''"
+      :class-name="homeworkTarget?.name ?? ''" :grade="homeworkTarget?.grade ?? ''"
+      @published="onHomeworkPublished" />
 
     <!-- ===== 编辑弹窗：只编辑班级信息 ===== -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="750px" :close-on-click-modal="false"

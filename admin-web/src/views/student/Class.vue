@@ -37,9 +37,9 @@ const pageSize = ref(10)
 
 /** 布置作业：把当前行的班级传给弹层，发布成功后提示教师去「我的试卷」查看认领与提交。 */
 const homeworkOpen = ref(false)
-const homeworkTarget = ref<{ id: string; name: string }>()
+const homeworkTarget = ref<{ id: string; name: string; grade: string }>()
 function assignHomework(row: ClassInfo) {
-  homeworkTarget.value = { id: String(row.id), name: row.className }
+  homeworkTarget.value = { id: String(row.id), name: row.className, grade: row.gradeCode }
   homeworkOpen.value = true
 }
 function onHomeworkPublished() {
@@ -261,8 +261,8 @@ onMounted(() => {
       <AppPagination v-model:current-page="pageNum" v-model:page-size="pageSize" :total="total" :page-sizes="[10,20,50]" />
     </el-card>
     <AssignHomeworkDialog v-model="homeworkOpen" :class-id="homeworkTarget?.id ?? ''"
-      :class-name="homeworkTarget?.name ?? ''" @published="onHomeworkPublished" />
-    </el-card>
+      :class-name="homeworkTarget?.name ?? ''" :grade="homeworkTarget?.grade ?? ''"
+      @published="onHomeworkPublished" />
 
     <!-- 新增/编辑弹窗 -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="600px" :close-on-click-modal="false">
