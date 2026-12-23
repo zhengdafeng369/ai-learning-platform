@@ -56,6 +56,7 @@ const routes: RouteRecordRaw[] = [
             { path: 'exam/question-bank', name: 'TeacherQuestionBank', component: () => import('@/views/exam/questionBank/index.vue'), meta: { title: '收藏题库', requiresAuth: true } },
             { path: 'exam/class-papers', name: 'StudentClassPapers', component: () => import('@/views/exam/ClassPapers.vue'), meta: { title: '班级试卷与练习', requiresAuth: true } },
             { path: 'exam/upload', name: 'ExamUpload', component: () => import('@/views/exam/Upload.vue'), meta: { title: '试卷上传', requiresAuth: true } },
+            { path: 'scanner', name: 'Scanner', component: () => import('@/scanner/ScannerView.vue'), meta: { title: '拍照扫描', requiresAuth: true } },
             { path: 'exam/record', name: 'ExamRecord', component: () => import('@/views/exam/Record.vue'), meta: { title: '批改记录', requiresAuth: true } },
             { path: 'exam/correct', name: 'ExamCorrect', redirect: { name: 'ExamRecord' } },
 

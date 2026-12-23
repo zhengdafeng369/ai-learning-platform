@@ -99,7 +99,7 @@ defineExpose({ open, edit })
         <el-input v-model="options" type="textarea" :rows="4" />
       </el-form-item>
       <el-form-item v-if="!question.shape" label="可打印题图">
-        <DocumentScanner :disabled="preparingFigure" @scanned="scannedFigure = $event" />
+        <DocumentScanner :disabled="preparingFigure" @confirm="files => scannedFigure = files[0]" />
         <el-button v-if="scannedFigure" :disabled="preparingFigure" @click="saveFigure(scannedFigure)">确认使用扫描题图</el-button>
         <input type="file" accept="image/jpeg,image/png" aria-label="上传裁剪后的题图" :disabled="preparingFigure" @change="uploadFigure" />
         <small>请只上传裁剪后的图形或表格，避免包含答案和学生信息。</small>

@@ -266,7 +266,8 @@ function canAssign(row: Favorite) {
     <template #footer>
       <el-space wrap>
         <el-button tag="label" for="teacher-question-photo" :disabled="recognizing || savingPhotos">{{ photos.length ? '添加图片' : '选择图片' }}</el-button>
-        <DocumentScanner :disabled="recognizing || savingPhotos" :capacity="Infinity" @scanned="addPhotoFiles([$event])" />
+        <DocumentScanner :disabled="recognizing || savingPhotos" :capacity="Infinity"
+          @confirm="addPhotoFiles" />
         <input id="teacher-question-photo" type="file" accept="image/jpeg,image/png" multiple
           class="photo-input" aria-label="选择识题图片文件" :disabled="recognizing || savingPhotos" @change="selectPhoto" />
         <el-button v-if="canGrade" :disabled="recognizing || savingPhotos || !canSubmit || !photos.length || photos.some(photo => !photo.ready)" @click="openGrading">使用这些图片批改</el-button>

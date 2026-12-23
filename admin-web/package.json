@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
+    "@techstark/opencv-js": "^5.0.0-release.1",
     "axios": "^1.16.0",
     "docx": "^9.16.1",
     "docx-preview": "^0.4.1",

@@ -247,7 +247,8 @@ async function submit() {
     </div>
     <div class="class-paper-source">
       <strong>试卷</strong>
-      <DocumentScanner :disabled="!!progress" :capacity="Infinity" @scanned="pages.push(uploadScan($event))" />
+      <DocumentScanner :disabled="!!progress" :capacity="Infinity"
+        @confirm="files => pages.push(...files.map(uploadScan))" />
       <el-upload v-model:file-list="pages" :auto-upload="false" accept=".jpg,.jpeg,.png,.bmp" multiple
       :disabled="!!progress">
       <el-button>选择试卷照片</el-button>
@@ -255,7 +256,8 @@ async function submit() {
     </div>
     <div class="class-paper-source">
       <strong>答题纸（可选）</strong>
-      <DocumentScanner :disabled="!!progress" :capacity="Infinity" @scanned="answerPages.push(uploadScan($event))" />
+      <DocumentScanner :disabled="!!progress" :capacity="Infinity"
+        @confirm="files => answerPages.push(...files.map(uploadScan))" />
       <el-upload v-model:file-list="answerPages" :auto-upload="false" accept=".jpg,.jpeg,.png,.bmp" multiple
       :disabled="!!progress">
       <el-button>选择独立答题纸（可选）</el-button>

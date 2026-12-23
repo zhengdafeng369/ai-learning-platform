@@ -173,7 +173,8 @@ function open() {
         <template v-else>
           <p>在纸上写出完整解题过程，拍照上传。最多 3 张 JPG 或 PNG，每张不超过 5 MB。</p>
           <el-button :disabled="submitting || photos.length >= 3" @click="photoInput?.click()">上传答案照片</el-button>
-          <DocumentScanner :disabled="submitting || photos.length >= 3" :capacity="3 - photos.length" @scanned="photos.push($event)" />
+          <DocumentScanner :disabled="submitting || photos.length >= 3" :capacity="3 - photos.length"
+            @confirm="files => photos.push(...files)" />
           <input ref="photoInput" type="file" accept="image/jpeg,image/png" multiple hidden
             :disabled="submitting" @change="addPhotos" />
           <ul v-if="photos.length">
