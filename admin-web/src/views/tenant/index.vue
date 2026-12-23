@@ -5,10 +5,11 @@ import TenantImport from './TenantImport.vue'
 import AppPagination from '@/components/AppPagination.vue'
 import { reactive, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { tenantPage, tenantAdd, tenantUpdate, tenantDelete, tenantDetail, type TenantInfo } from '@/api/tenant'
+import { tenantPage, tenantAdd, tenantUpdate, tenantDelete, tenantDetail, setTenantStudentAccess, type TenantInfo } from '@/api/tenant'
 
 import { platformBillingDefaults } from '@/api/billing'
 import { changeInstitutionCooperation, cooperationNames, type CooperationMode } from '@/api/cooperation'
+import { getStudentAccess } from '@/api/permissions'
 
 const cooperationTarget = ref<TenantInfo>()
 const cooperationOpen = ref(false)
@@ -47,6 +48,35 @@ async function saveCooperation() {
     await fetchList()
   } catch { /* 取消或由请求层显示错误 */ }
   finally { cooperationSaving.value = false }
+}
+
+// ============ 学生端控制（B）：开启会批量打开该机构所有学生的 C，关闭会全部关闭 ============
+const studentTarget = ref<TenantInfo>()
+const studentOpen = ref(false)
+const studentSaving = ref(false)
+const studentEnabled = ref(false)
+const studentGlobalEnabled = ref<boolean>()
+
+function openStudentAccess(row: TenantInfo) {
+  studentTarget.value = row
+  studentEnabled.value = row.studentAccessEnabled === true
+  studentGlobalEnabled.value = undefined
+  studentOpen.value = true
+  // 开启 B 依赖总开关 A，打开弹窗时读取一次以决定是否允许打开开关
+  void getStudentAccess().then(res => { studentGlobalEnabled.value = res.data }).catch(() => {})
+}
+
+async function saveStudentAccess() {
+  const row = studentTarget.value
+  if (!row || studentSaving.value) return
+  studentSaving.value = true
+  try {
+    const res = await setTenantStudentAccess(row.id, studentEnabled.value)
+    row.studentAccessEnabled = res.data?.studentAccessEnabled ?? studentEnabled.value
+    studentOpen.value = false
+    ElMessage.success(studentEnabled.value ? '已允许该机构学生登录学生端' : '已关闭该机构学生端控制')
+  } catch { /* 请求层显示错误 */ }
+  finally { studentSaving.value = false }
 }
 
 // ============ 搜索 ============
@@ -307,8 +337,9 @@ onMounted(() => {
           </template>
         </el-table-column>
         <el-table-column prop="createTime" label="创建时间" width="160" />
-        <el-table-column label="操作" width="218" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
+            <el-button type="primary" size="small" link @click="openStudentAccess(row)">学生端控制</el-button>
             <el-button type="primary" size="small" link @click="openCooperation(row).catch(() => {})">合作设置</el-button>
             <el-button type="primary" size="small" link @click="handleEdit(row)">编辑</el-button>
             <el-button type="danger" size="small" link @click="handleDelete(row)">删除</el-button>
@@ -352,6 +383,23 @@ onMounted(() => {
         <el-button type="primary" :loading="cooperationSaving"
           :disabled="!cooperationForm.mode || (cooperationForm.mode === 'DEEP' && !(cooperationForm.terms.studentMonthPrice > 0))"
           @click="saveCooperation">保存合作设置</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="studentOpen" :title="`学生端控制 · ${studentTarget?.tenantName || ''}`" width="min(94vw, 440px)">
+      <el-space wrap>
+        <el-switch aria-label="允许该机构学生登录学生端" v-model="studentEnabled"
+          :disabled="studentSaving || (studentGlobalEnabled !== true && !studentEnabled)" />
+        <span>{{ studentEnabled ? '允许该机构所有学生登录学生端' : '不允许该机构学生登录学生端' }}</span>
+      </el-space>
+      <el-alert v-if="studentGlobalEnabled === false" style="margin-top:12px" type="warning" :closable="false"
+        title="学生端总开关（A）未开启，需先到「功能权限 → 学生端开放管理」开启总开关后才能开启机构学生端。" />
+      <p style="margin-top:12px;color:#909399;font-size:12px;line-height:1.6">
+        默认关闭。开启后该机构所有学生的「学生端登录」（C）将全部打开；关闭后全部关闭，之后如需单独开放请到「学生列表 → 学生端登录」开启。关闭学生端总开关（A）时本开关与所有学生开关也会被重置为关闭。
+      </p>
+      <template #footer>
+        <el-button :disabled="studentSaving" @click="studentOpen = false">取消</el-button>
+        <el-button type="primary" :loading="studentSaving" @click="saveStudentAccess">保存</el-button>
       </template>
     </el-dialog>
 

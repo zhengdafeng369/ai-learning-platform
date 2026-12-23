@@ -43,6 +43,7 @@ public class AccountRecovery {
     private final AuthLimits limits;
     private final JdbcTemplate db;
     private final PasswordEncoder encoder;
+    private final com.ai.learning.modules.permissions.StudentAccess studentAccess;
     private final ThreadPoolExecutor delivery = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32));
     /**
@@ -81,6 +82,8 @@ public class AccountRecovery {
         if (name.isBlank() || name.length() > 64) throw new BusinessException("请输入姓名，最多 64 个字符");
         String phone = LoginPhone.require(form.phone());
         if (form.role() == null || !SELF_SERVICE_ROLES.contains(form.role())) throw new BusinessException("请选择独立学生或独立教师");
+        // 学生自助注册（含机构邀请码注册）随学生端总开关（A）一起暂停
+        if ("INDEPENDENT_STUDENT".equals(form.role())) studentAccess.requireGlobalEnabled();
         String invite = form.inviteCode() == null ? "" : form.inviteCode().strip();
         if (!invite.isEmpty() && !"INDEPENDENT_STUDENT".equals(form.role()))
             throw new BusinessException("机构邀请码仅用于学生注册");
@@ -133,6 +136,8 @@ public class AccountRecovery {
                         INSERT INTO t_student_info (user_id, tenant_id, grade, address, join_time, deleted)
                         VALUES (?, ?, ?, ?, NOW(), 0)
                         """, user.getId(), user.getTenantId(), grade, address);
+                // 通过机构邀请码加入机构的学生继承机构开关 B；独立学生 tenantId 是自身 ID，不能参与继承
+                if (enroll) studentAccess.applyDefaultForNewStudent(user.getId(), user.getTenantId());
                 if (institution != null && !enroll)
                     cooperation.registerStudentReferral(user.getId(), institution.tenant());
             } else {

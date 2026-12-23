@@ -244,6 +244,18 @@ curl -X POST http://localhost:8099/auth/updateUserInfo/123 \
 
 超级管理员通过 `GET /api/saas/ai-runtime/sms` 查看短信模式，通过 `PUT /api/saas/ai-runtime/sms` 提交 `{"enabled":true}` 或 `{"enabled":false}`。响应为 `LIVE`、`DISABLED` 或 `SIMULATED`。更新立即生效。关闭后，个人和机构注册可省略验证码，注册手机号保留未验证状态。手机绑定和短信找回密码仍暂停。公开接口 `GET /api/auth/registration-sms-required` 返回当前注册是否要求短信验证。
 
+### 学生端总开关（三级：A > B > C）
+
+学生端是否可用由三级开关共同决定，**默认全部关闭**（表中无记录即视为关闭），修改立即生效：
+
+| 级别 | 范围 | 操作入口与接口 |
+|---|---|---|
+| A | 全局总开关 | 功能权限管理：`GET/PUT /api/saas/permissions/student-access`，请求体 `{"enabled":true|false}`，仅平台超级管理员 |
+| B | 机构批量开关 | 机构列表「学生端控制」：`PUT /api/saas/tenant/{id}/student-access`，请求体 `{"enabled":true|false}`，仅平台超级管理员；机构分页/详情返回 `studentAccessEnabled`。开启时批量把该机构所有学生的 C 置为开启，关闭时批量置为关闭（含独立学生的 `userType` 排除） |
+| C | 单个学生 | 学生列表「学生端登录」：`PUT /api/student/{id}/student-access`，请求体 `{"enabled":true|false}`，机构/平台管理员；学生分页/详情返回 `studentAccessEnabled` |
+
+判定规则：非学生角色不受影响；所有学生（含独立学生）统一为 `A && C`，**B 不是登录的必须条件**，仅用于机构级批量操作 C——B 未开启时仍可单独开启某个学生的 C；B 开启期间新加入该机构的学生 C 默认继承为开启（B 关闭时默认关闭）。开启 B 或 C 都要求 A 已开启，否则返回 400「请先开启学生端总开关」；关闭 B/C 不受限。A 关闭后所有学生立即失效，同时全部机构开关 B 与学生开关 C 复位为关闭（重开 A 后需重新开启 B 或 C）。不满足时：学生登录返回 400「学生端暂未开放使用」；`POST /api/auth/register` 的学生自助注册（含机构邀请码注册）仅校验 A，关闭时返回 400 同一提示；公开接口 `GET /api/auth/student-registration-enabled` 返回 A 是否开启，登录页据此在学生端关闭时隐藏「学生」注册身份（独立教师注册不受影响）；已登录学生除登出、活跃续期与 `GET /api/permissions/me` 外的请求返回 403 同一提示。部署时先执行 `sql/add_student_access_rule.sql`。
+
 ### 用户管理查询
 
 用户管理通过 `POST /api/user/page` 按角色查询后分页，例如请求字段 `{"role":"TEACHER","pageNum":1,"pageSize":10}`。`role=ADMIN` 同时包含机构管理员的历史编码 `TENANT_ADMIN` 和 `INSTITUTION_ADMIN`。省略角色时查询全部角色。

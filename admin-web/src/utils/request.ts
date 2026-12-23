@@ -127,17 +127,19 @@ request.interceptors.response.use(
         const rejectedAuth = error.config?.headers?.get('Authorization')
         const isCurrentSession = !!token && rejectedAuth === `Bearer ${token}`
         const status = error.response?.status
+        const message = transportMessage(error)
+        // 学生端被超级管理员关闭：与登录失效同样清本地会话，原因落到登录页展示
+        const studentClosed = status === 403 && isCurrentSession && message === '学生端暂未开放使用'
         // 只有「当前本地会话」被服务端判定失效才清本地状态并回登录页；
         // 退出登录、切换账号期间在途的旧请求不参与，否则会和页面自身的跳转抢跑。
-        if (status === 401 && !isAuthLifecycle(error.config?.url) && isCurrentSession) {
+        if ((status === 401 && !isAuthLifecycle(error.config?.url) && isCurrentSession) || studentClosed) {
             for (const key of ['token', 'userId', 'userName', 'role', 'tenantId', 'tenantName', 'userType']) {
                 localStorage.removeItem(key)
             }
             // 整页跳到登录页会丢掉内存状态，原因先落到 sessionStorage 由登录页展示。
-            setLoginNotice('登录已失效，请重新登录。')
+            setLoginNotice(studentClosed ? message : '登录已失效，请重新登录。')
             window.location.href = '/login'
         }
-        const message = transportMessage(error)
         if (status === 402 && isCurrentSession) window.dispatchEvent(new Event('billing-access-restricted'))
         error.message = message
         // 文件下载类请求（responseType=blob，如题目切片图片）由调用方自行处理失败状态，
@@ -146,7 +148,7 @@ request.interceptors.response.use(
         // 401 且请求发出时的登录态已不是本地当前会话（退出登录、切号、已清本地会话）时，
         // 说明这是会话收尾过程中的遗留请求，提示「登录已失效」只会干扰退出流程，静默交给调用方。
         const staleSession = status === 401 && !isCurrentSession
-        if (!isAuthLifecycle(error.config?.url) && !isBlobDownload && !staleSession && !error.config?.silent) {
+        if (!isAuthLifecycle(error.config?.url) && !isBlobDownload && !staleSession && !studentClosed && !error.config?.silent) {
             ElMessage.error(message)
         }
         return Promise.reject(error)

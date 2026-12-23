@@ -78,6 +78,24 @@ public class TenantController extends BaseController {
         return success(vo);
     }
 
+    /** 机构学生端开关（B）请求体。 */
+    public record StudentAccessSwitch(Boolean enabled) {}
+
+    /**
+     * 设置机构学生端开关（B）：仅平台超级管理员可用，默认关闭。
+     * 机构学生需同时开启学生端总开关（A）与本人学生开关（C）才能登录使用学生端。
+     */
+    @PutMapping("/{id}/student-access")
+    @Operation(summary = "设置机构学生端开关")
+    public Result<TenantVO> studentAccess(
+            @Parameter(description = "租户ID", required = true) @PathVariable Long id,
+            @RequestBody StudentAccessSwitch change) {
+        if (change.enabled() == null) {
+            throw new com.ai.learning.framework.exception.BusinessException("请选择机构学生端开关状态");
+        }
+        return success(tenantService.setStudentAccess(id, change.enabled()));
+    }
+
     /**
      * 检查租户编码是否可用
      */

@@ -47,6 +47,7 @@ public class AuthServiceImpl implements AuthService {
             .encode(java.util.UUID.randomUUID().toString());
     private final com.ai.learning.modules.dashboard.DashboardService dashboard;
     private final JwtUtil jwtUtil;
+    private final com.ai.learning.modules.permissions.StudentAccess studentAccess;
 
     /**
      * 用户注册（加入已有机构 或 注册为独立用户）
@@ -144,6 +145,8 @@ public class AuthServiceImpl implements AuthService {
         if (!passwordMatches || user == null || !Byte.valueOf((byte) 1).equals(user.getStatus())) {
             throw new BusinessException("手机号或密码不正确");
         }
+        // 凭据校验通过后再判断学生端三级开关（A > B > C），避免未授权请求探测账号是否存在
+        studentAccess.requireAllowed(user.getId(), user.getRole(), user.getTenantId());
 
         // 4. 检查所属机构状态
         Long tenantId = user.getTenantId();

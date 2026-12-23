@@ -2,6 +2,7 @@ package com.ai.learning.framework.filter;
 
 import com.ai.learning.framework.common.TenantContext;
 import com.ai.learning.framework.util.JwtUtil;
+import com.ai.learning.modules.permissions.StudentAccess;
 import com.ai.learning.modules.billing.BillingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ai.learning.modules.auth.service.AuthSessions;
@@ -44,7 +45,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final Set<String> PUBLIC_AUTH_PATHS = Set.of(
             "/api/auth/login", "/api/auth/tenant/list", "/api/auth/register",
-            "/api/auth/registration-sms-required", "/api/auth/student-invite", "/api/auth/sms/code", "/api/auth/password-reset/sms"
+            "/api/auth/registration-sms-required", "/api/auth/student-registration-enabled", "/api/auth/student-invite", "/api/auth/sms/code", "/api/auth/password-reset/sms"
     );
 
     @Autowired
@@ -52,6 +53,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Autowired private BillingService billing;
     @Autowired private ObjectMapper json;
     @Autowired private AuthSessions sessions;
+    @Autowired private StudentAccess studentAccess;
+
+    /** 学生端关闭时仍放行的路径：登出、活跃续期与权限查询，保证前端能清理会话并识别关闭状态。 */
+    private static final Set<String> STUDENT_DISABLED_PATHS = Set.of(
+            "/api/auth/logout", "/api/auth/touch", "/api/permissions/me");
 
     private static final Set<String> ACCOUNT_PATHS = Set.of(
             "/api/auth/logout", "/api/auth/touch", "/api/permissions/me", "/api/billing/me", "/api/billing/recharge/mine", "/api/billing/recharge/mine/wallet", "/api/billing/recharge/mine/invite-quote", "/api/billing/recharge/mine/bind-invite", "/api/user/info", "/api/user/profile", "/api/user/profile/avatar", "/api/user/changePassword", "/api/user/login-phone", "/api/user/login-phone/code", "/api/notices"
@@ -105,10 +111,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 reject(response, 401, "登录会话已失效，请重新登录");
                 return;
             }
-            BillingService.Access entitlement = billing.access(userId, jwtUtil.getTenantId(token), jwtUtil.getRole(token));
+            String role = jwtUtil.getRole(token);
+            // 学生端三级开关（A > B > C）任一未开启，已登录学生的业务请求立即被拒，仅保留退出与权限查询路径
+            if ("STUDENT".equals(role) && !studentAccess.allowed(userId, role, jwtUtil.getTenantId(token))
+                    && !STUDENT_DISABLED_PATHS.contains(path)) {
+                reject(response, 403, "学生端暂未开放使用");
+                return;
+            }
+            BillingService.Access entitlement = billing.access(userId, jwtUtil.getTenantId(token), role);
             boolean support = (ACCOUNT_PATHS.contains(path) && (!"/api/notices".equals(path) || "GET".equals(method)))
                     || path.matches("/api/notices/[0-9]+/read")
-                    || ("STUDENT".equals(jwtUtil.getRole(token)) && path.matches("/api/independent-teacher-invites/(teachers|preview|join)"));
+                    || ("STUDENT".equals(role) && path.matches("/api/independent-teacher-invites/(teachers|preview|join)"));
             boolean readOnly = "GET".equals(method) || "HEAD".equals(method)
                     || ("POST".equals(method) && READ_ONLY_POSTS.contains(path));
             if (!entitlement.canViewHistory()) {
@@ -120,7 +133,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 reject(response, 402, entitlement.reason() + "。仍可查看历史记录，续费后恢复此操作。");
                 return;
             }
-            String role = jwtUtil.getRole(token);
             String authority = switch (String.valueOf(role)) {
                 case "ADMIN", "TENANT_ADMIN", "INSTITUTION_ADMIN" -> "INSTITUTION_ADMIN";
                 case "SUPER_ADMIN", "TEACHER", "STUDENT" -> role;

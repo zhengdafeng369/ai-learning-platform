@@ -210,7 +210,7 @@ export function menusForRole(role: string | null): MenuItem[] {
     return menuConfig[code === 'INSTITUTION_ADMIN' ? ROLE.ADMIN : code] || []
 }
 
-const initialPermissions = (): EffectivePermissions => ({ hiddenPages: [], readOnlyPages: [], publishNotices: false, similarExercise: false, similarExerciseVisible: false, packageRequiredFeatures: [] })
+const initialPermissions = (): EffectivePermissions => ({ hiddenPages: [], readOnlyPages: [], publishNotices: false, similarExercise: false, similarExerciseVisible: false, packageRequiredFeatures: [], studentAccessEnabled: true })
 
 interface PermissionState {
     role: string

@@ -57,6 +57,23 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
     private final PasswordEncoder passwordEncoder;  // ← 新增
     private final UserService userService;
     private final javax.validation.Validator validator;
+    private final com.ai.learning.modules.permissions.StudentAccess studentAccess;
+
+    /**
+     * 设置机构学生端开关（B）：仅平台超级管理员可操作，默认关闭，修改立即生效。
+     *
+     * @throws BusinessException 非超级管理员或机构不存在
+     */
+    @Override
+    public TenantVO setStudentAccess(Long id, boolean enabled) {
+        if (!TenantContext.isPlatformAdmin()) throw new BusinessException("仅超级管理员可设置机构学生端控制");
+        Tenant tenant = this.getById(id);
+        if (tenant == null) throw new BusinessException("租户不存在");
+        var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        Long operator = authentication != null && authentication.getPrincipal() instanceof Long user ? user : null;
+        studentAccess.setTenant(id, enabled, operator);
+        return toVO(tenant);
+    }
 
     /**
      * 查询指定机构的管理员账号，仅返回必要的展示字段（不含密码）。
@@ -581,6 +598,7 @@ public class TenantServiceImpl extends ServiceImpl<TenantMapper, Tenant> impleme
         }
 
         var usage = capacity.usage(tenant.getId());
+        vo.setStudentAccessEnabled(studentAccess.tenantEnabled(tenant.getId()));
         vo.setStudentCount(usage.students());
         vo.setTeacherCount(usage.teachers());
         vo.setApiCallUsed(usage.calls());

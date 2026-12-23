@@ -38,7 +38,8 @@ class SmsAccountFlowTest {
     };
     @SuppressWarnings("unchecked")
     private final com.ai.learning.modules.billing.CooperationService cooperation = mock(com.ai.learning.modules.billing.CooperationService.class);
-    private final AccountRecovery accounts = new AccountRecovery(auth, phones, cooperation, limits, db, encoder);
+    private final AccountRecovery accounts = new AccountRecovery(auth, phones, cooperation, limits, db, encoder,
+            mock(com.ai.learning.modules.permissions.StudentAccess.class));
 
     @AfterEach
     void stopWorker() {

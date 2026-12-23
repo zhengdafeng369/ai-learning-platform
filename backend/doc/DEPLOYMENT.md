@@ -27,7 +27,7 @@ Java 的 `local` 配置预填阿里云短信认证快速测试的签名、模板
 
 1. 记录将发布的 Java 和 Python 版本，备份并核对目标库的表、列和索引。为空库准备与发布版本匹配的基线，`init.sql` 含删除表语句，只能在隔离的空库上按需核对使用。
 2. 按功能和前置依赖应用 [sql](../sql) 中的增量脚本，避免对已有列重复执行一次性 DDL。登录手机号与短信相关脚本、练习复用、用量和人工判分的部署要求见 [API 使用指南](../API_GUIDE.md)。
-3. OCR 联动发布时，先具备基础练习结构，再补齐复用、成本和批改来源相关表。运行时配置先执行 `add_ai_runtime_settings.sql`，再执行 `add_ocr_fallback_switches.sql`。共享库还需跟随 Python 发布版本核对 `rerun_question_id`、`figure_paths`、分值字段和权益表。
+3. OCR 联动发布时，先具备基础练习结构，再补齐复用、成本和批改来源相关表。运行时配置先执行 `add_ai_runtime_settings.sql`，再执行 `add_ocr_fallback_switches.sql`；学生端三级开关需执行 `add_student_access_rule.sql`。共享库还需跟随 Python 发布版本核对 `rerun_question_id`、`figure_paths`、分值字段和权益表。
 4. 在测试环境验证迁移后再发布。迁移完成后启动两端，检查应用日志及 worker 的 `/health`。
 
 ## 发布验证与回滚

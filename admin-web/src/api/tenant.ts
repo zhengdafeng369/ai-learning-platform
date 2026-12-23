@@ -43,6 +43,8 @@ export interface TenantInfo {
     packageName: string
     studentLimit: number
     studentCount: number
+    /** 机构学生端开关（B），默认关闭 */
+    studentAccessEnabled?: boolean
     teacherLimit: number
     teacherCount: number
     apiCallLimit: number
@@ -78,6 +80,11 @@ export function tenantUpdate(data: any) {
 
 export function tenantDelete(id: number) {
     return request({ url: `/api/saas/tenant/${id}`, method: 'delete' })
+}
+
+/** 设置机构学生端开关（B），仅平台超级管理员可用，默认关闭 */
+export function setTenantStudentAccess(id: number, enabled: boolean): Promise<ApiResponse<TenantInfo>> {
+    return request({ url: `/api/saas/tenant/${id}/student-access`, method: 'put', data: { enabled } })
 }
 
 export function tenantDetail(id: number): Promise<ApiResponse<TenantInfo>> {

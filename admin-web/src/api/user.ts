@@ -263,3 +263,11 @@ export function saveMyAvatar(file: File): Promise<ApiResponse<string>> {
 export function registrationSmsRequired(): Promise<{ data: boolean }> {
     return request({ url: '/api/auth/registration-sms-required' })
 }
+
+/**
+ * 学生端总开关（A）是否开启：关闭时登录页不展示「学生」注册身份，独立教师注册不受影响。
+ * @returns data 为 true 时允许注册学生。
+ */
+export function studentRegistrationEnabled(): Promise<{ data: boolean }> {
+    return request({ url: '/api/auth/student-registration-enabled' })
+}

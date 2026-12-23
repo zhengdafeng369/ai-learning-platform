@@ -7,6 +7,8 @@ export interface StudentInfo {
     id: string; userName: string; userNo: string; phone: string; email: string
     gender: number; idCard: string; birthday: string; address: string
     grade: string; status: number; joinTime: string; lastLoginTime: string
+    /** 学生端登录开关（C），默认关闭 */
+    studentAccessEnabled?: boolean
 }
 
 export function studentPage(params: any): Promise<ApiResponse<{ total: number; records: StudentInfo[] }>> {
@@ -31,6 +33,11 @@ export function studentDetail(id: string | number): Promise<ApiResponse<StudentI
 
 export function studentResetPassword(id: string | number, newPassword?: string) {
     return request({ url: `/api/student/${id}/reset-password`, method: 'put', data: { newPassword } })
+}
+
+/** 设置学生端登录开关（C），仅机构/平台管理员可用，默认关闭 */
+export function setStudentAccess(id: string | number, enabled: boolean) {
+    return request({ url: `/api/student/${id}/student-access`, method: 'put', data: { enabled } })
 }
 
 /** 新建班级课程（含课程、教师、学生） */

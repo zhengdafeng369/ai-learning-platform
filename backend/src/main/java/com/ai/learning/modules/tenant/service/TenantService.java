@@ -68,6 +68,11 @@ public interface TenantService {
     TenantVO upgradePackage(UpgradePackageDTO dto);
     /** 管理员信息查询 */
     UserVO getAdminByTenantId(Long tenantId);
+    /**
+     * 设置机构学生端开关（B），仅平台超级管理员可调用，默认关闭。
+     * 机构学生需同时开启学生端总开关（A）与学生开关（C）才能登录使用学生端。
+     */
+    TenantVO setStudentAccess(Long id, boolean enabled);
     /** 重置管理员密码 */
     void resetAdminPassword(Long tenantId, String newPassword);
 }

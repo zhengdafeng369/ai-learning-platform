@@ -69,6 +69,9 @@ public class TenantVO {
     @Schema(description = "当前学生数量")
     private Integer studentCount;
 
+    @Schema(description = "是否允许该机构学生登录学生端（B 开关，默认关闭）")
+    private boolean studentAccessEnabled;
+
     @Schema(description = "教师数量上限")
     private Integer teacherLimit;
 

@@ -41,6 +41,7 @@ public class AuthController {
     private final CooperationService cooperation;
     private final com.ai.learning.modules.billing.CooperationRegistration registrations;
     private final com.ai.learning.modules.auth.service.PhoneChallenges phones;
+    private final com.ai.learning.modules.permissions.StudentAccess studentAccess;
 
     /**
      * 手机号 + 密码登录。
@@ -78,6 +79,14 @@ public class AuthController {
     @GetMapping("/registration-sms-required")
     public Result<Boolean> registrationSmsRequired() {
         return Result.success(phones.registrationRequiresSms());
+    }
+
+    /**
+     * 学生端总开关（A）是否开启：登录页据此决定是否展示「学生」注册身份，独立教师注册不受该开关影响。
+     */
+    @GetMapping("/student-registration-enabled")
+    public Result<Boolean> studentRegistrationEnabled() {
+        return Result.success(studentAccess.globalEnabled());
     }
 
     /**

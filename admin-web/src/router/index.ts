@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ROLE, usePermissionStore } from '@/stores/permission'
+import { setLoginNotice } from '@/utils/loginNotice'
 
 const routes: RouteRecordRaw[] = [
     // ==================== 登录页 ====================
@@ -193,6 +194,12 @@ router.beforeEach(async (to) => {
         }
         if (localStorage.getItem('token') !== token) return false
         const role = permissionStore.role
+        // 学生端总开关关闭：清掉学生会话并回到登录页提示，避免停留在无法加载的页面上
+        if (role === ROLE.STUDENT && !permissionStore.effective.studentAccessEnabled) {
+            clearSession()
+            setLoginNotice('学生端暂未开放使用')
+            return to.path === '/login' ? true : { path: '/login', replace: true }
+        }
         const menus = permissionStore.menuList
         const home = menus.flatMap(menu => menu.children ?? [menu])[0]?.path || '/finance/access'
         if (to.path === '/login' || (to.redirectedFrom?.path === '/' && to.path !== home)) return home

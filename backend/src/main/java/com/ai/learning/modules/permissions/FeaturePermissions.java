@@ -31,6 +31,7 @@ public class FeaturePermissions {
     private final JdbcTemplate db;
     private final BillingService billing;
     private final com.ai.learning.modules.billing.PackageUsage packageUsage;
+    private final StudentAccess studentAccess;
 
     /**
      * 可授权的功能点枚举：label 为后台展示名，pages 为前端路由（用于算出隐藏/只读菜单），
@@ -92,9 +93,9 @@ public class FeaturePermissions {
     /**
      * 当前登录用户的有效权限视图，前端据此渲染菜单与按钮：
      * hiddenPages 需隐藏、readOnlyPages 需置灰；packageRequiredFeatures 表示套餐额度已用完、
-     * 需要引导购买的功能。
+     * 需要引导购买的功能；studentAccessEnabled 表示学生端总开关是否开放。
      */
-    public record Effective(String role, List<String> hiddenPages, List<String> readOnlyPages, boolean publishNotices, boolean similarExercise, boolean similarExerciseVisible, List<String> packageRequiredFeatures) {}
+    public record Effective(String role, List<String> hiddenPages, List<String> readOnlyPages, boolean publishNotices, boolean similarExercise, boolean similarExerciseVisible, List<String> packageRequiredFeatures, boolean studentAccessEnabled) {}
 
     private static final Rule DEFAULT = new Rule(true, true);
     private static final Rule NOT_GRANTED = new Rule(false, false);
@@ -139,7 +140,9 @@ public class FeaturePermissions {
                 java.util.Set.of("STUDENT", "TEACHER").contains(role)
                         ? packageUsage.balances(billing.currentUser(), role).stream()
                             .filter(balance -> balance.limit() == 0).map(balance -> balance.feature().name()).toList()
-                        : List.of());
+                        : List.of(),
+                // 三级开关合并后的结果：学生需 A、C 同时开启，机构学生还需 B 开启
+                studentAccess.allowed(billing.currentUser(), role, TenantContext.getTenantId()));
     }
 
     /**

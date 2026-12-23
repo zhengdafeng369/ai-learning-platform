@@ -2,7 +2,7 @@
 import { onActivated, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { configurablePermissionRole, rolePermissions, updatePermission, type FeatureItem, type PermissionRole } from '@/api/permissions'
+import { configurablePermissionRole, getStudentAccess, rolePermissions, setStudentAccess, updatePermission, type FeatureItem, type PermissionRole } from '@/api/permissions'
 
 const route = useRoute()
 const role = ref<PermissionRole>(configurablePermissionRole(route.query.role) ?? 'ADMIN')
@@ -37,15 +37,44 @@ async function save(row: FeatureItem, read: boolean, write: boolean) {
   } catch { /* 请求层显示错误 */ }
   finally { saving.value = '' }
 }
+// 学生端总开关（A）：默认关闭，关闭时学生无法登录/使用学生端，学生自助注册暂停
+const studentAccessEnabled = ref<boolean>()
+const studentBusy = ref(false)
+async function loadStudentAccess() {
+  studentBusy.value = true
+  try {
+    studentAccessEnabled.value = (await getStudentAccess()).data
+  } catch {
+    studentAccessEnabled.value = undefined
+  } finally { studentBusy.value = false }
+}
+async function changeStudentAccess(enabled: boolean) {
+  studentBusy.value = true
+  try {
+    studentAccessEnabled.value = (await setStudentAccess(enabled)).data
+    ElMessage.success(enabled ? '学生端总开关已开启' : '学生端总开关已关闭')
+  } catch { /* 保留上次读取的状态 */ }
+  finally { studentBusy.value = false }
+}
 watch(role, load)
 watch(() => route.query.role, code => {
   const selected = configurablePermissionRole(code)
   if (route.path === '/permissions' && selected) role.value = selected
 })
-onActivated(load)
+onActivated(() => { void load(); void loadStudentAccess() })
 </script>
 
 <template>
+  <el-card v-loading="studentBusy">
+    <template #header><strong>学生端开放管理</strong></template>
+    <el-space wrap>
+      <el-switch aria-label="开启学生端总开关" :model-value="studentAccessEnabled === true"
+        :disabled="studentBusy || studentAccessEnabled === undefined" :loading="studentBusy"
+        @change="changeStudentAccess" />
+      <span>{{ studentAccessEnabled === undefined ? '未读取到学生端总开关' : studentAccessEnabled ? '学生端总开关已开启' : '学生端总开关已关闭' }}</span>
+      <span>默认关闭。开启后可在机构列表开启「学生端控制」（B）批量打开该机构所有学生的「学生端登录」（C），也可在学生列表单独开启某个学生的 C；关闭后所有学生立即无法使用学生端，并会把已开启的机构开关（B）与学生开关（C）全部关闭。教师与管理员不受影响。</span>
+    </el-space>
+  </el-card>
   <el-card v-loading="loading">
     <template #header><strong>功能权限</strong></template>
     <el-radio-group v-model="role" :disabled="!!saving">

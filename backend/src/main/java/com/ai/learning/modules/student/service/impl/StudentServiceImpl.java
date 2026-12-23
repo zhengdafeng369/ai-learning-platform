@@ -48,6 +48,22 @@ public class StudentServiceImpl implements StudentService {
     private final PasswordEncoder passwordEncoder;
     private final ClassUserMapper classUserMapper;
     private final javax.validation.Validator validator;
+    private final com.ai.learning.modules.permissions.StudentAccess studentAccess;
+
+    /**
+     * 设置学生端登录开关（C）：仅管理员可调用，默认关闭；开启后仍需总开关（A）与所属机构开关（B）同时开启。
+     *
+     * @throws BusinessException 非管理员、学生不存在/不在管理范围、未选择开关状态
+     */
+    @Override
+    public void setStudentAccess(Long id, Boolean enabled) {
+        if (enabled == null) throw new BusinessException("请选择学生端登录权限");
+        access.requireAdmin();
+        User user = access.account(id, "STUDENT");
+        var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        Long operator = authentication != null && authentication.getPrincipal() instanceof Long operatorId ? operatorId : null;
+        studentAccess.setStudent(user.getId(), enabled, operator);
+    }
 
     /**
      * 学生分页：先按可见范围收窄（非管理员只查关联学生，无关联时用 1=0 直接返回空），
@@ -149,6 +165,8 @@ public class StudentServiceImpl implements StudentService {
         info.setJoinTime(LocalDateTime.now());
         info.setTenantId(user.getTenantId());
         studentInfoMapper.insert(info);
+        // 机构开关 B 已开启时，新加入该机构的学生默认允许登录学生端（C 继承 B）
+        studentAccess.applyDefaultForNewStudent(user.getId(), user.getTenantId());
         log.info("[学生创建] userId={}, tenantId={}, status={}", user.getId(), user.getTenantId(), user.getStatus());
     }
 
@@ -315,6 +333,7 @@ public class StudentServiceImpl implements StudentService {
         vo.setAddress(access.isAdmin() ? (info != null ? info.getAddress() : user.getAddress()) : null);
         vo.setGrade(info != null ? info.getGrade() : null);
         vo.setStatus(user.getStatus() != null ? user.getStatus().intValue() : 0);
+        vo.setStudentAccessEnabled(studentAccess.studentEnabled(user.getId()));
         vo.setLastLoginTime(user.getLastLoginTime());
         vo.setJoinTime(info != null ? info.getJoinTime() : null);
         vo.setCreateTime(user.getCreateTime());

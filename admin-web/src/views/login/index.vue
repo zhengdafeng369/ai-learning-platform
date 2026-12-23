@@ -3,7 +3,7 @@ import { schoolStages, stageOfGrade, schoolSubjects, validEmail, validIdCard, va
 import { computed, reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { registerApi, sendSmsCode, resetPasswordBySms, previewStudentInvite, registrationSmsRequired } from '@/api/user'
+import { registerApi, sendSmsCode, resetPasswordBySms, previewStudentInvite, registrationSmsRequired, studentRegistrationEnabled } from '@/api/user'
 import { registrationDraft } from '@/utils/registrationDraft'
 import { takeLoginNotice } from '@/utils/loginNotice'
 import { useUserStore } from '@/stores/modules/user'
@@ -45,10 +45,14 @@ watch(accountForm, () => {
   if (mode.value === 'register') draft.save()
 })
 
-const roleOptions = [
-  { label: '学生', value: 'INDEPENDENT_STUDENT' },
-  { label: '独立教师', value: 'INDEPENDENT_TEACHER' }
-]
+// 学生端总开关（A）关闭时，登录页不展示「学生」注册身份；独立教师注册不受影响
+const studentRegistrationAllowed = ref(true)
+const roleOptions = computed(() => studentRegistrationAllowed.value
+  ? [
+      { label: '学生', value: 'INDEPENDENT_STUDENT' },
+      { label: '独立教师', value: 'INDEPENDENT_TEACHER' }
+    ]
+  : [{ label: '独立教师', value: 'INDEPENDENT_TEACHER' }])
 
 const invitePreview = ref<{ institution: string; mode: 'GENERAL' | 'DEEP' }>()
 let inviteRequest = 0
@@ -88,14 +92,28 @@ watch(mode, async value => {
 onMounted(() => {
   timer = window.setInterval(() => { clock.value = Date.now() }, 1000)
   if (mode.value === 'register' && accountForm.inviteCode) void confirmInvite()
+  void studentRegistrationEnabled().then(res => {
+    studentRegistrationAllowed.value = res.data !== false
+    // 开关关闭时把默认/草稿里的学生身份切回独立教师，避免提交时再被后端拒绝
+    if (!studentRegistrationAllowed.value && accountForm.role === 'INDEPENDENT_STUDENT') {
+      accountForm.role = 'INDEPENDENT_TEACHER'
+    }
+  }).catch(() => { /* 读取失败保留两种身份，提交时由后端兜底拒绝 */ })
 })
 onUnmounted(() => window.clearInterval(timer))
 
 function switchMode(next: typeof mode.value) {
   if (loading.value || sendingSms.value) return
   Object.assign(accountForm, { userName: '', phone: next === 'reset' ? loginForm.phone : '',
-    smsCode: '', inviteCode: linkedInvite, password: '', confirmPassword: '', role: 'INDEPENDENT_STUDENT', email: '', idCard: '', subject: '', grade: '', address: '', birthday: '', gender: undefined })
-  if (next === 'register') draft.restore(inviteOverride)
+    smsCode: '', inviteCode: linkedInvite, password: '', confirmPassword: '',
+    role: studentRegistrationAllowed.value ? 'INDEPENDENT_STUDENT' : 'INDEPENDENT_TEACHER',
+    email: '', idCard: '', subject: '', grade: '', address: '', birthday: '', gender: undefined })
+  if (next === 'register') {
+    draft.restore(inviteOverride)
+    if (!studentRegistrationAllowed.value && accountForm.role === 'INDEPENDENT_STUDENT') {
+      accountForm.role = 'INDEPENDENT_TEACHER'
+    }
+  }
   gradeStage.value = stageOfGrade(accountForm.grade)
   idCardError.value = ''
   loginForm.password = ''
@@ -240,6 +258,8 @@ async function submitAccountForm() {
       <template v-else>
         <h2>{{ mode === 'register' ? '注册账号' : '找回密码' }}</h2>
         <p v-if="mode === 'reset'" class="form-hint">验证码将发送到已验证的登录手机号。</p>
+        <el-alert v-if="mode === 'register' && !studentRegistrationAllowed" class="login-notice" type="warning" :closable="false"
+          title="学生端暂未开放使用，当前仅支持独立教师注册。" />
         <el-form @submit.prevent="submitAccountForm">
           <el-form-item v-if="mode === 'register'">
             <el-select v-model="accountForm.role" aria-label="注册身份" size="large" style="width: 100%">

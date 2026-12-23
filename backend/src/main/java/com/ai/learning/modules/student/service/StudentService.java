@@ -53,6 +53,11 @@ public interface StudentService {
      * 重置学生密码：新密码需满足注册密码规则，直接覆盖不校验旧密码，仅机构管理员可调用。
      */
     void resetPassword(Long id, String newPassword);
+    /**
+     * 设置学生端登录开关（C）：默认关闭，仅机构/平台管理员可调用。
+     * 开启后仍需学生端总开关（A）与所属机构开关（B，独立学生除外）同时开启才能登录。
+     */
+    void setStudentAccess(Long id, Boolean enabled);
 
     /**
      * 按班级查在班学生 ID 列表（班级成员状态为正常且角色为学生），供排课、发布练习等场景使用。

@@ -8,7 +8,8 @@ import WorkspacePageHeader from '@/components/WorkspacePageHeader.vue'
 import StudentDetailDialog from './components/StudentDetailDialog.vue'
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { studentDetail, type StudentInfo } from '@/api/student'
+import { setStudentAccess, studentDetail, type StudentInfo } from '@/api/student'
+import { getStudentAccess } from '@/api/permissions'
 import { useRouter } from 'vue-router'
 import { formatDate, getGenderLabel, getStatusTag, maskIdCard } from './composables/studentDisplay'
 import { useStudentList } from './composables/useStudentList'
@@ -51,6 +52,35 @@ const handleDetail = async (row: StudentInfo) => {
     console.error(error)
     ElMessage.error('获取详情失败')
   }
+}
+
+// 学生端登录开关（C）：默认关闭；开启依赖总开关 A，不依赖机构开关 B
+const accessTarget = ref<StudentInfo>()
+const accessOpen = ref(false)
+const accessSaving = ref(false)
+const accessEnabled = ref(false)
+const accessGlobalEnabled = ref<boolean>()
+
+function openStudentAccess(row: StudentInfo) {
+  accessTarget.value = row
+  accessEnabled.value = row.studentAccessEnabled === true
+  accessGlobalEnabled.value = undefined
+  accessOpen.value = true
+  // 开启 C 依赖总开关 A，打开弹窗时读取一次以决定是否允许打开开关
+  void getStudentAccess().then(res => { accessGlobalEnabled.value = res.data }).catch(() => {})
+}
+
+async function saveStudentAccess() {
+  const row = accessTarget.value
+  if (!row || accessSaving.value) return
+  accessSaving.value = true
+  try {
+    await setStudentAccess(row.id, accessEnabled.value)
+    row.studentAccessEnabled = accessEnabled.value
+    accessOpen.value = false
+    ElMessage.success(accessEnabled.value ? '已允许该学生登录学生端' : '已关闭该学生的学生端登录')
+  } catch { /* 请求层显示错误 */ }
+  finally { accessSaving.value = false }
 }
 
 onMounted(() => fetchList())
@@ -129,7 +159,7 @@ onMounted(() => fetchList())
         <el-table-column label="加入时间" width="150" align="center">
           <template #default="{ row }">{{ formatDate(row.joinTime) }}</template>
         </el-table-column>
-        <el-table-column class-name="table-action-column" label="操作" :width="canOpenGradingRecords ? 350 : canManage ? 286 : (canOpenProfile || canOpenParentReport) ? 200 : 80" fixed="right" align="center">
+        <el-table-column class-name="table-action-column" label="操作" :width="canOpenGradingRecords ? 420 : canManage ? 356 : (canOpenProfile || canOpenParentReport) ? 200 : 80" fixed="right" align="center">
           <template #default="{ row }">
             <div class="table-row-actions">
               <el-button type="primary" size="small" link @click="handleDetail(row)">详情</el-button>
@@ -140,6 +170,7 @@ onMounted(() => fetchList())
               <el-button v-if="canOpenParentReport" type="primary" size="small" link
                          @click="router.push({ name: 'ReportParent', query: { studentId: String(row.id) } })">家长报告</el-button>
               <el-button v-if="canManage" type="primary" size="small" link @click="openAssignments(row)">教师</el-button>
+              <el-button v-if="canManage" type="primary" size="small" link @click="openStudentAccess(row)">学生端登录</el-button>
               <el-button type="primary" size="small" v-if="canManage" link @click="handleEdit(row)">编辑</el-button>
               <el-button type="warning" size="small" v-if="canManage" link @click="handleResetPassword(row)">密码</el-button>
               <el-button type="danger" size="small" v-if="canManage" link @click="handleDelete(row)">删除</el-button>
@@ -231,6 +262,23 @@ onMounted(() => fetchList())
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="handleSubmit">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="accessOpen" :title="`学生端登录权限 · ${accessTarget?.userName || ''}`" width="min(94vw, 440px)">
+      <el-space wrap>
+        <el-switch aria-label="允许该学生登录学生端" v-model="accessEnabled"
+          :disabled="accessSaving || (accessGlobalEnabled !== true && !accessEnabled)" />
+        <span>{{ accessEnabled ? '允许该学生登录学生端' : '不允许该学生登录学生端' }}</span>
+      </el-space>
+      <el-alert v-if="accessGlobalEnabled === false" style="margin-top:12px" type="warning" :closable="false"
+        title="学生端总开关（A）未开启，需先到「功能权限 → 学生端开放管理」开启总开关后才能开启学生端登录。" />
+      <p style="margin-top:12px;color:#909399;font-size:12px;line-height:1.6">
+        默认关闭。开启后该学生即可登录学生端（无需机构开关 B）；关闭学生端总开关（A）时所有学生立即无法使用且该开关会被重置为关闭。
+      </p>
+      <template #footer>
+        <el-button :disabled="accessSaving" @click="accessOpen = false">取消</el-button>
+        <el-button type="primary" :loading="accessSaving" @click="saveStudentAccess">保存</el-button>
       </template>
     </el-dialog>
 

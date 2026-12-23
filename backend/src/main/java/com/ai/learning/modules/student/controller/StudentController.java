@@ -94,6 +94,20 @@ public class StudentController extends BaseController {
         return success();
     }
 
+    /** 学生端登录开关（C）请求体。 */
+    public record StudentAccessSwitch(Boolean enabled) {}
+
+    /**
+     * 设置学生是否允许登录学生端（C），仅机构/平台管理员可用，默认关闭。
+     * 开启后仍需学生端总开关（A）与所属机构开关（B，独立学生除外）同时开启。
+     */
+    @PutMapping("/{id}/student-access")
+    @Operation(summary = "设置学生端登录权限")
+    public Result<Void> studentAccess(@PathVariable Long id, @RequestBody StudentAccessSwitch change) {
+        studentService.setStudentAccess(id, change.enabled());
+        return success();
+    }
+
     /**
      * 批量导入学生（仅机构管理员）：1~100 条，整批同一机构、同一事务，任一行失败整批回滚。
      */

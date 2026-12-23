@@ -46,7 +46,7 @@ public class SecurityConfig {
             "/api/auth/logout",
             "/api/practice/events/stream",
             "/api/auth/register",
-            "/api/auth/registration-sms-required", "/api/auth/student-invite", "/api/auth/sms/code", "/api/auth/password-reset/sms",
+            "/api/auth/registration-sms-required", "/api/auth/student-registration-enabled", "/api/auth/student-invite", "/api/auth/sms/code", "/api/auth/password-reset/sms",
             "/api/auth/tenant/list",
             "/api/tenant/register", "/api/tenant/register/status",
             "/api/tenant/check-code",

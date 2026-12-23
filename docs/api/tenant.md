@@ -40,6 +40,8 @@
 
 `GET /api/permissions/me` 返回服务端认证得到的 `role`，供前端建立当前会话的菜单和路由权限。
 
+`GET /api/permissions/me` 返回 `studentAccessEnabled` 表示当前登录学生是否被允许使用学生端（学生端三级开关 A > B > C 合并后的结果）；不允许时前端清理学生会话并回到登录页提示。三级开关的入口与接口见 [认证与账号](auth.md)。
+
 ## 平台收费与套餐
 
 ### 平台收费默认方案

@@ -117,7 +117,7 @@ const providers = [
     { code: 'accurate', label: '通用高精度含位置版（补漏题号）' },
     { code: 'handwriting', label: '手写文字识别（疑难作答核对）' },
   ] },
-  { name: '火山引擎', operations: [{ code: 'route_volcengine', label: 'Seed 2.1 整链路' }] },
+  { name: '火山引擎', operations: [{ code: 'route_volcengine', label: '切题接口（仅切题）' }] },
 ]
 const prices = ref<Record<string, OcrPrice>>({})
 const loadingPrices = ref(false)
@@ -149,9 +149,11 @@ async function runTest(operation: string) {
   pendingTest.value = operation
   try {
     await ElMessageBox.confirm(
-      operation.startsWith('route_')
-        ? '将用合成卷测试整页、区域转写及答题卡，可能产生多次真实调用和费用。'
-        : '将用合成图发起一次真实接口调用，可能消耗额度或产生费用。',
+      operation === 'route_volcengine'
+        ? '将用合成卷测试火山引擎切题接口，会产生一次真实调用和费用。'
+        : operation.startsWith('route_')
+          ? '将用合成卷测试整页、区域转写及答题卡，可能产生多次真实调用和费用。'
+          : '将用合成图发起一次真实接口调用，可能消耗额度或产生费用。',
       '确认 OCR 测试',
     )
   } catch {
@@ -223,10 +225,10 @@ onUnmounted(() => clearInterval(clockTimer))
           </el-radio-button>
         </el-radio-group>
       </el-form-item>
-      <p class="runtime-note">当前生效：{{ routes.find(route => route.id === saved?.paperProvider)?.label }}。可先使用合成试卷和答题卡测试主线路。疑难题在批改结果中使用千问网页版复核。</p>
+      <p class="runtime-note">当前生效：{{ routes.find(route => route.id === saved?.paperProvider)?.label }}。可先使用合成卷测试目标链路（火山引擎仅验证切题接口）。疑难题在批改结果中使用千问网页版复核。</p>
       <div class="ocr-test-status" aria-live="polite">
         <el-button :loading="pendingTest === routeOperation" :disabled="!!pendingTest" @click="runTest(routeOperation)">
-          切换前验证整条链路
+          {{ routeOperation === 'route_volcengine' ? '切换前验证切题接口' : '切换前验证整条链路' }}
         </el-button>
         <span v-if="selectedTest">
           <el-tag :type="selectedTest.available ? 'success' : 'danger'" size="small">
@@ -248,7 +250,7 @@ onUnmounted(() => clearInterval(clockTimer))
         <el-button :loading="loadingPrices" @click="reloadPrices">刷新官方单价</el-button>
       </div>
     </template>
-    <p class="runtime-note">单接口探测用于定位故障，可能消耗额度。切换时以整条链路验证为准。公开单价为人民币按量后付费，实际扣费以账号账单为准。</p>
+    <p class="runtime-note">单接口探测用于定位故障，可能消耗额度。切换时以目标链路验证结果为准（火山引擎仅验证切题接口）。公开单价为人民币按量后付费，实际扣费以账号账单为准。</p>
     <el-alert v-if="pricesFailed" type="warning" title="暂时无法刷新官网报价" :closable="false" />
     <section v-for="provider in providers" :key="provider.name" class="ocr-provider">
       <h3>{{ provider.name }}</h3>

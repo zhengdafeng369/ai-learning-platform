@@ -24,6 +24,7 @@ export interface EffectivePermissions {
   similarExercise: boolean
   similarExerciseVisible: boolean
   packageRequiredFeatures: string[]
+  studentAccessEnabled: boolean
 }
 export function currentPermissions(): Promise<{ data: EffectivePermissions }> {
   return request({ url: '/api/permissions/me' })
@@ -34,4 +35,11 @@ export function rolePermissions(role: PermissionRole): Promise<{ data: FeatureIt
 export function updatePermission(role: PermissionRole, item: FeatureItem) {
   return request({ url: `/api/saas/permissions/${role}`, method: 'put',
     data: { feature: item.feature, ...item.rule } })
+}
+/** 学生端总开关（A），默认关闭；机构学生还需机构开关（B）与学生开关（C），独立学生还需学生开关（C）。 */
+export function getStudentAccess(): Promise<{ data: boolean }> {
+  return request({ url: '/api/saas/permissions/student-access' })
+}
+export function setStudentAccess(enabled: boolean): Promise<{ data: boolean }> {
+  return request({ url: '/api/saas/permissions/student-access', method: 'put', data: { enabled } })
 }

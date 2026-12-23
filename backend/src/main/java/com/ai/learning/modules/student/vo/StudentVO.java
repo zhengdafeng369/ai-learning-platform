@@ -28,6 +28,8 @@ public class StudentVO {
     private String address;
     private String grade;
     private Integer status;
+    /** 是否允许该学生登录学生端（C 开关，默认关闭） */
+    private boolean studentAccessEnabled;
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime joinTime;
