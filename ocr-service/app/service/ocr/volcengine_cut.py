@@ -30,10 +30,18 @@ import app.core.env  # noqa: F401
 
 logger = logging.getLogger("ailearn")
 
-# 复用作业批改API的 Key/Bot（同一套鉴权）
+# 切题API支持两种鉴权：API Key 接入（open.feedcoopapi.com）与 Access Key 接入
+# （AK/SK 签名，TOP 网关 mercury.volcengineapi.com）。两者同时配置时优先 AK/SK。
 CUT_API_KEY = os.getenv("VOLCENGINE_HOMEWORK_API_KEY", "")
+ACCESS_KEY = os.getenv("VOLCENGINE_ACCESS_KEY", "")
+SECRET_KEY = os.getenv("VOLCENGINE_SECRET_KEY", "")
+TOP_REGION = os.getenv("VOLCENGINE_REGION", "cn-north-1")
 CUT_BOT_ID = os.getenv("VOLCENGINE_HOMEWORK_BOT_ID", "")
 CUT_URL = "https://open.feedcoopapi.com/agent_api/agent/edu_question/cut"
+TOP_HOST = "mercury.volcengineapi.com"
+TOP_ACTION = "EduQuestionCut"
+TOP_VERSION = "2026-01-01"
+TOP_SERVICE = "ask_echo"
 
 # 学科映射：PDF枚举 0=未知, 1=语文, 2=数学, 3=英语, 4=物理, 5=化学, 6=历史, 7=地理, 8=生物, 9=政治
 SUBJECT_MAP = {
@@ -57,6 +65,55 @@ def _headers() -> Dict[str, str]:
         "Content-Type": "application/json",
         "ServiceName": "ask_echo",
     }
+
+
+def _top_request(body: bytes) -> tuple:
+    """按火山引擎 V4 签名规范构造 TOP 网关请求（Access Key 接入）。
+
+    签名覆盖 host/content-type/x-content-sha256/x-date；ServiceName 是业务路由头，
+    不参与签名，网关按 Authorization 中的 SignedHeaders 还原并校验。
+    """
+    import datetime
+    import hashlib
+    import hmac
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    x_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date = now.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(body).hexdigest()
+    headers = {
+        "Content-Type": "application/json",
+        "Host": TOP_HOST,
+        "X-Content-Sha256": payload_hash,
+        "X-Date": x_date,
+    }
+    signed = sorted(name.lower() for name in headers)
+    by_lower = {name.lower(): value for name, value in headers.items()}
+    canonical_headers = "".join(f"{name}:{by_lower[name].strip()}\n" for name in signed)
+    query = f"Action={TOP_ACTION}&Version={TOP_VERSION}"
+    canonical_request = "\n".join([
+        "POST", "/", query, canonical_headers, ";".join(signed), payload_hash,
+    ])
+    scope = f"{date}/{TOP_REGION}/{TOP_SERVICE}/request"
+    string_to_sign = "\n".join([
+        "HMAC-SHA256", x_date, scope,
+        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+    ])
+
+    def _sign(key: bytes, message: str) -> bytes:
+        return hmac.new(key, message.encode("utf-8"), hashlib.sha256).digest()
+
+    k_date = _sign(SECRET_KEY.encode("utf-8"), date)
+    k_region = _sign(k_date, TOP_REGION)
+    k_service = _sign(k_region, TOP_SERVICE)
+    k_signing = _sign(k_service, "request")
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    headers["Authorization"] = (
+        f"HMAC-SHA256 Credential={ACCESS_KEY}/{scope}, "
+        f"SignedHeaders={';'.join(signed)}, Signature={signature}"
+    )
+    headers["ServiceName"] = TOP_SERVICE
+    return f"https://{TOP_HOST}?{query}", headers
 
 
 class TruncatedResponseError(Exception):
@@ -160,8 +217,14 @@ def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 
         "image_height": int,
     }
     """
-    if not CUT_API_KEY or not CUT_BOT_ID:
-        raise RuntimeError("未配置 VOLCENGINE_HOMEWORK_API_KEY 或 VOLCENGINE_HOMEWORK_BOT_ID")
+    if ACCESS_KEY and SECRET_KEY:
+        use_top = True
+    elif CUT_API_KEY:
+        use_top = False
+    else:
+        raise RuntimeError("未配置火山切题凭证：需 VOLCENGINE_ACCESS_KEY+VOLCENGINE_SECRET_KEY 或 VOLCENGINE_HOMEWORK_API_KEY")
+    if not CUT_BOT_ID:
+        raise RuntimeError("未配置 VOLCENGINE_HOMEWORK_BOT_ID")
 
     jpeg = _encode_jpeg(image)
     data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
@@ -175,13 +238,19 @@ def cut_page(image: bytes, *, cut_type: str = "homework_mark", timeout: float = 
         "enable_image_dewarp": False,
         "enable_orientation_classification": False,
     }
-    logger.info("切题API请求 image=%dx%d jpeg=%dKB",
-                *(_image_size(jpeg) or (0, 0)), len(jpeg) // 1024)
+    logger.info("切题API请求 image=%dx%d jpeg=%dKB auth=%s",
+                *(_image_size(jpeg) or (0, 0)), len(jpeg) // 1024, "aksk" if use_top else "apikey")
 
     last_error = None
     for attempt in range(max_retries + 1):
         try:
-            resp = requests.post(CUT_URL, headers=_headers(), json=payload, timeout=timeout)
+            if use_top:
+                # 每次尝试重新签名，避免重试时 X-Date 过期
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                url, headers = _top_request(body)
+                resp = requests.post(url, headers=headers, data=body, timeout=timeout)
+            else:
+                resp = requests.post(CUT_URL, headers=_headers(), json=payload, timeout=timeout)
             body = _parse_cut_response(resp)
             result = body.get("Result") or {}
 

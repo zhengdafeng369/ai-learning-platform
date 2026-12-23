@@ -256,11 +256,12 @@ def probe_vision():
 
 
 def probe_route(operation, route):
-    """Exercise page placement, scoped transcription and answer-card APIs."""
+    """Exercise page placement, scoped transcription and answer-card APIs.
+
+    volcengine 链路只验证切题 API 是否可用，不执行 Seed 识别与答题卡探测。
+    """
     import cv2
     import numpy as np
-    from app.service.ocr.independent_routes import recognize_page, recognize_card
-    from app.service.ocr.ocr_service import OCRService
 
     started = monotonic()
     report = dict(operation=operation, provider=route, checkedAt=timestamp())
@@ -275,11 +276,25 @@ def probe_route(operation, route):
     card_image = cv2.cvtColor(np.asarray(card), cv2.COLOR_RGB2BGR)
     try:
         if route == "volcengine":
-            result = OCRService.recognize_seed_page(image)
-            questions = result.get("questions", [])
-            if not questions:
-                raise ValueError("Seed 2.1 未返回可用题目")
-        elif route == "baidu":
+            # 火山链路只验证切题 API 是否可用（切题 + 题干文本），不跑 Seed 识别和答题卡探测
+            from app.service.ocr.volcengine_cut import cut_page as volc_cut_page
+            encoded_ok, encoded = cv2.imencode(".png", image)
+            if not encoded_ok:
+                raise ValueError("测试图编码失败")
+            cut_result = volc_cut_page(encoded.tobytes())
+            questions = cut_result.get("questions") or []
+            if not questions or not any((q.get("_page_text") or "").strip() for q in questions):
+                raise ValueError("切题接口未返回可用题目")
+            result = dict(report, available=True,
+                          message=f"切题接口可用（测试图切出 {len(questions)} 题）",
+                          elapsedMs=round((monotonic() - started) * 1000))
+            logger.info("OCR 路线探测通过 operation=%s route=%s elapsed_ms=%s",
+                        operation, route, result["elapsedMs"])
+            return result
+        # 其余链路仍按整条链路验证，才需要加载区域转写与答题卡模块
+        from app.service.ocr.independent_routes import recognize_page, recognize_card
+        from app.service.ocr.ocr_service import OCRService
+        if route == "baidu":
             from app.service.ocr.baidu_grading import recognize_baidu_page
             questions, _ = recognize_baidu_page(image, True, None, OCRService, lambda *_: "probe", 0, grade=True)
         else:
@@ -297,7 +312,12 @@ def probe_route(operation, route):
         if route == "aliyun" and getattr(error, "code", None) == "OcrServiceExpired":
             from app.service.ocr.provider_alerts import notify_provider_issue
             notify_provider_issue("aliyun_ocr_expired")
-        message = str(error) if isinstance(error, ValueError) else "链路未通过，请检查服务开通、凭证、配额和网络"
+        if isinstance(error, ValueError):
+            message = str(error)
+        elif route == "volcengine":
+            message = f"切题接口不可用：{error}"
+        else:
+            message = "链路未通过，请检查服务开通、凭证、配额和网络"
         result = dict(report, available=False, message=message[:180],
                       elapsedMs=round((monotonic() - started) * 1000))
         logger.warning("OCR 路线探测失败 operation=%s route=%s elapsed_ms=%s message=%s",

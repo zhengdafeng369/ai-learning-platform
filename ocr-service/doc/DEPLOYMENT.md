@@ -229,6 +229,8 @@ Python SQLAlchemy 执行日志包含 SQL 摘要、耗时和驱动行数。驱动
 
 Python 的百度鉴权、OCR、判分、百炼、DeepSeek、原卷 HTTP 下载和诊断请求记录调用编号、操作、响应状态与耗时，失败可按异常类型定位。阿里云 OCR SDK 记录公开调用的边界，SDK 内部重试由供应商库处理。路线探测（含 `route_volcengine`）会额外记录开始、通过/失败、耗时和脱敏原因，便于管理端显示“链路不通”时按同一 `trace_id` 排查。日志省略请求地址、凭证和正文。事务事件记录提交或回滚开始，实际结果仍要结合业务层日志判定。
 
+火山引擎切题 API 支持两种鉴权：`VOLCENGINE_ACCESS_KEY` + `VOLCENGINE_SECRET_KEY`（Access Key 接入，走 TOP 网关 V4 签名，同时配置时优先）或 `VOLCENGINE_HOMEWORK_API_KEY`（API Key 接入，`Authorization: Bearer <API Key>`），两者都需配合 `VOLCENGINE_HOMEWORK_BOT_ID`；AK/SK 接入可用 `VOLCENGINE_REGION` 覆盖签名区域，默认 `cn-north-1`。修改 `.env` 后需重启 Python worker。
+
 `ALIYUN_OCR_HTTPS_PROXY` 可为 Python 阿里云 OCR SDK 指定独立的 HTTPS 代理，默认留空。仅在本机 ClashX 的 HTTP 代理监听 7890 时，可在本地开发环境设为 `http://127.0.0.1:7890`。正式服务器应验证 OCR 域名的 DNS 和 HTTPS 连通性，并按服务器的实际出站网络决定是否填写。修改后重启 Python worker。
 
 智能批改使用 DeepSeek 作为批改模型。部署时移除旧的 `QWEN_GRADING_MODEL` 和 `QWEN_GRADING_FALLBACK_MODEL` 配置。百炼视觉识别（仅在对应 OCR 线路启用时使用）和千问网页版识别兜底独立配置。

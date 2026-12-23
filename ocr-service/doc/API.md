@@ -87,7 +87,7 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 
 价格查询读取公开计价页面，不提交识别请求。只有主动发起接口探测才会发送合成测试图，可能产生 OCR 调用费用。
 
-内部 `POST /internal/ai-runtime/test/route_baidu`、`route_aliyun`、`route_volcengine` 用合成卷验证对应整条识别链路，沿用 `X-Runtime-Probe-Token` 鉴权及 `available`、`checkedAt`、`message` 字段。旧单项云接口仍可用于诊断。
+内部 `POST /internal/ai-runtime/test/route_baidu`、`route_aliyun`、`route_volcengine` 用合成卷验证对应识别链路，沿用 `X-Runtime-Probe-Token` 鉴权及 `available`、`checkedAt`、`message` 字段；其中 `route_volcengine` 只调用火山切题接口并校验返回题干文本，不执行 Seed 识别与答题卡探测。旧单项云接口仍可用于诊断。
 
 `POST /api/practice/{practiceId}/manual-grading/{questionId}` 接受原有人工判分字段，以及可选 `webReview`，其中包含 `questionNo`、`stem`、`type`、`options`、`standardAnswer`、`solutionSteps`、`knowledgePoints`、`maximum`。权限和待复核状态校验沿用人工判分。选择题验证选项内容、字母、作答与分值一致。通过后保存解析和题库索引，并追加 `qwen_web_review` 记录。
 
