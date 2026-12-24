@@ -114,7 +114,7 @@ def _load_ocr_api():  # 返回 ocr_api 模块或 None，绝不抛异常
     导入 OCR 业务路由；失败只降级（缺 SDK 不应拖垮整个进程）
 
     【为什么不在模块顶层 import】
-    ocr_api 会连带导入 OCRService → paddle/cv2 等重依赖，
+    ocr_api 会连带导入 OCRService → cv2 等重依赖，
     顶层导入会让"只想要健康检查"的场景也被迫加载模型依赖；
     放进函数后可以按需调用，失败也只返回 None。
     """

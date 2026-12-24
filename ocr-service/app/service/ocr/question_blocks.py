@@ -187,7 +187,7 @@ def _split_single_block(q: dict) -> Optional[List[dict]]:
 def _split_cross_question_blocks(
         questions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    对阿里云切题结果做一次'串题块二次拆分', 输出'一题一块'的列表。
+    对切题结果做一次“串题块二次拆分”，输出“一题一块”的列表。
     - 块内多题号 -> 拆成多块;
     - 块顶残留的上一题选项 -> 回收进全局上一块(延伸上一块的下边界 + 文本)。
     全程 try 包裹: 拆分失败退回原始 questions, 绝不因拆分逻辑让识别整体崩。

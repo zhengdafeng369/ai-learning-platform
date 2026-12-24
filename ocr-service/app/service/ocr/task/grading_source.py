@@ -12,8 +12,6 @@ def record_grading_source(db, practice_id, settings, collector, *, kind="full_oc
         "reference_completion": list(reference_events),
         "paper_reused": paper_reused,
         "answer_sheet": answer_sheet,
-        "baidu_anchor_fallback": settings.baidu_anchor_fallback,
-        "baidu_handwriting_check": settings.baidu_handwriting_check,
         "calls": [
             {"model": model, "stage": stage, "count": count}
             for (model, stage), count in sorted(calls.items())
@@ -28,6 +26,9 @@ def record_grading_source(db, practice_id, settings, collector, *, kind="full_oc
                                 else "deepseek_api" if row[2].get("_ai_graded") else "unverified" if row[4] == "ungraded" else None),
              "provider_outcome": row[2].get("provider_outcome"),
              "answer_sheet_match": row[2].get("answer_sheet_match"),
+             "match_outcome": row[2].get("match_outcome"),
+             "review_reason_code": row[2].get("review_reason_code"),
+             "matching": row[2].get("matching"),
              "ocr_diagnostic": row[2].get("ocr_diagnostic") or row[2].get("review_reason"),
              "figure_redrawn": bool(row[2].get("figure_redrawn")),
              "status": row[4],

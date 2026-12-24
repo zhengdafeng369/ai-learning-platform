@@ -8,7 +8,7 @@ from sqlalchemy import bindparam, text
 
 from app.core.config import config
 from app.core.logger import logger
-from app.service.ocr.choice_answers import (CHOICE_TYPES, option_map, printed_text,
+from app.service.ocr.choice_answers import (CHOICE_TYPES, normalize_question_type, option_map, printed_text,
                                             split_stored_question, translate_answer, relabel_solution_steps)
 
 
@@ -71,8 +71,9 @@ def question_fingerprint(question, subject, *, normalize_slot=True, legacy=False
         return re.sub(r"[ \t]+", " ", str(value or "").strip().replace("\r\n", "\n"))
 
     stem = normalize(question.get("content"))
-    kind = question.get("type")
-    if not stem or not kind or question.get("review_reason"):
+    # 先统一题型词表，避免「选择」与「选择题」生成不同复用指纹
+    kind = normalize_question_type(question.get("type"))
+    if not stem or kind == "未知" or question.get("review_reason"):
         return None
     options = [(normalize(option.get("label")), normalize(option.get("text")))
                for option in (question.get("options") or [])]
@@ -155,20 +156,21 @@ def match_questions(db, practice, questions, subject, paper_hash, same_paper):
         if not candidates:
             continue
         from types import SimpleNamespace
+        kind = normalize_question_type(question.get("type"))
         checked = []
         for row in candidates:
             answer = str(row.answer or "").strip()
-            if question.get("type") in CHOICE_TYPES:
+            if kind in CHOICE_TYPES:
                 _, stored_options = split_stored_question(row.content)
                 answer = translate_answer(answer, stored_options, question.get("options"),
-                                          question["type"] == "多选题")
+                                          kind == "多选题")
             if answer:
                 checked.append((row, answer))
         answers = {answer for _, answer in checked}
         if len(answers) != 1:
             continue
         source, answer = checked[0]
-        if question.get("type") in CHOICE_TYPES and question.get("type") != "多选题":
+        if kind in CHOICE_TYPES and kind != "多选题":
             from app.service.ocr.exact_math import quadratic_root_parameter
             exact = quadratic_root_parameter(question.get("content") or "", question.get("options") or [])
             if exact and exact["standard_answer"] != answer:
@@ -176,7 +178,7 @@ def match_questions(db, practice, questions, subject, paper_hash, same_paper):
         if question.get("published_answer") and question["published_answer"].strip() != answer:
             continue
         steps = source.solution_steps
-        if steps and question.get("type") in CHOICE_TYPES:
+        if steps and kind in CHOICE_TYPES:
             _, old_options = split_stored_question(source.content)
             try:
                 original_steps = steps if isinstance(steps, list) else json.loads(steps)
@@ -234,7 +236,7 @@ _PAPER_FIELDS = {
 }
 
 
-def paper_snapshot(result, profile="aliyun:aliyun"):
+def paper_snapshot(result, profile="volcengine-cut-v1"):
     """Keep only printed metadata. Student answers and handwriting never enter the cache."""
     if (not result.get("success") or result.get("failed_pages") or not result.get("questions")
             or any(question.get("review_reason") for question in result["questions"])):
@@ -249,7 +251,7 @@ def paper_snapshot(result, profile="aliyun:aliyun"):
     }, ensure_ascii=False, default=str)
 
 
-def read_paper_snapshot(db, practice, paper_hash, subject, new_directory, profile="aliyun:aliyun"):
+def read_paper_snapshot(db, practice, paper_hash, subject, new_directory, profile="volcengine-cut-v1"):
     """Recreate new practice artifacts locally so deleting an older upload is safe."""
     from pathlib import Path
     from shutil import copyfile, rmtree
@@ -265,12 +267,12 @@ def read_paper_snapshot(db, practice, paper_hash, subject, new_directory, profil
         ORDER BY c.practice_id DESC LIMIT 8
         """), {"scope": scope, "paper": paper_hash, "subject": subject, "current": practice.id,
                "tenant": practice.tenant_id, "tenant_active": bool(practice.tenant_id), "user": practice.user_id}).scalars().all()
-    crop_root = Path(config.alibaba_cloud.OCR_CROP_DIR).resolve()
+    crop_root = Path(config.ocr.OCR_CROP_DIR).resolve()
     for raw in candidates:
         directory = None
         try:
             snapshot = json.loads(raw)
-            if not isinstance(snapshot, dict) or snapshot.get("profile", "aliyun:aliyun") != profile:
+            if not isinstance(snapshot, dict) or snapshot.get("profile", "volcengine-cut-v1") != profile:
                 continue
             questions = snapshot.get("questions")
             if (snapshot.get("success") is not True or not isinstance(questions, list) or not questions

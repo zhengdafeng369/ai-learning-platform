@@ -7,11 +7,19 @@ from app.service.ocr.question_blocks import choice_handwriting
 
 CHOICE_TYPES = ("选择题", "单选题", "多选题")
 
-# 短形式 → 全形式映射（火山API TYPE_MAP 返回短形式）
+# 短形式/别名 → 全形式映射（火山API TYPE_MAP 返回短形式，历史数据还存在别名）
 _SHORT_TO_FULL = {
-    "选择": "选择题", "单选": "选择题", "多选": "多选题",
-    "填空": "填空题", "判断": "判断题",
-    "解答": "解答题", "计算": "计算题", "口算": "口算题",
+    "选择": "选择题", "单选": "单选题", "单选题": "单选题", "单项选择": "单选题",
+    "多选": "多选题", "多项选择": "多选题", "不定项选择": "多选题",
+    "填空": "填空题", "判断": "判断题", "对错题": "判断题",
+    "解答": "解答题", "应用题": "解答题", "证明题": "解答题", "综合题": "解答题",
+    "实验题": "解答题", "简答题": "解答题", "作图题": "解答题", "问答题": "解答题",
+    "计算": "计算题", "竖式计算": "计算题", "脱式计算": "计算题", "代数式化简": "计算题",
+    "解方程": "计算题", "解方程组": "计算题", "化简": "计算题",
+    "口算": "口算题",
+    "作文": "作文题", "写作": "作文题", "写作题": "作文题", "书面表达": "作文题",
+    "阅读": "阅读题", "阅读理解": "阅读题",
+    "翻译": "解答题", "翻译题": "解答题", "默写": "解答题", "默写题": "解答题",
 }
 
 # DB历史数字 → 全形式（按Java ManualGrading历史定义解读）
@@ -20,37 +28,56 @@ _DB_INT_TO_FULL = {
     1: "选择题", 2: "多选题", 3: "判断题", 4: "填空题", 5: "解答题",
 }
 
+# 火山API数字枚举 → 全形式（与 DB 数字语义不同，必须显式指定 source="volcengine"）
+_VOLCENGINE_INT_TO_FULL = {
+    0: "未知", 1: "选择题", 2: "填空题", 3: "判断题", 4: "解答题", 5: "计算题",
+    6: "口算题", 7: "计算题", 8: "计算题", 9: "计算题", 10: "计算题", 11: "计算题",
+    12: "未知",
+}
 
-def normalize_question_type(type_value) -> str:
+_FULL_TYPES = {
+    "选择题", "单选题", "多选题", "填空题", "判断题", "解答题", "计算题", "口算题",
+    "作文题", "阅读题",
+}
+
+
+def normalize_question_type(type_value, source: str = "auto") -> str:
     """统一题型为全形式字符串，兼容数字/短形式/全形式输入。
 
-    来源推断规则：
-    - 字符串输入 → OCR来源（火山短形式 或 百度全形式）
-    - 数字输入 → DB历史来源（按Java定义解读）
+    来源规则（显式 source 优先，避免 DB 与火山数字枚举冲突）：
+    - source="volcengine"：数字按火山枚举解读（2=填空题）
+    - source="db"：数字按 Java 历史定义解读（2=多选题）
+    - source="auto"：数字沿用 DB 历史定义，字符串按短形式/别名解读
     - 无法识别 → 返回 "未知"，不默认转解答题
 
-    输出："选择题"/"多选题"/"判断题"/"填空题"/"解答题"/"计算题"/"口算题"/"未知"
+    输出："选择题"/"单选题"/"多选题"/"判断题"/"填空题"/"解答题"/"计算题"/"口算题"/
+          "作文题"/"阅读题"/"未知"
     """
     if type_value is None:
         return "未知"
 
-    # 数字输入 → DB历史来源（Java定义）
+    if source == "volcengine" and isinstance(type_value, bool):
+        return "未知"
+
     if isinstance(type_value, int):
+        if source == "volcengine":
+            return _VOLCENGINE_INT_TO_FULL.get(type_value, "未知")
         return _DB_INT_TO_FULL.get(type_value, "未知")
 
     type_str = str(type_value).strip()
     if not type_str:
         return "未知"
 
-    # 数字字符串 → 按DB历史数字处理
+    # 数字字符串按来源解读；auto 保持历史行为（DB 定义）
     if type_str.isdigit():
-        return _DB_INT_TO_FULL.get(int(type_str), "未知")
+        number = int(type_str)
+        if source == "volcengine":
+            return _VOLCENGINE_INT_TO_FULL.get(number, "未知")
+        return _DB_INT_TO_FULL.get(number, "未知")
 
-    # 全形式直接返回
-    if type_str in CHOICE_TYPES or type_str in ("填空题", "判断题", "解答题", "计算题", "口算题"):
+    if type_str in _FULL_TYPES:
         return type_str
 
-    # 短形式 → 全形式
     return _SHORT_TO_FULL.get(type_str, "未知")
 
 

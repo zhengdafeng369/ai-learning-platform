@@ -188,7 +188,7 @@ class UploadConfig:
 # ============================================================================
 
 class OCRConfig:
-    """OCR 识别配置（控制 PaddleOCR 本地引擎的行为）"""
+    """火山引擎 OCR 链路与切题参数配置。"""
 
     if IS_TESTING:
         USE_ANGLE_CLS = False
@@ -201,17 +201,16 @@ class OCRConfig:
         DET_DB_THRESH = 0.3
         SHOW_LOG = DEBUG
 
-    # GPU 加速（默认关闭，Mac 用 CPU）
+    # 兼容旧环境保留的开关（火山链路不使用本地 GPU）
     USE_GPU = os.getenv("USE_GPU", "False").lower() == "true"
 
     # 识别超时（秒）
     TIMEOUT = 30 if IS_PRODUCTION else 60
 
-    # 本地 PaddleOCR 的 CPU 线程数
-    # 线程数过高（默认 10）在大图上容易触发原生崩溃（APPCRASH），4 较稳
+    # 兼容旧环境保留的线程配置
     CPU_THREADS = int(os.getenv("OCR_CPU_THREADS", "4"))
 
-    # 本地引擎单页子进程超时（秒）：超时即跳过该页，避免整卷卡死
+    # 兼容旧环境保留的超时配置
     LOCAL_PAGE_TIMEOUT = int(os.getenv("OCR_LOCAL_PAGE_TIMEOUT", "300"))
 
     # ----------------------------------------------------------
@@ -220,11 +219,14 @@ class OCRConfig:
     # 单张图片最大像素数（超过则等比例缩小，防止 cv2.imread OOM）
     MAX_IMAGE_PIXELS = int(os.getenv("OCR_MAX_IMAGE_PIXELS", "20000000"))
 
-    # 阿里云多页并发数（OCR QPS 通常 10+，3 并发安全）
+    # 兼容旧环境保留的并发配置
     MAX_CONCURRENT_PAPERS = int(os.getenv("OCR_MAX_CONCURRENT_PAPERS", "3"))
 
-    # 本地引擎预处理图片 / 裁剪子图的临时目录
+    # 临时文件目录
     TEMP_DIR = os.getenv("OCR_TEMP_DIR", "temp_processed")
+
+    # 题目切片输出目录（backend 按 practice.crop-root 读取同一目录）
+    OCR_CROP_DIR = os.getenv("OCR_CROP_DIR", "outputs/crops")
 
     # 切题时一道题的最小高度（像素）
     MIN_QUESTION_HEIGHT = int(os.getenv("OCR_MIN_QUESTION_HEIGHT", "60"))
@@ -259,7 +261,7 @@ class OCRConfig:
     # ----------------------------------------------------------
     # 学科映射（唯一来源，合并 ocr_api / task.constants / paper_cut 三处重复）
     # ----------------------------------------------------------
-    # 需要检测图形的学科（阿里云 OCR 完整枚举值）
+    # 需要检测图形的学科
     FIGURE_SUBJECTS = {
         "PrimarySchool_Math", "JHighSchool_Math", "SHighSchool_Math",
         "JHighSchool_Physics", "SHighSchool_Physics",
@@ -268,7 +270,7 @@ class OCRConfig:
         "JHighSchool_Geography", "SHighSchool_Geography",
     }
 
-    # 完整学科编码 → 阿里云短名（严格首字母大写）
+    # 完整学科编码 → 短名（严格首字母大写）
     SUBJECT_SHORT_MAP = {
         "PrimarySchool_Math": "Math", "PrimarySchool_Chinese": "Chinese", "PrimarySchool_English": "English",
         "JHighSchool_Math": "Math", "SHighSchool_Math": "Math",
@@ -420,80 +422,6 @@ class APIConfig:
 
 
 # ============================================================================
-# 阿里云配置
-# ============================================================================
-
-class AlibabaCloudConfig:
-    """
-    阿里云相关配置
-
-    包含：
-    1. AccessKey（AK/SK）→ 阿里云 OCR 服务
-    2. DashScope API Key → 通义千问视觉模型
-    3. 各服务的端点地址和模型名（可配置，方便切换区域/模型）
-    4. OCR 切片保存目录
-    """
-
-    # ----------------------------------------------------------
-    # 密钥
-    # ----------------------------------------------------------
-    # OCR 服务的 AK（获取地址：https://ram.console.aliyun.com/manage/ak）
-    ACCESS_KEY_ID = os.getenv("ALIBABA_CLOUD_ACCESS_KEY_ID", "")
-    ACCESS_KEY_SECRET = os.getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "")
-
-    # 通义千问视觉模型的 API Key（https://dashscope.console.aliyun.com/apiKey）
-    DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
-
-    # ----------------------------------------------------------
-    # 服务端点
-    # ----------------------------------------------------------
-    # OCR 服务端点
-    # 华东1-杭州：ocr-api.cn-hangzhou.aliyuncs.com
-    # 其他区域：见 https://help.aliyun.com/zh/ocr/support/endpoints
-    OCR_ENDPOINT = os.getenv(
-        "ALIBABA_CLOUD_OCR_ENDPOINT",
-        "ocr-api.cn-hangzhou.aliyuncs.com",
-    )
-
-    # DashScope OpenAI 兼容端点（用于视觉模型调用）
-    DASHSCOPE_BASE_URL = os.getenv(
-        "DASHSCOPE_BASE_URL",
-        "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    )
-
-    # ----------------------------------------------------------
-    # 视觉模型
-    # ----------------------------------------------------------
-    # 视觉模型名
-    # 可选：qwen-vl-max-latest（最新版，推荐）
-    #       qwen-vl-plus（便宜但精度略低）
-    #       qwen2.5-vl-72b-instruct（更强但更贵）
-    # 完整列表：https://help.aliyun.com/zh/model-studio/models
-    VISION_MODEL = os.getenv("DASHSCOPE_VISION_MODEL", "qwen-vl-max-latest")
-
-    # ----------------------------------------------------------
-    # 切片存储
-    # ----------------------------------------------------------
-    # OCR 切片保存目录（按试卷文件名分文件夹）
-    OCR_CROP_DIR = os.getenv("OCR_CROP_DIR", "outputs/crops")
-
-class AliyunLLMConfig:
-    """阿里云 DashScope 文本大模型配置（用于 OCR 结果纠错增强）"""
-
-    # DashScope 原生文本生成 endpoint（非 OpenAI 兼容模式）
-    ENDPOINT = os.getenv(
-        "ALIYUN_LLM_ENDPOINT",
-        "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation",
-    )
-
-    # 模型名称（qwen-turbo / qwen-plus / qwen-max 等）
-    MODEL = os.getenv("ALIYUN_LLM_MODEL", "qwen-turbo")
-
-    # 请求超时（秒）
-    TIMEOUT = int(os.getenv("ALIYUN_LLM_TIMEOUT", "60"))
-
-
-# ============================================================================
 # 定时任务扫描器配置
 # ============================================================================
 
@@ -607,8 +535,8 @@ class Config:
     IS_PRODUCTION = IS_PRODUCTION
     CLEANUP_TEMP_FILES = CLEANUP_TEMP_FILES
 
-    # OCR 引擎选择（唯一来源）
-    OCR_ENGINE = os.getenv("OCR_ENGINE", "baidu")
+    # OCR 引擎固定为火山引擎（保留字段兼容健康检查与管理端）
+    OCR_ENGINE = "volcengine"
 
     # 安全配置
     SECRET_KEY = SECRET_KEY
@@ -622,8 +550,6 @@ class Config:
     ocr = OCRConfig()
     log = LogConfig()
     api = APIConfig()
-    alibaba_cloud = AlibabaCloudConfig()
-    aliyun_llm = AliyunLLMConfig()
     deepseek = DeepSeekConfig()
     task = TaskConfig()
     server = ServerConfig()
@@ -651,8 +577,10 @@ class Config:
             "ocr_lang": cls.ocr.LANG,
             "rate_limit_enabled": cls.api.RATE_LIMIT_ENABLED,
             "cors_origins_count": len(cls.api.ALLOWED_ORIGINS),
-            "aliyun_ocr_configured": bool(cls.alibaba_cloud.ACCESS_KEY_ID),
-            "aliyun_vision_configured": bool(cls.alibaba_cloud.DASHSCOPE_API_KEY),
+            "volcengine_cut_configured": bool(
+                (os.getenv("VOLCENGINE_ACCESS_KEY") and os.getenv("VOLCENGINE_SECRET_KEY"))
+                or os.getenv("VOLCENGINE_HOMEWORK_API_KEY")),
+            "volcengine_seed_configured": bool(os.getenv("VOLCENGINE_ARK_API_KEY")),
             "is_default_secret_key": cls.IS_DEFAULT_SECRET_KEY,
             "api_key_enabled": cls.api.API_KEY_ENABLED,
         }

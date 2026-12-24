@@ -143,6 +143,9 @@ public class PracticeAccess {
     /**
      * 是否可读取该练习：已删除或不存在一律 false；平台账号恒真；其余需同租户，
      * 再满足「机构管理员 / 本人学生编码 / 上传者本人 / 可见学生」之一。
+     *
+     * <p>由班级作业交卷产生的练习按作业范围单独判定：除管理员和交卷学生本人外，只有布置该作业的教师
+     * 或目标班级的有效任课教师可读；其他教师即使能管理同一学生，也不能读取这份上传的作业。</p>
      */
     public boolean canRead(Account account, Practice practice) {
         if (practice == null || Boolean.TRUE.equals(practice.getDeleted())) return false;
@@ -150,7 +153,75 @@ public class PracticeAccess {
         if (!Objects.equals(practice.getTenantId(), account.tenant())) return false;
         String code = practice.getStudentCode();
         if (account.institutionAdmin() || account.user().toString().equals(code)) return true;
+        AssignmentScope assignment = assignmentScope(practice.getId());
+        if (assignment != null) {
+            return "TEACHER".equals(account.role()) && canReadAssignment(account, assignment);
+        }
         return owns(account, practice) || managedStudents(account).stream().anyMatch(student -> student.id().equals(code));
+    }
+
+    /**
+     * 教师端练习列表的作业范围过滤。普通练习仍沿用学生范围；作业交卷练习只保留本人布置
+     * 或目标班级由本人任教的记录，避免列表泄露其他教师布置的上传作业。
+     */
+    public void restrictAssignmentRead(
+            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Practice> wrapper, Account account) {
+        if (!"TEACHER".equals(account.role())) return;
+        wrapper.apply("""
+                (NOT EXISTS (SELECT 1 FROM t_class_paper_submission assignment_submission
+                             WHERE assignment_submission.practice_id = t_practice.id)
+                 OR EXISTS (SELECT 1 FROM t_class_paper_submission assignment_submission
+                            JOIN t_class_paper_assignment assignment
+                              ON assignment.id = assignment_submission.assignment_id
+                             AND assignment.tenant_id = t_practice.tenant_id
+                            WHERE assignment_submission.practice_id = t_practice.id
+                              AND (assignment.teacher_id = {0}
+                                   OR (assignment.class_id IS NOT NULL AND EXISTS (
+                                       SELECT 1 FROM t_class_user class_teacher
+                                       JOIN t_class class_row
+                                         ON class_row.id = class_teacher.class_id
+                                        AND class_row.tenant_id = class_teacher.tenant_id
+                                        AND class_row.deleted = 0
+                                       WHERE class_teacher.class_id = assignment.class_id
+                                         AND class_teacher.tenant_id = assignment.tenant_id
+                                         AND class_teacher.user_id = {1}
+                                         AND class_teacher.status = 1
+                                         AND class_teacher.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER'))))))
+                """, account.user(), account.user());
+    }
+
+    /** 作业交卷产生的练习归属信息：责任教师与发布目标班级（教师个人练习时班级为空）。 */
+    record AssignmentScope(long teacherId, Long classId) {}
+
+    private AssignmentScope assignmentScope(Long practiceId) {
+        if (practiceId == null) return null;
+        return db.query("""
+                SELECT assignment.teacher_id, assignment.class_id
+                FROM t_class_paper_submission assignment_submission
+                JOIN t_class_paper_assignment assignment ON assignment.id = assignment_submission.assignment_id
+                WHERE assignment_submission.practice_id = ?
+                """, rs -> rs.next()
+                ? new AssignmentScope(rs.getLong(1), rs.getObject(2, Long.class)) : null, practiceId);
+    }
+
+    /** 布置作业的教师与目标班级的有效班主任/助教可读；其他教师不可读。 */
+    private boolean canReadAssignment(Account account, AssignmentScope assignment) {
+        if (Objects.equals(assignment.teacherId(), account.user())) return true;
+        if (assignment.classId() == null) return false;
+        return Boolean.TRUE.equals(db.query("""
+                SELECT EXISTS (
+                    SELECT 1 FROM t_class_user class_teacher
+                    JOIN t_class class_row
+                      ON class_row.id = class_teacher.class_id
+                     AND class_row.tenant_id = class_teacher.tenant_id
+                     AND class_row.deleted = 0
+                    WHERE class_teacher.class_id = ?
+                      AND class_teacher.tenant_id = ?
+                      AND class_teacher.user_id = ?
+                      AND class_teacher.status = 1
+                      AND class_teacher.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
+                )
+                """, rs -> rs.next() && rs.getBoolean(1), assignment.classId(), account.tenant(), account.user()));
     }
 
     /**

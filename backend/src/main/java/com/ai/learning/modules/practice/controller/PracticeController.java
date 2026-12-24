@@ -124,8 +124,9 @@ public class PracticeController {
                 .eq(subject != null && !subject.isBlank(), Practice::getSubject, subject)
                 .like(title != null && !title.isBlank(), Practice::getTitle, title)
                 .ge(from != null, Practice::getCreateTime, from == null ? null : from.atStartOfDay())
-                .lt(to != null, Practice::getCreateTime, to == null ? null : to.plusDays(1).atStartOfDay())
-                .orderByDesc(Practice::getCreateTime, Practice::getId);
+                .lt(to != null, Practice::getCreateTime, to == null ? null : to.plusDays(1).atStartOfDay());
+        access.restrictAssignmentRead(wrapper, account);
+        wrapper.orderByDesc(Practice::getCreateTime, Practice::getId);
         if (discipline != null && !discipline.isBlank())
             wrapper.in(Practice::getSubject, SubjectRules.subjectCodes(discipline));
         if (schoolStage != null && !schoolStage.isBlank())
@@ -146,6 +147,18 @@ public class PracticeController {
             vo.setErrorMsg(PracticeFailureText.visible(practice));
             return vo;
         }));
+    }
+
+    /**
+     * 题号/题型匹配统计看板，仅平台管理员与机构管理员可查看。
+     *
+     * @param days 统计最近天数，默认 30，后端收敛到 1~365
+     */
+    @GetMapping("/matching-stats")
+    public Result<PracticeOperations.MatchingStats> matchingStats(@RequestParam(defaultValue = "30") Integer days) {
+        var account = access.current();
+        if (!(account.platform() || account.institutionAdmin())) return Result.fail("无权查看匹配统计");
+        return Result.success(operations.matchingStats(account.tenant(), account.platform(), days == null ? 30 : days));
     }
 
     /**

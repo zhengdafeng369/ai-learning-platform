@@ -22,6 +22,8 @@
 # ============================================================
 # 第三方库导入
 # ============================================================
+import os
+
 from fastapi import APIRouter, Header, HTTPException, Request  # APIRouter 用于定义子路由；Request 用于读取 app.state
 from fastapi.responses import JSONResponse  # 需要动态设置状态码（200/503）
 from sqlalchemy import text as sql_text  # 包装原生 SQL，跨方言安全执行
@@ -122,10 +124,10 @@ def _collect_readiness(request: Request):  # 返回 (ready, checks) 二元组
         ready = False  # 标记不就绪
 
     # 3. 第三方服务配置（只判断 key 是否配置，不实际请求）
-    from app.service.ocr.baidu_ocr import configured as baidu_configured
-    checks["baidu_ocr_configured"] = baidu_configured()
-    checks["aliyun_ocr_configured"] = bool(config.alibaba_cloud.ACCESS_KEY_ID)  # 阿里云 OCR AK 是否配置
-    checks["aliyun_vision_configured"] = bool(config.alibaba_cloud.DASHSCOPE_API_KEY)  # 视觉模型 key 是否配置
+    checks["volcengine_cut_configured"] = bool(
+        (os.getenv("VOLCENGINE_ACCESS_KEY") and os.getenv("VOLCENGINE_SECRET_KEY"))
+        or os.getenv("VOLCENGINE_CUT_API_KEY"))
+    checks["volcengine_seed_configured"] = bool(os.getenv("VOLCENGINE_ARK_API_KEY"))
 
     return ready, checks  # 元组解包返回，调用方各取所需
 
@@ -174,17 +176,10 @@ def require_probe_token(token):
         raise HTTPException(status_code=403, detail="OCR 诊断权限不足")
 
 
-@router.get("/internal/ai-runtime/prices")
-def ocr_prices(x_runtime_probe_token: str = Header(default="")):
-    require_probe_token(x_runtime_probe_token)
-    from app.service.ocr.runtime_diagnostics import official_prices
-    return official_prices()
-
-
 @router.post("/internal/ai-runtime/test/{operation}")
 def test_ocr(operation: str, x_runtime_probe_token: str = Header(default="")):
     require_probe_token(x_runtime_probe_token)
     from app.service.ocr.runtime_diagnostics import CATALOG, ROUTE_PROBES, probe
-    if operation not in CATALOG and operation not in ROUTE_PROBES and operation != "dashscope_vision":
+    if operation not in CATALOG and operation not in ROUTE_PROBES:
         raise HTTPException(status_code=404, detail="未知 OCR 接口")
     return probe(operation)

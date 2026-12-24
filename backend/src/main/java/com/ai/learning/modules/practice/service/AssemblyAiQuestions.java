@@ -2,7 +2,7 @@ package com.ai.learning.modules.practice.service;
 
 import com.ai.learning.modules.practice.SubjectRules;
 import com.ai.learning.modules.auth.service.AuthLimits;
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
@@ -39,11 +39,11 @@ class AssemblyAiQuestions {
     private static final int BATCH_SIZE = 5;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(24));
-    private final AliApiClient client;
+    private final DeepSeekApiClient client;
     private final AuthLimits limits;
     private final ObjectMapper json;
 
-    @Value("${similar-exercise.model:qwen-plus}")
+    @Value("${similar-exercise.model:deepseek-chat}")
     private String model;
 
     record Candidate(int id, String stem, String answer, String explanation, List<String> choices) {}

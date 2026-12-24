@@ -225,10 +225,6 @@ export const usePermissionStore = defineStore('permission', {
         menuList(state): MenuItem[] {
             const hidden = new Set(state.effective.hiddenPages)
             return menusForRole(state.role).flatMap(menu => {
-                if (state.role === ROLE.STUDENT && menu.path === '/exam/record' && hidden.has(menu.path)
-                    && !hidden.has('/exam/upload') && !state.effective.readOnlyPages.includes('/exam/upload')) {
-                    return [{ ...menu, path: '/exam/upload' }]
-                }
                 if (hidden.has(menu.path)) return []
                 if (!menu.children) return [menu]
                 const mergeExam = menu.path === '/exam' && ['ADMIN', 'TENANT_ADMIN', 'INSTITUTION_ADMIN'].includes(state.role)

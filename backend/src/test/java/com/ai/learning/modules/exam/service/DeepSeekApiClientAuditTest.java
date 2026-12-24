@@ -17,12 +17,12 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
-class AliApiClientAuditTest {
+class DeepSeekApiClientAuditTest {
     @Test
     void recordsFailureStatusWithoutPayloadOrCredential() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var appender = new ListAppender<ILoggingEvent>();
-        var logger = (Logger) LoggerFactory.getLogger(AliApiClient.class);
+        var logger = (Logger) LoggerFactory.getLogger(DeepSeekApiClient.class);
         appender.start();
         logger.addAppender(appender);
         try {
@@ -35,7 +35,7 @@ class AliApiClientAuditTest {
                 }
             });
             server.start();
-            var client = new AliApiClient(mock(AiCostOperations.class));
+            var client = new DeepSeekApiClient(mock(AiCostOperations.class));
             ReflectionTestUtils.setField(client, "apiKey", "fixture-private-token");
             ReflectionTestUtils.setField(client, "baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
             client.init();
@@ -44,7 +44,7 @@ class AliApiClientAuditTest {
             assertTrue(error.getMessage().contains("403"));
             assertFalse(error.getMessage().contains("fixture-private-response"));
             String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
-            assertTrue(logs.contains("百炼请求开始"));
+            assertTrue(logs.contains("DeepSeek 请求开始"));
             assertTrue(logs.contains("status=403"));
             assertFalse(logs.contains("fixture-private"));
         } finally {

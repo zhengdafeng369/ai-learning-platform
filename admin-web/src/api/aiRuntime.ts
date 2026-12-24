@@ -1,16 +1,11 @@
 import request from '@/utils/request'
 
-export type OcrProvider = 'aliyun' | 'baidu' | 'volcengine'
+export type OcrProvider = 'volcengine'
 export type OcrRoute = OcrProvider
 
 export interface AiRuntimeSettings {
   paperProvider: OcrRoute
-  handwritingProvider: OcrRoute
-  figureMode: OcrRoute
   answerMatchAi: boolean
-  visionFallback: boolean
-  baiduAnchorFallback: boolean
-  baiduHandwritingCheck: boolean
   revision: string
   updatedAt: string | null
 }
@@ -21,30 +16,12 @@ export function getAiRuntime(): Promise<{ data: AiRuntimeSettings }> {
   return request({ url })
 }
 
-export function updateAiRuntime(data: AiRuntimeSettings): Promise<{ data: AiRuntimeSettings }> {
-  return request({ url, method: 'put', data })
-}
-
-export interface OcrPrice {
-  operation: string
-  provider: OcrProvider
-  name: string
-  source: string
-  fetchedAt: string | null
-  stale: boolean
-  tiers: { range: string; price: string }[]
-}
-
 export interface OcrProbe {
   operation: string
   available: boolean
   checkedAt: string
   elapsedMs?: number
   message: string
-}
-
-export function getOcrPrices(): Promise<{ data: OcrPrice[] }> {
-  return request({ url: `${url}/prices` })
 }
 
 export function testOcr(operation: string): Promise<{ data: OcrProbe }> {

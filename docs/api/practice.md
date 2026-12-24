@@ -1,6 +1,6 @@
 # 练习与批改
 
-本文覆盖练习上传与重跑、批改详情、人工判分与教师复核、识别反馈、题库与错题，以及百度 OCR 上线配置。
+本文覆盖练习上传与重跑、批改详情、人工判分与教师复核、识别反馈、题库与错题，以及火山引擎 OCR 上线配置。
 
 ## 练习上传与重跑
 
@@ -22,6 +22,8 @@
 
 上传及重跑受理后由 Python worker 异步处理。重跑要求练习已完成或失败，并检查权限。单题重跑还需要题目关联到该练习并有切片信息。
 
+学生上传（包括首页/记录页入口）不再支持不绑定作业的自由上传：必须从待完成的班级作业进入并提交 `assignmentId`。服务端在保存文件前先检查该生是否存在可提交或可补传的已发布作业；没有待完成作业直接拒绝，存在时也只会放行对应 `assignmentId` 的待完成作业（仍需先认领，截止后不能首次提交）。教师、机构管理员和平台账号的普通试卷上传不受此限制。
+
 ```bash
 curl -fsS http://127.0.0.1:8080/api/practice/upload \
   -H "Authorization: Bearer ${TOKEN}" \
@@ -38,12 +40,14 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 切分为「大题 → 材料 → 小问」，返回 `[{title,material,questions:[...]}]`，不落库。大题按「第X部分/第X节」切分，阅读理解再按 A–D 篇拆分；正文中带空格的题号（完形、语法填空、七选五）会反向生成小问并把所在句作为题干，材料放在大题上。文字层只有水印的图片型 PDF 会逐页本地 OCR（≤20 页，10 页约 5 分钟，前端超时 10 分钟，反向代理读超时 ≥600s）。加密 PDF、超页数返回 400 并说明原因；未识别到题目返回 400，提示改用拍照上传 |
+| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 切分为「大题 → 材料 → 小问」，返回 `[{title,material,questions:[...]}]`，不落库。大题按「第X部分/第X节」切分，阅读理解再按 A–D 篇拆分；正文中带空格的题号（完形、语法填空、七选五）会反向生成小问并把所在句作为题干，材料放在大题上。文字层只有水印的图片型 PDF 会逐页调用火山 Seed 识别（≤20 页，前端超时 10 分钟，反向代理读超时 ≥600s）。加密 PDF、超页数返回 400 并说明原因；未识别到题目返回 400，提示改用拍照上传 |
 | `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是大题数组 `[{title,material,questions:[{no,type,stem,choices,answer,score}]}]`。服务端校验题干非空、选择题 2–7 个选项、分值大于 0；`answer` 可留空（学生版试卷通常不含答案），空答案的题在批改时自动求解选项或转人工判分。大题标题与材料随题目存入草稿，学生打印时按「材料 + 小问」排版 |
 | `POST /{id}/claim` | 学生认领作业，写入 `t_class_paper_submission.claimed_at`，返回认领时间；认领是提交的前置条件 |
 | `GET /{id}/submissions` | 返回 `claimedAt` 与 `submittedAt`，教师据此监督认领与交卷 |
 
-未认领直接调用 `POST /api/practice/upload` 提交会返回「请先在作业列表点『认领』再提交」。机构管理员可看到本机构全部班级与作业，教师仅限自己任教的班级。
+未认领直接调用 `POST /api/practice/upload` 提交会返回「请先在作业列表点『认领』再提交」。学生没有待完成作业时上传返回「当前没有待完成的作业，无法上传」；不是待完成状态的指定作业返回「这份作业不是待完成状态，无法上传」。
+
+可见范围：机构管理员可看到本机构全部班级与作业；教师可见本人创建的作业（含草稿）以及本班已发布的作业，其他教师布置且不属于本人任教班级的作业不可见；学生只看到名单内已发布给自己的作业。由作业交卷产生的练习/批改结果（列表、详情、原图、切片、人工判分等相关入口）只有平台/机构管理员、交卷学生本人、布置该作业的教师以及目标班级的有效班主任/助教可见，其他教师不可见。
 
 发布时会写入一条 `audience=STUDENT` 的站内通知，`t_class_paper_notice_target` 按名单逐个挂学生，未在名单内的学生看不到（不会给全机构学生刷屏）。学生交卷后写入一条教师通知，并通过 `t_system_notice_staff_target` 只挂该作业的责任老师，其他老师看不到；责任老师是管理员时受众按 `ADMIN` 处理。通知写入失败只记日志，不影响交卷本身。
 
@@ -85,7 +89,7 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 超级管理员可在批改结果页修改已有逐题判定。提交同一人工判分接口时可用 `verdict` 指定 `correct`、`wrong` 或 `blank`，并提供学生作答与修改依据。提交后更新整卷统计和审计记录。
 
-逐题更正沿用 `POST /api/practice/{practiceId}/manual-grading/{questionId}`。可随 `verdict` 提交 `webReview` 中的题型、题干、选项、标准答案、解题步骤和知识点，并可提交 `complexity`、`errorReason` 和 `feedback`。超级管理员直接可用。机构管理员与教师需先获得角色权限「修改批改内容」和批改写权限，并受现有练习范围限制。学生不能使用该接口。
+逐题更正沿用 `POST /api/practice/{practiceId}/manual-grading/{questionId}`。可随 `verdict` 提交 `contentEdit` 中的题型、题干、选项、标准答案、解题步骤和知识点，并可提交 `complexity`、`errorReason` 和 `feedback`。`contentEdit` 只用于教师人工修改题目内容，不再有外部网页复核草稿导入。超级管理员直接可用。机构管理员与教师需先获得角色权限「修改批改内容」和批改写权限，并受现有练习范围限制。学生不能使用该接口。
 
 ## 识别不准确反馈
 
@@ -97,11 +101,17 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 超级管理员的批改详情可返回整卷 `gradingFailure` 和逐题 `gradingIssues`（每项含 `step`、`reason`）。后者用于未判定或按未作答判错的题，说明题干识别、学生作答、原卷补全或批改依据对应的缺口。
 
+平台与机构管理员查看批改详情时，逐题还会返回可选的匹配诊断字段：`matchOutcome`（如 `matched`、`matched_type_overridden`、`needs_review`、`unmatched`）、`reviewReasonCode`（待核原因码）和 `matching`（题号、题型、题干/选项匹配方式、相似度与判分路径等证据）。`errorReason` / `ocrDiagnostic` 中的待核说明为中文文案；旧记录没有这些字段时前端不展示。
+
+### 匹配统计
+
+`GET /api/practice/matching-stats?days=30` 返回最近 N 天（默认 30，收敛到 1~365）的题号/题型匹配汇总，仅平台管理员与机构管理员可访问。返回字段包括：`total`（带匹配诊断的题数）、`matched`、`matchedTypeOverridden`、`matchedNumberInferred`、`needsReview`、`unmatched`、`numberShiftCandidates`、`typeConflicts`、`modelFallback`、`matchedByNumber`、`matchedByContent`，以及按原因码/题型来源/题号来源分组的 `reviewReasons`、`typeSources`、`numberSources`。统计口径为每个练习最近一次整卷 OCR 的逐题匹配结果。
+
 批改失败诊断会将整卷题干和作答识别不足归入识别环节。已有记录的管理端汇总可单独展示这些旧记录，数据库中已有判定保持原样。
 
 上传会从服务端请求记录来源 IP 到内部表。原卷检索不会把该 IP 回传给前端或发送到外部站点。
 
-千问兜底因百炼账户受限而失败时，既有失败字段明确显示 `Arrearage`。
+OCR 失败提示只返回脱敏后的中文文案，不向学生或教师透出上游凭证、堆栈或供应商原文。
 
 ## 题库、收藏与错题
 
@@ -177,13 +187,13 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 四个读接口与 `GET /api/practice/mistakes` 完全一致：超级管理员可查看全平台、机构管理员查看本机构、教师与学生按各自数据权限；传入无权访问的 `studentId` 返回「无权查看该学生」。提交复习结果要求当前账号对该错题的学生有读权限，且机构一致。
 
 
-## 百度 OCR 与教师复核上线
+## 火山引擎 OCR 与教师复核上线
 
 ### 数据库迁移
 
 Java 管理后端和 Python OCR worker 必须连接同一个应用数据库。先执行下列 MySQL 迁移，再部署应用。先确认目标库已经应用常规练习、题库复用和 AI 用量迁移，包含 `sql/add_practice_reuse.sql`、`sql/add_ai_cost_accounting.sql` 与当前批改流程使用的历史变更。
 
-1. `sql/add_ai_runtime_settings.sql` 创建平台运行配置。新环境默认使用百度 OCR。已有配置通过主键保留，上线前应核对是否为预期值。
+1. `sql/add_ai_runtime_settings.sql` 创建平台运行配置。OCR 链路只支持 `volcengine`，脚本会把已有配置的 `paper_provider`、`handwriting_provider`、`figure_mode` 统一为 `volcengine`。
 2. `sql/add_practice_manual_grading.sql` 创建教师人工判分审计表。
 3. `sql/add_practice_grading_source.sql` 创建新批改操作的来源表。历史记录不回填，也不会重跑试卷。
 
@@ -199,24 +209,18 @@ WHERE practice_id = ? ORDER BY id;
 
 ### 配置与发布
 
-- 运行设置支持 `baidu` 和 `aliyun`。超级管理员使用 `POST /api/saas/ai-runtime/test/route_baidu` 或 `route_aliyun` 验证对应路线。切换需要十分钟内该路线的成功结果，单接口结果不能用于放行。旧分阶段字段保留兼容。
-- 授权教师可以查看原图并人工判分。千问网页版复核结果作为草稿导入，提交时 `POST /api/practice/{practiceId}/manual-grading/{questionId}` 可附带 `webReview`。内容包括 `questionNo`、`stem`、`type`、`options`、`standardAnswer`、`solutionSteps`、`knowledgePoints` 和 `maximum`。
+- OCR 链路固定为 `volcengine`，原卷使用火山试卷切题 API，独立答题卡使用火山 Seed 视觉识别，题目补全与批改使用 DeepSeek。运行设置不再提供其他 OCR 供应商选择。超级管理员使用 `POST /api/saas/ai-runtime/test/route_volcengine` 验证切题接口；该测试只验证切题，不会执行 Seed 答题卡识别。
+- 授权教师可以查看原图并人工判分。提交时 `POST /api/practice/{practiceId}/manual-grading/{questionId}` 可附带 `contentEdit`，内容包括 `questionNo`、`stem`、`type`、`options`、`standardAnswer`、`solutionSteps`、`knowledgePoints` 和 `maximum`。人工修改题目内容仍需符合服务端校验，并写入判分审计。
 - 复核只处理当前练习尚待复核的题，服务端校验题号、题型、选项内容、答案字母和判分结果。确认后更新原题及作答，写入判分审计，符合条件的题进入本地检索索引。
 
 ### 来源标记
 
-`t_practice_grading_source` 按事件追加记录。整卷保存 `full_ocr`，单题重跑保存 `question_rerun`，人工判分保存 `manual_review`，确认网页复核则保存 `qwen_web_review`。OCR 事件记录供应商、配置版本、接口实际调用计数、试卷缓存复用状态和可确认的逐题作答来源。组合图形模式是任务设置，实际调用以 `details.calls` 为准。人工事件记录判分人和作答记录 ID，原作答、复核依据和人工得分保存在 `t_practice_manual_grade`。
+`t_practice_grading_source` 按事件追加记录。整卷保存 `full_ocr`，单题重跑保存 `question_rerun`，人工判分保存 `manual_review`。OCR 事件记录供应商、配置版本、接口实际调用计数、试卷缓存复用状态和可确认的逐题作答来源。组合图形模式是任务设置，实际调用以 `details.calls` 为准。人工事件记录判分人和作答记录 ID，原作答、复核依据和人工得分保存在 `t_practice_manual_grade`。
 
-### OCR 接口测试与官网报价
+### OCR 接口测试
 
-在「系统管理 → AI 运行设置」逐项发送合成试卷测试。测试会调用供应商并可能消耗额度。报价来自供应商官网的公开按量价格，服务端缓存五分钟，页面显示获取时间。官网格式变化或无法访问时，页面显示上次可用价格或注明暂无可核实报价。
+在「系统管理 → AI 运行设置」使用合成试卷测试火山切题接口。测试会调用供应商并可能消耗额度。系统不提供其他 OCR 供应商的报价或测试入口。
 
-部署前在 Java 和 Python 两端配置相同的 `AI_RUNTIME_PROBE_TOKEN`。Java 的 `AI_RUNTIME_WORKER_URL` 默认是 `http://127.0.0.1:8000`，服务分开部署时设为 worker 内网地址。Python 启用了全局 API Key 鉴权时，Java 同时使用 `AI_RUNTIME_WORKER_API_KEY` 传递该鉴权。更新 Python 依赖后再部署。诊断和报价功能无需数据库迁移。
+部署前在 Java 和 Python 两端配置相同的 `AI_RUNTIME_PROBE_TOKEN`。Java 的 `AI_RUNTIME_WORKER_URL` 默认是 `http://127.0.0.1:8000`，服务分开部署时设为 worker 内网地址。Python 启用了全局 API Key 鉴权时，Java 同时使用 `AI_RUNTIME_WORKER_API_KEY` 传递该鉴权。更新 Python 依赖后再部署。诊断功能无需数据库迁移。
 
-超级管理员使用 `GET /api/saas/ai-runtime/probes` 查询各识别接口最近一次测试图结果。`POST /api/saas/ai-runtime/test/{operation}` 持久化结果，并允许 `dashscope_vision` 验证百炼单项接口。失败记录包含安全的原因，诊断链路异常会通知超级管理员。
-
-### 百度补漏与手写交叉核对
-
-先应用 `sql/add_ocr_fallback_switches.sql` 再发布 Java、Python 和管理前端。两个选项默认关闭，阿里云默认供应商保持原配置。开启后使用现有百度应用凭证，并为应用授权高精度含位置版 `accurate` 和手写文字识别 `handwriting`。
-
-补漏接口只增加当前切题遗漏的题号锚点，或核对已经补回的锚点。单靠首行补回的题保留待复核。专用手写只用于已有不确定信号的卷面作答，冲突时交给人工复核。整页匹配成功的选择题保持原有处理。各次调用和逐题核对结果可在 `t_practice_grading_source.details` 查询。
+超级管理员使用 `GET /api/saas/ai-runtime/probes` 查询切题接口最近一次测试图结果。`POST /api/saas/ai-runtime/test/{operation}` 只接受 `route_volcengine` 并持久化结果。失败记录包含安全的原因，诊断链路异常会通知超级管理员。

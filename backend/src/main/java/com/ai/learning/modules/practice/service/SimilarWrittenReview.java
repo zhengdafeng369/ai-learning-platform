@@ -3,7 +3,7 @@ package com.ai.learning.modules.practice.service;
 import com.ai.learning.modules.practice.SubjectRules;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.auth.service.AuthLimits;
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,13 +33,13 @@ public class SimilarWrittenReview {
     private final com.ai.learning.modules.practice.SubjectAvailability subjects;
     private final PracticeAccess access;
     private final AuthLimits limits;
-    private final AliApiClient client;
+    private final DeepSeekApiClient client;
     private final ObjectMapper json;
     private final JdbcTemplate db;
     private final TransactionTemplate transaction;
     private final com.ai.learning.modules.tenant.service.InstitutionCapacity capacity;
 
-    @Value("${similar-exercise.vision-model:qwen3-vl-plus}")
+    @Value("${similar-exercise.vision-model:deepseek-flash}")
     private String visionModel;
 
     /**

@@ -84,5 +84,5 @@ def missing_printed_questions(by_number, rules):
         page = neighbor["page_index"]
         yield {"number": str(number), "original_number": str(number), "content": "", "options": [],
                "type": "未知", "page_index": page, "page_region": None, "crop_path": None,
-               "global_id": f"baidu_unlocated_q{number}", "handwriting_text": "",
+               "global_id": f"volcengine_unlocated_q{number}", "handwriting_text": "",
                "review_reason": "原卷中该题尚未可靠定位，得分待定"}

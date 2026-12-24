@@ -1,6 +1,6 @@
 package com.ai.learning.modules.practice.service;
 
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -46,12 +46,12 @@ public class WeeklyLearningPlan {
             """;
 
     private final com.ai.learning.modules.practice.SubjectAvailability subjects;
-    private final AliApiClient ai;
+    private final DeepSeekApiClient ai;
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final com.ai.learning.modules.tenant.service.InstitutionCapacity capacity;
 
-    @Value("${study-plan.model:qwen-plus}")
+    @Value("${study-plan.model:deepseek-chat}")
     private String model;
 
     public record Task(String tier, String focus, String action, String success, String basis, List<WeeklyStudyReport.Evidence> evidence) {}

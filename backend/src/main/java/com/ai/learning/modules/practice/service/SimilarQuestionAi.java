@@ -2,7 +2,7 @@ package com.ai.learning.modules.practice.service;
 
 import com.ai.learning.modules.practice.SubjectRules;
 import com.ai.learning.framework.exception.BusinessException;
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,10 +23,10 @@ import java.util.List;
 @RequiredArgsConstructor
 @Slf4j
 class SimilarQuestionAi {
-    private final AliApiClient client;
+    private final DeepSeekApiClient client;
     private final ObjectMapper json;
 
-    @Value("${similar-exercise.model:qwen-plus}")
+    @Value("${similar-exercise.model:deepseek-chat}")
     private String model;
 
     private record Proposal(String stem, String answer, String explanation, List<String> choices, List<String> topics) {}

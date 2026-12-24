@@ -45,10 +45,3 @@ def record_failure(provider, operation, *, status=None, code=None, reason=None, 
     logger.warning("上游调用失败 provider=%s operation=%s http=%s code=%s reason=%s request_id=%s",
                    provider, operation, status_text, code_text, reason_text, safe_field(request_id))
     return f"{provider} {operation} 失败（HTTP {status_text}，错误码 {code_text}，原因 {reason_text}）"
-
-
-def baidu_failure(operation, response, data):
-    return record_failure("百度", operation, status=response.status_code,
-                          code=data.get("error_code") or data.get("error"),
-                          reason=data.get("error_msg") or data.get("error_description"),
-                          request_id=data.get("log_id"))

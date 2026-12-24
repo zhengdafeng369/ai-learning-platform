@@ -1,8 +1,8 @@
 CREATE TABLE IF NOT EXISTS t_ai_runtime_settings (
     id TINYINT NOT NULL PRIMARY KEY,
-    paper_provider VARCHAR(16) NOT NULL DEFAULT 'aliyun',
-    handwriting_provider VARCHAR(16) NOT NULL DEFAULT 'aliyun',
-    figure_mode VARCHAR(16) NOT NULL DEFAULT 'aliyun',
+    paper_provider VARCHAR(16) NOT NULL DEFAULT 'volcengine',
+    handwriting_provider VARCHAR(16) NOT NULL DEFAULT 'volcengine',
+    figure_mode VARCHAR(16) NOT NULL DEFAULT 'volcengine',
     answer_match_ai BOOLEAN NOT NULL DEFAULT TRUE,
     vision_fallback BOOLEAN NOT NULL DEFAULT TRUE,
     revision BIGINT NOT NULL DEFAULT 0,
@@ -20,7 +20,9 @@ EXECUTE ai_runtime_upgrade_stmt;
 DEALLOCATE PREPARE ai_runtime_upgrade_stmt;
 INSERT IGNORE INTO t_ai_runtime_settings (id) VALUES (1);
 
--- V2.0 OCR route selection supports the Volcengine Seed 2.1 pipeline.
-ALTER TABLE t_ai_runtime_settings MODIFY COLUMN paper_provider VARCHAR(16) NOT NULL DEFAULT 'aliyun';
-ALTER TABLE t_ai_runtime_settings MODIFY COLUMN handwriting_provider VARCHAR(16) NOT NULL DEFAULT 'aliyun';
-ALTER TABLE t_ai_runtime_settings MODIFY COLUMN figure_mode VARCHAR(16) NOT NULL DEFAULT 'aliyun';
+-- OCR 只保留火山引擎链路。
+ALTER TABLE t_ai_runtime_settings MODIFY COLUMN paper_provider VARCHAR(16) NOT NULL DEFAULT 'volcengine';
+ALTER TABLE t_ai_runtime_settings MODIFY COLUMN handwriting_provider VARCHAR(16) NOT NULL DEFAULT 'volcengine';
+ALTER TABLE t_ai_runtime_settings MODIFY COLUMN figure_mode VARCHAR(16) NOT NULL DEFAULT 'volcengine';
+UPDATE t_ai_runtime_settings SET paper_provider='volcengine', handwriting_provider='volcengine',
+    figure_mode='volcengine', vision_fallback=FALSE WHERE id=1;

@@ -30,6 +30,52 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const permissions = usePermissionStore()
+
+const outcomeLabels: Record<string, string> = {
+  matched: '题号匹配',
+  matched_type_overridden: '按参考题型覆盖',
+  matched_number_inferred: '题号推断匹配',
+  needs_review: '待复核',
+  unmatched: '未匹配',
+}
+const numberSourceLabels: Record<string, string> = {
+  printed: '卷面题号',
+  recovered: '补回题号',
+  inferred: '推断题号',
+  adjusted: '调整题号',
+}
+const typeCompatLabels: Record<string, string> = {
+  compatible: '兼容',
+  type_conflict: '冲突',
+  unknown: '未知',
+}
+const typeSourceLabels: Record<string, string> = {
+  reference: '发布卷',
+  rule: '规则推断',
+  model: '模型判断',
+  ocr_api: '识别接口',
+  unknown: '未知',
+}
+const matchedByLabels: Record<string, string> = {
+  number: '题号',
+  content: '题干内容',
+  stem: '题干内容',
+  option: '选项内容',
+}
+const routeLabels: Record<string, string> = {
+  auto: '自动判分',
+  review: '人工复核',
+  model_full: '整题模型判分',
+  model_compare: '模型比对',
+}
+function outcomeTagType(outcome?: string) {
+  if (outcome === 'matched' || outcome === 'matched_type_overridden' || outcome === 'matched_number_inferred') return 'success'
+  if (outcome === 'needs_review') return 'warning'
+  return 'info'
+}
+function percent(value?: number) {
+  return typeof value === 'number' ? `${Math.round(value * 100)}%` : '—'
+}
 </script>
 
 <template>
@@ -107,6 +153,35 @@ const permissions = usePermissionStore()
       <el-descriptions-item v-if="showOcrDiagnostics && question.ocrDiagnostic" label="识别诊断">
         {{ question.ocrDiagnostic }}
       </el-descriptions-item>
+      <el-descriptions-item v-if="showOcrDiagnostics && (question.matchOutcome || question.reviewReasonCode)" label="匹配结论">
+        <span class="reason-cell">
+          <el-tag v-if="question.matchOutcome" size="small" :type="outcomeTagType(question.matchOutcome)">
+            {{ outcomeLabels[question.matchOutcome] || question.matchOutcome }}
+          </el-tag>
+          <el-tag v-if="question.reviewReasonCode" size="small" type="warning">{{ question.reviewReasonCode }}</el-tag>
+        </span>
+      </el-descriptions-item>
+      <el-descriptions-item v-if="showOcrDiagnostics && question.matching" label="匹配证据">
+        <div class="match-evidence">
+          <span v-if="question.matching.number">
+            题号：{{ question.matching.number.key || '—' }}（{{ numberSourceLabels[question.matching.number.source || ''] || question.matching.number.source || '—' }}）
+          </span>
+          <span v-if="question.matching.type">
+            题型：{{ question.matching.type.recognized || '—' }} → {{ question.matching.type.value || '—' }}
+            （{{ typeCompatLabels[question.matching.type.compat || ''] || question.matching.type.compat || '未校验' }}
+            <template v-if="question.matching.type.source">，{{ typeSourceLabels[question.matching.type.source] || question.matching.type.source }}</template>
+            <template v-if="typeof question.matching.type.model_confidence === 'number'">，模型置信度 {{ percent(question.matching.type.model_confidence) }}</template>）
+          </span>
+          <span v-if="question.matching.reference">
+            匹配：{{ matchedByLabels[question.matching.reference.matched_by || ''] || question.matching.reference.matched_by || '—' }}
+            · 题干 {{ percent(question.matching.reference.stem_similarity) }}
+            · 选项{{ question.matching.reference.option_match === false ? '不一致' : question.matching.reference.option_match ? '一致' : '未校验' }}
+          </span>
+          <span v-if="question.matching.decision?.grading_route">
+            判分路径：{{ routeLabels[question.matching.decision.grading_route] || question.matching.decision.grading_route }}
+          </span>
+        </div>
+      </el-descriptions-item>
       <el-descriptions-item label="试卷切片">
         <el-button v-if="question.cropQuestionId" link type="primary" :disabled="readOnly" @click="emit('open-crop', question)">查看切片</el-button>
         <span v-else>无切片</span>
@@ -130,4 +205,5 @@ const permissions = usePermissionStore()
 .knowledge-points li + li { border-top: 1px solid var(--el-border-color-lighter); }
 .knowledge-points strong { color: var(--el-text-color-primary); overflow-wrap: anywhere; }
 .reason-cell { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.match-evidence { display: grid; gap: 4px; font-size: 13px; color: var(--el-text-color-regular); }
 </style>

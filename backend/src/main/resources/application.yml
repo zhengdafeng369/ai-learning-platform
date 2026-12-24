@@ -32,12 +32,19 @@ mybatis-plus:
     # 将下划线列名映射为 Java 驼峰属性。
     map-underscore-to-camel-case: true
 
-# ==================== 百炼视觉配置 ====================
-aliyah:
-  dashscope:
-    api-key: ${DASHSCOPE_API_KEY:}
-    base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
-    vision-model: ${DASHSCOPE_VISION_MODEL:qwen-vl-max}
+# ==================== DeepSeek 非 OCR AI 配置（组题/同类题/学习规划/拍照识题） ====================
+deepseek:
+  api-key: ${DEEPSEEK_API_KEY:}
+  base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+  chat-model: ${DEEPSEEK_MODEL:deepseek-chat}
+  vision-model: ${DEEPSEEK_VISION_MODEL:deepseek-flash}
+
+similar-exercise:
+  model: ${DEEPSEEK_MODEL:deepseek-chat}
+  vision-model: ${DEEPSEEK_VISION_MODEL:deepseek-flash}
+
+study-plan:
+  model: ${DEEPSEEK_MODEL:deepseek-chat}
 
 correction:
   image:

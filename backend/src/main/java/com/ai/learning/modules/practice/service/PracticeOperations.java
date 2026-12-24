@@ -184,6 +184,118 @@ public class PracticeOperations {
         return diagnostics;
     }
 
+    /** 单题的题号/题型匹配结论与证据，来自最近一次整卷 OCR 的诊断明细。 */
+    public record QuestionMatch(String matchOutcome, String reviewReasonCode, java.util.Map<String, Object> matching) {}
+
+    /** 题号/题型匹配统计，用于管理员看板。 */
+    public record MatchingStats(
+            int days,
+            long total,
+            long matched,
+            long matchedTypeOverridden,
+            long matchedNumberInferred,
+            long needsReview,
+            long unmatched,
+            long numberShiftCandidates,
+            long typeConflicts,
+            long modelFallback,
+            long matchedByNumber,
+            long matchedByContent,
+            java.util.Map<String, Long> reviewReasons,
+            java.util.Map<String, Long> typeSources,
+            java.util.Map<String, Long> numberSources) {}
+
+    /**
+     * 汇总最近 N 天每个练习最近一次整卷 OCR 的匹配结论。
+     *
+     * <p>只统计带有匹配诊断字段的题目；平台账号跨租户统计，机构管理员限定本租户。</p>
+     */
+    public MatchingStats matchingStats(Long tenantId, boolean platform, int days) {
+        int safeDays = Math.max(1, Math.min(365, days));
+        java.time.LocalDateTime from = java.time.LocalDateTime.now().minusDays(safeDays);
+        long[] counts = new long[11];
+        java.util.Map<String, Long> reviewReasons = new java.util.HashMap<>();
+        java.util.Map<String, Long> typeSources = new java.util.HashMap<>();
+        java.util.Map<String, Long> numberSources = new java.util.HashMap<>();
+        db.query("""
+                SELECT j.match_outcome, j.review_reason_code, j.type_source, j.number_source,
+                       j.type_compat, j.model_confidence, j.matched_by
+                FROM t_practice_grading_source s
+                JOIN t_practice p ON p.id = s.practice_id
+                JOIN (SELECT practice_id, MAX(id) AS id FROM t_practice_grading_source
+                      WHERE source_kind = 'full_ocr' GROUP BY practice_id) latest ON latest.id = s.id
+                JOIN JSON_TABLE(s.details, '$.questions[*]' COLUMNS(
+                    match_outcome VARCHAR(32) PATH '$.match_outcome',
+                    review_reason_code VARCHAR(64) PATH '$.review_reason_code',
+                    type_source VARCHAR(32) PATH '$.matching.type.source',
+                    number_source VARCHAR(32) PATH '$.matching.number.source',
+                    type_compat VARCHAR(32) PATH '$.matching.type.compat',
+                    model_confidence DOUBLE PATH '$.matching.type.model_confidence',
+                    matched_by VARCHAR(32) PATH '$.matching.reference.matched_by')) AS j
+                WHERE s.created_at >= ?
+                  AND (? = 1 OR p.tenant_id <=> ?)
+                  AND (j.match_outcome IS NOT NULL OR j.review_reason_code IS NOT NULL
+                       OR j.type_source IS NOT NULL OR j.number_source IS NOT NULL OR j.type_compat IS NOT NULL)
+                """, rs -> {
+            String outcome = rs.getString(1);
+            String reason = rs.getString(2);
+            String typeSource = rs.getString(3);
+            String numberSource = rs.getString(4);
+            String compat = rs.getString(5);
+            double confidence = rs.getDouble(6);
+            boolean hasConfidence = !rs.wasNull();
+            String matchedBy = rs.getString(7);
+            counts[0]++;
+            if ("matched".equals(outcome)) counts[1]++;
+            else if ("matched_type_overridden".equals(outcome)) counts[2]++;
+            else if ("matched_number_inferred".equals(outcome)) counts[3]++;
+            else if ("needs_review".equals(outcome)) counts[4]++;
+            else if ("unmatched".equals(outcome)) counts[5]++;
+            if ("number_shift_suspected".equals(reason)) counts[6]++;
+            if ("type_conflict".equals(reason) || "type_conflict".equals(compat)) counts[7]++;
+            if ("model".equals(typeSource) || hasConfidence) counts[8]++;
+            if ("number".equals(matchedBy)) counts[9]++;
+            else if ("content".equals(matchedBy)) counts[10]++;
+            if (reason != null && !reason.isBlank()) reviewReasons.merge(reason, 1L, Long::sum);
+            if (typeSource != null && !typeSource.isBlank()) typeSources.merge(typeSource, 1L, Long::sum);
+            if (numberSource != null && !numberSource.isBlank()) numberSources.merge(numberSource, 1L, Long::sum);
+        }, java.sql.Timestamp.valueOf(from), platform ? 1 : 0, tenantId);
+        return new MatchingStats(safeDays, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
+                counts[6], counts[7], counts[8], counts[9], counts[10], reviewReasons, typeSources, numberSources);
+    }
+
+    /**
+     * 取最近一次整卷 OCR 的逐题匹配证据（questionId → 结论与证据），只对管理角色下发。
+     * 无匹配字段的旧记录不会出现在 Map 中。
+     */
+    public java.util.Map<String, QuestionMatch> matchEvidence(long practiceId) {
+        var matches = new java.util.HashMap<String, QuestionMatch>();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        db.query("""
+                SELECT j.question_id, j.match_outcome, j.review_reason_code, j.matching
+                FROM (SELECT details FROM t_practice_grading_source
+                      WHERE practice_id=? AND source_kind='full_ocr' ORDER BY id DESC LIMIT 1) AS s
+                JOIN JSON_TABLE(s.details, '$.questions[*]' COLUMNS(
+                    question_id VARCHAR(32) PATH '$.question_id',
+                    match_outcome VARCHAR(32) PATH '$.match_outcome',
+                    review_reason_code VARCHAR(64) PATH '$.review_reason_code',
+                    matching JSON PATH '$.matching')) AS j
+                WHERE j.match_outcome IS NOT NULL OR j.review_reason_code IS NOT NULL OR j.matching IS NOT NULL
+                """, rs -> {
+                    java.util.Map<String, Object> matching = null;
+                    String raw = rs.getString(4);
+                    if (raw != null && !raw.isBlank()) {
+                        try {
+                            matching = mapper.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String, Object>>() {});
+                        } catch (Exception ignored) {
+                            // 证据 JSON 损坏时仍返回结论字段，不影响结果页展示
+                        }
+                    }
+                    matches.put(rs.getString(1), new QuestionMatch(rs.getString(2), rs.getString(3), matching));
+                }, practiceId);
+        return matches;
+    }
+
     /**
      * 取最近一次整卷 OCR 记录的「原始展示题干」（questionId → 文本，已做乱码修复），
      * 用于人工改过题干后仍能展示识别原貌。

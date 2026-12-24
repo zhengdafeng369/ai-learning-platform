@@ -111,7 +111,7 @@ class TestLookupByPaperName:
 class TestMatchAnswers:
     def test_match_by_question_number(self):
         """按题号匹配答题卡"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [
             {"number": 1, "type": "选择", "student_answer": ""},
             {"number": 2, "type": "填空", "student_answer": ""},
@@ -125,7 +125,7 @@ class TestMatchAnswers:
 
     def test_match_multi_page(self):
         """多页答题卡"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [
             {"number": 1, "type": "选择", "student_answer": ""},
             {"number": 5, "type": "填空", "student_answer": ""},
@@ -137,7 +137,7 @@ class TestMatchAnswers:
 
     def test_match_skip_header(self):
         """跳过姓名学号等表头"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [
             {"number": 1, "type": "选择", "student_answer": ""},
         ]
@@ -147,7 +147,7 @@ class TestMatchAnswers:
 
     def test_no_match(self):
         """答题卡没有匹配的题号"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [
             {"number": 10, "type": "选择", "student_answer": ""},
         ]
@@ -312,7 +312,7 @@ class TestEdgeCasePaperName:
 class TestEdgeCaseMatchAnswers:
     def test_match_str_vs_int_question_no(self):
         """题号是 str 类型 vs int 类型"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [{"number": "1", "type": "选择", "student_answer": ""}]
         answer_text = "1. C"
         match_answers(questions, answer_text)
@@ -321,14 +321,14 @@ class TestEdgeCaseMatchAnswers:
 
     def test_match_empty_answer_card(self):
         """答题卡为空文本"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [{"number": 1, "type": "选择", "student_answer": ""}]
         match_answers(questions, "")
         assert not questions[0]["student_answer"]
 
     def test_match_answer_card_none(self):
         """答题卡为 None——已修复，不再崩溃，返回空匹配"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [{"number": 1, "type": "选择", "student_answer": ""}]
         match_answers(questions, None)
         assert not questions[0]["student_answer"]
@@ -549,7 +549,7 @@ class TestEdgeCaseCutPoints:
 class TestEdgeCaseMatchAnswers:
     def test_duplicate_question_numbers(self):
         """同一题号在答题卡出现两次——防御性设计：不猜测取哪个，留空待人工确认"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [{"number": 1, "type": "选择", "student_answer": ""}]
         answer_text = "1. A\n1. B"  # 重复题号
         match_answers(questions, answer_text)
@@ -559,7 +559,7 @@ class TestEdgeCaseMatchAnswers:
 
     def test_circle_number_format(self):
         """题号用圆圈数字①②"""
-        from app.service.ocr.aliyun_vision.helpers import match_answers
+        from app.service.ocr.answer_matching import match_answers
         questions = [{"number": 1, "type": "选择", "student_answer": ""}]
         answer_text = "① A\n② B"  # 圆圈数字不匹配正则
         match_answers(questions, answer_text)

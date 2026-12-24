@@ -8,7 +8,6 @@ import { usePermissionStore } from '@/stores/permission'
 
 const permissions = usePermissionStore()
 const visible = (path: string) => !permissions.effective.hiddenPages.includes(path)
-const canUpload = computed(() => visible('/exam/upload') && !permissions.effective.readOnlyPages.includes('/exam/upload'))
 const canViewPapers = computed(() => visible('/exam/class-papers'))
 const canViewResults = computed(() => visible('/exam/record') && visible('/exam/result'))
 const canViewReport = computed(() => visible('/report/mine'))
@@ -50,7 +49,9 @@ onActivated(load)
 <template>
   <main class="student-home">
     <WorkspacePageHeader title="学习首页" description="查看待交试卷、最近批改和本周复习重点。">
-      <el-button v-if="canUpload" type="primary" @click="$router.push({ name: 'ExamUpload' })">上传试卷</el-button>
+      <el-button v-if="pending.length" type="primary" @click="$router.push({ name: 'StudentClassPapers' })">
+        去完成作业（{{ pending.length }}）
+      </el-button>
       <el-button :loading="loading" @click="load">刷新</el-button>
     </WorkspacePageHeader>
 

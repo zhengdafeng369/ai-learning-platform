@@ -3,19 +3,9 @@ import { onMounted, reactive, ref } from 'vue'
 import { getLatestAiProbes, testOcr, type OcrProbe } from '@/api/aiRuntime'
 
 const providers = [
-  { name: '阿里云', recharge: 'https://usercenter2.aliyun.com/', resources: 'https://ocr.console.aliyun.com/',
+  { name: '火山引擎',
     services: [
-      { operation: 'RecognizeEduPaperStructed', name: '试卷结构化识别' },
-      { operation: 'RecognizeEduPaperCut', name: '试卷切题' },
-      { operation: 'RecognizeAdvanced', name: '全文高精度识别' },
-      { operation: 'dashscope_vision', name: '百炼视觉兜底' }
-    ] },
-  { name: '百度智能云', recharge: 'https://console.bce.baidu.com/finance/', resources: 'https://console.bce.baidu.com/ai/#/ai/ocr/overview/index',
-    services: [
-      { operation: 'paper_cut_edu', name: '试卷切题' },
-      { operation: 'doc_analysis', name: '试卷分析与识别' },
-      { operation: 'accurate', name: '高精度文字识别' },
-      { operation: 'handwriting', name: '手写文字识别' }
+      { operation: 'route_volcengine', name: '试卷切题接口' }
     ] }
 ]
 const probes = reactive<Record<string, OcrProbe>>({})
@@ -63,15 +53,11 @@ onMounted(load)
         <el-button @click="$router.push({ name: 'ExamRecord' })">查看批改记录</el-button>
       </el-space>
     </div>
-    <p>状态以最近一次测试图探测为准。处理充值或资源包问题后，点「验证恢复」。失败试卷可在批改记录中使用原图重新批改。</p>
+    <p>状态以最近一次测试图探测为准。处理火山引擎配额或账号问题后，点「验证恢复」。失败试卷可在批改记录中使用原图重新批改。</p>
     <el-alert v-if="loadError" type="error" title="探测记录加载失败，请刷新重试" :closable="false" />
     <div v-for="provider in providers" :key="provider.name" class="provider">
       <div class="status-heading">
         <h4>{{ provider.name }}</h4>
-        <el-space wrap>
-          <el-link :href="provider.recharge" target="_blank" rel="noopener noreferrer" type="primary">前往充值</el-link>
-          <el-link :href="provider.resources" target="_blank" rel="noopener noreferrer" type="primary">管理或续购 OCR 资源</el-link>
-        </el-space>
       </div>
       <el-table :data="provider.services" size="small">
         <el-table-column prop="name" label="接口" min-width="130" />

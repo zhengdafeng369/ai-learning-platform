@@ -22,10 +22,8 @@
 │   ├── service/                     # 业务逻辑层
 │   │   ├── ocr/
 │   │   │   ├── ocr_service.py      # OCR业务类 (✅ 已优化)
-│   │   │   ├── paddle_engine.py    # PaddleOCR引擎 (✅ 已优化)
 │   │   │   └── image_preprocess.py # 图片预处理 (✅ 已优化)
 │   │   └── ai/
-│   │       └── aliyun_llm_service.py # 阿里云LLM (✅ 框架完成)
 │   │
 │   ├── db/                          # 数据库层
 │   │   ├── database.py              # 数据库连接 (✅ 已优化)
@@ -72,7 +70,6 @@
    - 改进异常处理返回格式
    - 添加详细的返回值说明
 
-4. ✅ paddle_engine.py
    - 添加详细的函数文档
    - 改进异常处理
    - 添加类型注解提示
@@ -114,8 +111,6 @@
     - 旧文件清理函数
     - 文件大小获取函数
 
-12. ✅ aliyun_llm_service.py (框架完成)
-    - 阿里云LLM服务框架
     - 支持OCR结果增强
     - 提供图片理解接口
 
@@ -219,7 +214,6 @@ $ tail -f logs/app_$(date +%Y%m%d).log
 
 - FastAPI: https://fastapi.tiangolo.com/
 - SQLAlchemy: https://www.sqlalchemy.org/
-- PaddleOCR: https://github.com/PaddlePaddle/PaddleOCR
 - Pydantic: https://docs.pydantic.dev/
 - Python 类型注解: https://docs.python.org/3/library/typing.html
 - PEP 257 - Python文档字符串: https://www.python.org/dev/peps/pep-0257/

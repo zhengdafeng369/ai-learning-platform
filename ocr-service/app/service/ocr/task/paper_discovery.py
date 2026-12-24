@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import re
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
@@ -15,7 +16,6 @@ from urllib3.exceptions import HTTPError
 
 from app.core.logger import logger
 from app.service.ocr.provider_diagnostics import network_reason, record_failure
-from app.service.ocr.baidu_ocr import analyze
 from . import reference_http
 
 OFFICIAL_HOSTS = ("gaokao.neea.edu.cn", "gaokao.eol.cn")
@@ -64,26 +64,27 @@ def read_paper_heading(path, collector):
         top.thumbnail((1650, 600))
     buffer = io.BytesIO()
     top.save(buffer, "JPEG", quality=90)
+    encoded = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
     try:
-        result = analyze(buffer.getvalue(), collector, words_type="handprint_only")
-        rows = result.get("words_result", [])
-        title = paper_title(" ".join(item["words"] for item in rows[:8] if item.get("words")))
+        from app.service.ocr.deepseek_correction_service import DeepSeekCorrectionService
+        from app.service.ocr.llm_json import parse_loose_json
+
+        service = DeepSeekCorrectionService(collector)
+        if not service.supports_image_transcription():
+            return ""
+        raw = service.describe_image(
+            encoded,
+            '只逐字读出印刷的试卷标题，不要补写看不清的内容。无标题返回空字符串。返回 JSON {"title":""}。',
+            stage="vision_paper_heading", json_output=True,
+        ) or ""
+        result = parse_loose_json(raw, context="卷头识别") or {}
+        raw_title = result.get("title") if isinstance(result, dict) else None
+        title = paper_title(raw_title) if isinstance(raw_title, str) else ""
         if title:
             return title
-    except (OSError, ValueError, RuntimeError, requests.RequestException) as error:
-        logger.warning("卷头主 OCR 失败 error=%s", type(error).__name__)
-    from app.service.ocr.qwen_web import enabled as web_recovery_enabled, request_json
-
-    if not web_recovery_enabled():
-        return ""
-    import base64
-
-    logger.info("启动千问卷头兜底")
-    encoded = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-    result = request_json(encoded, '只逐字读出印刷的试卷标题。无标题返回空字符串。返回 JSON {"title":""}。',
-                     "vision_paper_heading", collector, 250)
-    title = result.get("title") if isinstance(result, dict) else None
-    return paper_title(title) if isinstance(title, str) else ""
+    except Exception as error:
+        logger.warning("卷头识别失败 error=%s", type(error).__name__)
+    return ""
 
 
 def local_region(title, upload_ip):

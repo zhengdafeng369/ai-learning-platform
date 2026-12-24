@@ -1,7 +1,7 @@
 """试卷图片读入、裁切与编码。
 
 使用 OpenCV 在同一像素坐标系中处理整页和切片；保留题型对应的外扩规则，
-让本地 OCR 和云端 OCR 使用一致的图像输入。
+让火山切题和 DeepSeek 视觉补读使用一致的图像输入。
 """
 
 import base64
@@ -39,7 +39,7 @@ def _safe_imread(
 
     【返回 (image, was_resized)】
     - was_resized=True 时，调用方需要用缩小后的图重新生成 bytes
-      （否则阿里云切题返回的坐标是基于原图的，跟缩小图不匹配）
+    （否则切题返回的坐标是基于原图的，跟缩小图不匹配）
     - was_resized=False 时，可以直接用原文件 bytes，省一次 encode
 
     Args:
@@ -149,7 +149,7 @@ def _crop_by_position(
     根据 position 字典从图片中裁剪区域（夸克场景：外扩 + 按需上采样 + 返回副本）
 
     【本版新增】
-    - 外扩 padding：阿里云切题框紧贴文字，上标/左括号/选项首字常贴在框边或略出框，
+    - 外扩 padding：切题框紧贴文字，上标/左括号/选项首字常贴在框边或略出框，
       直接切会削掉首尾——这是"题干/选项开头缺一截"的一个真实来源（不是接口没返回）。
     - 按需上采样：见 _upscale_if_small。
     - 返回 .copy()：原实现返回的是 numpy 视图，下游放大/编码时不独立；显式 copy 更安全。
@@ -233,13 +233,7 @@ def _encode_crop_to_png_bytes(crop: np.ndarray) -> Optional[bytes]:
 
 
 def _encode_crop_to_base64(crop: np.ndarray) -> Optional[str]:
-    """将裁剪图编码为 data URI 格式的 Base64 字符串（用于视觉模型）
-
-    【夸克场景：改用 PNG 无损】原 .jpg 有损块效应对小字、上下标、手写笔画伤害最大，
-    等于在喂给视觉模型前先污染一次输入；夸克给的是高清输入，更不该二次有损压缩。
-    ⚠️ 若阿里云客户端解析 data URI 时硬编码了 image/jpeg，请改为按 MIME 前缀通用解析，
-       或在本行前缀与客户端侧保持一致（当前按标准 image/png 前缀输出）。
-    """
+    """将裁剪图无损编码为 PNG data URI，供视觉模型使用。"""
     if crop is None:
         return None
     try:
@@ -259,8 +253,6 @@ def question_crop_name(page_index: int, number) -> str:
     （第 3 页第 1 个返回框是第 16 题），按序号命名时核对切片容易对错文件。
     """
     text = str(number)
-    if text.startswith("qwen_"):
-        return f"p{page_index}_qwen_第{text[len('qwen_'):]}题.png"
     return f"p{page_index}_第{text}题.png"
 
 

@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { manualGradingPage, manualGradingPages, practiceQuestionCrop, submitManualGrading } from '@/api/exam'
-import type { GradingPage, QuestionDetail, WebQuestionReview } from '@/api/exam'
+import type { GradingPage, QuestionDetail } from '@/api/exam'
 import MathText from '@/components/MathText.vue'
 import QuestionFigures from '@/components/QuestionFigures.vue'
 import QuestionText from '@/components/QuestionText.vue'
@@ -38,12 +38,10 @@ const errorTag = ref('')
 const choice = computed(() => type.value === '单选题' || type.value === '多选题')
 const isBlank = computed(() => props.verdictOnly ? verdict.value === 'blank' : blank.value)
 const score = ref<number>()
-const webJson = ref('')
-const webReview = ref<WebQuestionReview>()
 const formatView = ref(true)
 const editingField = ref<'stem' | 'options' | 'answer' | 'steps' | ''>('')
 const figureMarkerAt = ref<number | null>(null)
-const maximum = computed(() => props.question?.score ?? webReview.value?.maximum)
+const maximum = computed(() => props.question?.score)
 const composedReason = computed(() => {
   if (verdict.value === 'correct') return ''
   const tag = errorTag.value ? `【${errorTag.value}】` : ''
@@ -123,8 +121,6 @@ watch(() => [props.practiceId, props.question] as const, async ([id, question], 
   errorTag.value = reasonTag(question.errorReason)
   errorReason.value = reasonBody(question.errorReason)
   score.value = undefined
-  webJson.value = ''
-  webReview.value = undefined
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   try {
@@ -161,49 +157,6 @@ function addOption() {
   if (label) options.value.push({ label, text: '' })
 }
 
-async function copyPrompt() {
-  const number = Number(props.question?.questionNo)
-  const prompt = `请仅根据我附上的原卷和必要的答题卡，复核第 ${number} 题。先校对原图中的印刷题号、完整题干、符号和选项，再抄录学生实际作答并独立解题。选项必须保留原图顺序与字母。不要把标准答案当成学生作答。不能确认时 complete 必须为 false。只有原图标明分值时填写满分。返回单个 JSON 对象：
-{"complete":true,"number":${number},"content":"题干","type":"选择题/多选题/判断题/填空题/问答题","options":[{"label":"A","text":"选项原文"}],"student_answer":"学生作答","standard_answer":"标准答案","score":null,"student_score":null,"grade_status":"correct/wrong/blank/ungraded","solution_steps":["解析步骤"],"knowledge_points":[{"name":"知识点"}],"error_reason":"判分依据"}。非选择题 options 用空数组。仅确认无笔迹或答题卡留空时使用 blank。`
-  try {
-    await navigator.clipboard.writeText(prompt)
-    ElMessage.success('已复制复核请求')
-  } catch { ElMessage.error('无法使用剪贴板') }
-}
-
-function importWebResult() {
-  webReview.value = undefined
-  try {
-    const data = JSON.parse(webJson.value.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''))
-    if (data.complete !== true || data.number !== Number(props.question?.questionNo)
-      || !['correct', 'wrong', 'blank'].includes(data.grade_status)
-      || typeof data.content !== 'string' || !data.content.trim()
-      || typeof data.type !== 'string'
-      || typeof data.standard_answer !== 'string' || !data.standard_answer.trim()
-      || typeof data.student_answer !== 'string'
-      || !Array.isArray(data.options)
-      || !Array.isArray(data.solution_steps) || !data.solution_steps.every((line: unknown) => typeof line === 'string')
-      || !Array.isArray(data.knowledge_points)
-      || !data.knowledge_points.every((point: { name?: unknown }) => typeof point?.name === 'string')) {
-      throw new Error()
-    }
-    webReview.value = {
-      questionNo: data.number, stem: data.content, type: data.type, options: data.options,
-      standardAnswer: data.standard_answer, solutionSteps: data.solution_steps,
-      knowledgePoints: data.knowledge_points.map((point: { name: string }) => point.name),
-      maximum: Number.isFinite(data.score) ? data.score : null,
-    }
-    blank.value = data.grade_status === 'blank'
-    answer.value = blank.value ? '' : data.student_answer
-    score.value = blank.value ? 0 : Number.isFinite(data.student_score) ? data.student_score : undefined
-    note.value = typeof data.error_reason === 'string' && data.error_reason.trim()
-      ? data.error_reason.slice(0, 500) : '已按原图核对千问复核结果'
-    ElMessage.success('已导入草稿，请核对原图与得分后提交')
-  } catch {
-    ElMessage.error('结果不完整、题号不符或 JSON 格式错误')
-  }
-}
-
 async function submit() {
   const practice = props.practiceId
   const id = props.question?.questionId
@@ -215,14 +168,14 @@ async function submit() {
       ...(props.verdictOnly ? {
         verdict: verdict.value, complexity: complexity.value, feedback: feedback.value.trim(),
         errorReason: composedReason.value,
-        webReview: {
+        contentEdit: {
           questionNo: Number(props.question?.questionNo), stem: stem.value.trim(), type: type.value,
           options: choice.value ? options.value.filter(option => option.text.trim()) : [],
           standardAnswer: standardAnswer.value.trim(), solutionSteps: steps.value.split('\n').map(s => s.trim()).filter(Boolean),
           knowledgePoints: points.value.split('\n').map(s => s.trim()).filter(Boolean), maximum: null,
         },
       }
-        : { score: score.value, blank: blank.value, webReview: webReview.value }),
+        : { score: score.value, blank: blank.value }),
     })
     if (props.practiceId !== practice || props.question?.questionId !== id) return
     ElMessage.success('人工判分已保存')
@@ -253,21 +206,6 @@ async function submit() {
         <small class="image-tip">默认显示本题切片；需要核对整页时可从上方选择原图。</small>
       </section>
       <el-form label-position="top" :disabled="saving">
-        <el-form-item v-if="!verdictOnly" label="千问网页版复核">
-          <el-space wrap>
-            <el-button @click="copyPrompt">复制复核请求</el-button>
-            <el-link href="https://www.qianwen.com/" target="_blank" rel="noopener noreferrer">打开千问网页版</el-link>
-          </el-space>
-          <p>在千问上传对应原图，再粘贴返回的 JSON。</p>
-          <el-input v-model="webJson" type="textarea" :rows="3" aria-label="千问复核 JSON" />
-          <el-button :disabled="!webJson.trim()" @click="importWebResult">导入复核草稿</el-button>
-        </el-form-item>
-        <section v-if="webReview" aria-label="待确认的千问复核内容">
-          <p>{{ webReview.stem }}</p>
-          <p v-for="option in webReview.options" :key="option.label">{{ option.label }}. {{ option.text }}</p>
-          <p>标准答案 {{ webReview.standardAnswer }}</p>
-          <ol><li v-for="(step, index) in webReview.solutionSteps" :key="index">{{ step }}</li></ol>
-        </section>
         <template v-if="verdictOnly">
           <!-- 默认显示格式化后的题目文字，点击内容即可回到可编辑状态 -->
           <div class="format-switch">

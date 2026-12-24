@@ -15,11 +15,11 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 阿里云百炼（DashScope）视觉/文本模型客户端，兼容 OpenAI 的 /chat/completions 协议。
+ * DeepSeek 视觉/文本模型客户端，兼容 OpenAI 的 /chat/completions 协议。
  *
  * <p>这是按调用次数计费的外部接口，每次调用都会在 finally 中通过 {@link AiCostOperations#call} 记账，
  * 因此不允许在循环里无节制重试，也不要新增绕过成本记录的方法。API Key 与地址来自配置
- * aliyah.dashscope.*，缺失时会在运行时以 401/连接失败暴露，不要写死在代码里。</p>
+ * deepseek.*，缺失时会在运行时以 401/连接失败暴露，不要写死在代码里。</p>
  *
  * <p>日志约定：拦截器只打印 call_id、方法、耗时与状态码，禁止在日志中输出 Authorization、
  * 提示词或响应正文，避免泄露试题与学生作答内容。超时：连接 30s、读 120s、写 60s，文本接口额外收紧到 22s。</p>
@@ -27,15 +27,15 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class AliApiClient {
+public class DeepSeekApiClient {
 
-    @Value("${aliyah.dashscope.api-key}")
+    @Value("${deepseek.api-key:}")
     private String apiKey;
 
-    @Value("${aliyah.dashscope.base-url}")
+    @Value("${deepseek.base-url:https://api.deepseek.com}")
     private String baseUrl;
 
-    @Value("${aliyah.dashscope.vision-model}")
+    @Value("${deepseek.vision-model:deepseek-flash}")
     private String defaultModel;
 
     private final AiCostOperations costs;
@@ -53,14 +53,14 @@ public class AliApiClient {
                 .addInterceptor(chain -> {
                     String callId = java.util.UUID.randomUUID().toString();
                     long start = System.nanoTime();
-                    log.info("百炼请求开始 call_id={} method={}", callId, chain.request().method());
+                    log.info("DeepSeek 请求开始 call_id={} method={}", callId, chain.request().method());
                     try {
                         Response response = chain.proceed(chain.request());
-                        log.info("百炼响应收到 call_id={} status={} duration_ms={}", callId, response.code(),
+                        log.info("DeepSeek 响应收到 call_id={} status={} duration_ms={}", callId, response.code(),
                                 (System.nanoTime() - start) / 1_000_000);
                         return response;
                     } catch (IOException error) {
-                        log.warn("百炼请求失败 call_id={} duration_ms={} type={}", callId,
+                        log.warn("DeepSeek 请求失败 call_id={} duration_ms={} type={}", callId,
                                 (System.nanoTime() - start) / 1_000_000, error.getClass().getSimpleName());
                         throw error;
                     }
@@ -71,8 +71,15 @@ public class AliApiClient {
                 .build();
     }
 
+    /** 文本接口使用 /v1/chat/completions；视觉接口沿用 DeepSeek 官方 /chat/completions。 */
+    private String chatUrl(boolean text) {
+        String base = baseUrl.replaceAll("/+$", "");
+        if (text && !base.endsWith("/v1")) base += "/v1";
+        return base + "/chat/completions";
+    }
+
     /**
-     * 调用阿里云通义千问视觉模型（兼容OpenAI格式）
+     * 调用 DeepSeek 视觉模型（兼容 OpenAI 格式）
      *
      * <p>把试卷图与答题卡图按传入顺序拼进同一条 user 消息（先试卷后答题卡），提示词原样透传，
      * temperature 固定 0.1、max_tokens 固定 4096，属于识别场景的稳定取值，不要随意调整。</p>
@@ -135,7 +142,7 @@ public class AliApiClient {
         requestBody.set("max_tokens", 4096);
 
         Request request = new Request.Builder()
-                .url(baseUrl + "/chat/completions")
+                .url(chatUrl(false))
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .addHeader("Content-Type", "application/json")
                 .post(RequestBody.create(requestBody.toString(), MediaType.parse("application/json")))
@@ -145,7 +152,7 @@ public class AliApiClient {
         try (Response response = client.newCall(request).execute()) {
             String responseBody = response.body() != null ? response.body().string() : "";
             if (!response.isSuccessful()) {
-                throw new IllegalStateException("百炼视觉接口返回 HTTP " + response.code());
+                throw new IllegalStateException("DeepSeek 视觉接口返回 HTTP " + response.code());
             }
             result = new JSONObject(responseBody);
             JSONArray choices = result.getJSONArray("choices");
@@ -153,8 +160,8 @@ public class AliApiClient {
                     .getJSONObject("message")
                     .getStr("content");
         } catch (IOException e) {
-            log.error("阿里云视觉API网络异常", e);
-            throw new RuntimeException("Aliyun Vision API call failed", e);
+            log.error("DeepSeek 视觉 API 网络异常", e);
+            throw new RuntimeException("DeepSeek Vision API call failed", e);
         } finally {
             costs.call(model, result);
         }
@@ -195,7 +202,7 @@ public class AliApiClient {
         payload.set("temperature", 0.2);
         payload.set("max_tokens", maxTokens);
         Request request = new Request.Builder()
-                .url(baseUrl + "/chat/completions")
+                .url(chatUrl(true))
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .post(RequestBody.create(payload.toString(), MediaType.parse("application/json")))
                 .build();
@@ -204,19 +211,19 @@ public class AliApiClient {
         JSONObject result = null;
         try (Response response = call.execute()) {
             if (!response.isSuccessful() || response.body() == null) {
-                throw new IllegalStateException("学习计划模型响应异常，HTTP " + response.code());
+                throw new IllegalStateException("DeepSeek 模型响应异常，HTTP " + response.code());
             }
             result = new JSONObject(response.body().string());
             return result.getJSONArray("choices").getJSONObject(0)
                     .getJSONObject("message").getStr("content");
         } catch (IOException e) {
-            throw new IllegalStateException("学习计划模型网络请求失败", e);
+            throw new IllegalStateException("DeepSeek 模型网络请求失败", e);
         } finally {
             costs.call(model, result);
         }
     }
 
-    // 构造图片部分（阿里云支持 image_url 和 base64）
+    // 构造图片部分（DeepSeek 支持 image_url 和 base64）
     /**
      * 把 base64 图片包装成 OpenAI 兼容的 image_url 片段；已带 data: 前缀的原文返回，
      * 否则按 image/jpeg 补全 MIME，因此非 JPEG 内容需要调用方自行传入完整 data URI。

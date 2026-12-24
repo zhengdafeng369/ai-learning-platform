@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from app.service.ocr.aliyun_vision.helpers import apply_answer_card
+from app.service.ocr.answer_matching import apply_answer_card
 from app.service.ocr.answer_card_layout import spatial_card_text
 
 

@@ -22,7 +22,8 @@
 """
 import re
 
-from app.service.ocr.aliyun_vision.parser import _strip_options_from_stem
+from app.service.ocr.question_text import _strip_options_from_stem
+from app.service.ocr.question_matching import check_number_format
 from app.core.logger import logger
 
 # ==========================================================================
@@ -220,7 +221,7 @@ def _merge_into_current(current: dict, q: dict, content: str):
 # ==========================================================================
 
 def normalize_questions(raw_questions: list) -> list:
-    """对阿里云切题结果做归一化。
+    """对切题结果做归一化。
 
     处理步骤：
       1. 丢大题标题（二、填空题…）
@@ -248,7 +249,9 @@ def normalize_questions(raw_questions: list) -> list:
             # Seed 切题可能漏标题号（number 为空串），用列表序号兜底，避免 int('') 崩溃
             raw_num = str(question.get("number") or "").strip()
             number = int(raw_num) if raw_num.isdecimal() else idx
-            result.append(dict(question, number=number))
+            source = "printed" if raw_num.isdecimal() else "inferred"
+            result.append(dict(question, number=number, number_source=source))
+        check_number_format(result)
         return result
 
     merged = []  # 最终结果
@@ -386,7 +389,14 @@ def normalize_questions(raw_questions: list) -> list:
         page_idx = q.get("page_index", 0) or 0
         q["number"] = i
         q["global_id"] = "p%d_q%d" % (page_idx, i)
+        if q.get("number_adjusted"):
+            q["number_source"] = "adjusted"
+        elif q.get("raw_no") or q.get("original_number"):
+            q.setdefault("number_source", "printed")
+        else:
+            q["number_source"] = "inferred"
 
+    check_number_format(merged)
     logger.info("🧹 切题归一化: %d → %d 题（合并小问/丢弃标题、图注与碎片后）",
                 len(raw_questions), len(merged))
     return merged

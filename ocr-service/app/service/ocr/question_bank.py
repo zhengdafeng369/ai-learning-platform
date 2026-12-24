@@ -57,7 +57,7 @@ def ensure_table(db) -> None:
 # 题干归一化与指纹
 # ============================================================================
 def question_hash(question: Dict[str, Any], subject: str) -> str:
-    from app.service.ocr.choice_answers import CHOICE_TYPES
+    from app.service.ocr.choice_answers import CHOICE_TYPES, normalize_question_type
     from app.service.ocr.scoring import incomplete_subquestions
     from app.service.ocr.task.reference_completion import printed_material_pending
     from app.service.ocr.subject_rules import canonical_subject
@@ -67,7 +67,8 @@ def question_hash(question: Dict[str, Any], subject: str) -> str:
         return unicodedata.normalize("NFC", str(value or "").strip().replace("\r\n", "\n"))
 
     stem = normalize(question.get("content"))
-    kind = normalize(question.get("type"))
+    # 先统一题型词表，避免「选择」与「选择题」算出两个不同指纹
+    kind = normalize_question_type(question.get("type"))
     if (len(stem) < 10 or not kind or kind == "未知" or question.get("review_reason")
             or printed_material_pending(question) or incomplete_subquestions(stem)
             or needs_same_page(question) or question.get("figure_description")
@@ -77,8 +78,8 @@ def question_hash(question: Dict[str, Any], subject: str) -> str:
                for option in (question.get("options") or [])]
     if kind in CHOICE_TYPES and (len(options) < 2 or any(not all(option) for option in options)):
         return ""
-    payload = ["verified-public-paper-v1", canonical_subject(subject), kind, stem, options]
-    # 保留现有 CHAR(40) 列，旧指纹的记录不会命中新键。
+    payload = ["verified-public-paper-v2", canonical_subject(subject), kind, stem, options]
+    # 保留现有 CHAR(40) 列；v2 起题型先规范化，旧指纹记录不会命中新键但不报错。
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()[:40]
 
 

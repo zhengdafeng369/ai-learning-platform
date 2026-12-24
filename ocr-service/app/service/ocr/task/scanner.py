@@ -103,7 +103,7 @@ class TaskScanner:
                 total += cleanup_old_files(directory, days=days)
             except Exception as e:
                 logger.warning("清理 %s 失败: %s", directory, e)
-        crops_root = Path(config.alibaba_cloud.OCR_CROP_DIR)
+        crops_root = Path(config.ocr.OCR_CROP_DIR)
         if crops_root.is_dir():
             for subdir in crops_root.iterdir():
                 if subdir.is_symlink() or not subdir.is_dir():

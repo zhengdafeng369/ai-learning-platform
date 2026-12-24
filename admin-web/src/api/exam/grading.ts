@@ -1,8 +1,31 @@
 import request from '@/utils/request'
 // ============ 类型定义 ============
 
+export interface QuestionMatching {
+    number?: { key?: string; source?: string; trusted?: boolean }
+    type?: {
+        value?: string
+        recognized?: string
+        compat?: string
+        source?: string
+        model_confidence?: number
+        model_reason?: string
+    }
+    reference?: {
+        source?: string
+        matched_by?: string
+        content_match?: boolean | null
+        option_match?: boolean | null
+        stem_similarity?: number
+    }
+    decision?: { outcome?: string; review_reason?: string | null; grading_route?: string }
+}
+
 export interface QuestionDetail {
     ocrDiagnostic?: string
+    matchOutcome?: string
+    reviewReasonCode?: string
+    matching?: QuestionMatching
     gradingIssues?: { step: string; reason: string }[]
     questionNo: string
     cropQuestionId?: string
@@ -12,7 +35,7 @@ export interface QuestionDetail {
     recognitionVersion?: number
     recognitionAttempts?: number
     recognitionPending?: boolean
-    recognitionOutcome?: 'baidu_updated' | 'qwen_updated' | 'retake_photo' | 'undetermined'
+    recognitionOutcome?: 'volcengine_updated' | 'retake_photo' | 'undetermined'
     gradeStatus?: string
     feedback?: string
     solutionSteps?: string[]
@@ -32,6 +55,24 @@ export interface QuestionDetail {
     cognitiveComplexity?: 1 | 2 | 3 | '1' | '2' | '3' | null
     errorType: string
     errorReason: string
+}
+
+export interface MatchingStats {
+    days: number
+    total: number
+    matched: number
+    matchedTypeOverridden: number
+    matchedNumberInferred: number
+    needsReview: number
+    unmatched: number
+    numberShiftCandidates: number
+    typeConflicts: number
+    modelFallback: number
+    matchedByNumber: number
+    matchedByContent: number
+    reviewReasons: Record<string, number>
+    typeSources: Record<string, number>
+    numberSources: Record<string, number>
 }
 
 export interface ExamResultDetail {
@@ -67,6 +108,15 @@ export function practiceResult(practiceId: string) {
     })
 }
 
+/** 查询题号/题型匹配统计（平台管理员、机构管理员可用） */
+export function practiceMatchingStats(days = 30) {
+    return request({
+        url: '/api/practice/matching-stats',
+        method: 'get',
+        params: { days }
+    })
+}
+
 export function practiceRerun(practiceId: string, questionId?: string) {
     return request({ url: `/api/practice/${practiceId}/rerun`, method: 'post', data: { questionId } })
 }
@@ -85,7 +135,7 @@ export function manualGradingPage(practiceId: string, imageId: string, signal?: 
     return request<unknown, Blob>({ url: `/api/practice/${practiceId}/manual-grading/pages/${imageId}`, responseType: 'blob', signal })
 }
 
-export interface WebQuestionReview {
+export interface ContentEdit {
     questionNo: number
     stem: string
     type: string
@@ -97,7 +147,7 @@ export interface WebQuestionReview {
 }
 
 export function submitManualGrading(practiceId: string, questionId: string,
-    data: { studentAnswer: string; score?: number; blank?: boolean; note: string; webReview?: WebQuestionReview; verdict?: 'correct' | 'wrong' | 'blank' | 'ungraded'; complexity?: number | null; feedback?: string; errorReason?: string }) {
+    data: { studentAnswer: string; score?: number; blank?: boolean; note: string; contentEdit?: ContentEdit; verdict?: 'correct' | 'wrong' | 'blank' | 'ungraded'; complexity?: number | null; feedback?: string; errorReason?: string }) {
     return request({ url: `/api/practice/${practiceId}/manual-grading/${questionId}`, method: 'post', data })
 }
 

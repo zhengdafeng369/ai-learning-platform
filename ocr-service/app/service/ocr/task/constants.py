@@ -11,16 +11,16 @@ PROCESSING_TIMEOUT_MINUTES = config.task.PROCESSING_TIMEOUT_MINUTES
 # ============================================================================
 # 学科映射（唯一来源在 config.ocr，此处保留原有名字供 pipeline 等导入）
 # ============================================================================
-# 需要检测图形的学科（阿里云 OCR 完整枚举值）
+# 需要检测图形的学科（完整学科编码）
 FIGURE_SUBJECTS = set(config.ocr.FIGURE_SUBJECTS)
 
 # 别名 / 中文 / 小写 → 完整学科编码
 MAP_SUBJECT = config.ocr.SUBJECT_ALIAS_MAP
 
-# 完整学科编码 → 阿里云短名
+# 完整学科编码 → 短名
 MAP_SUBJECT_SHORT = config.ocr.SUBJECT_SHORT_MAP
 
-# 标准学科编码 -> 中文名（阿里要求的标准格式，权威源）
+# 标准学科编码 -> 中文名
 SUBJECT_CN_NAME = {
     "PrimarySchool_Math": "小学数学", "PrimarySchool_Chinese": "小学语文", "PrimarySchool_English": "小学英语",
     "JHighSchool_Math": "初中数学", "SHighSchool_Math": "高中数学",
@@ -90,9 +90,9 @@ def tag_error_reason(reason: str, error_type: str = "", grade_status: str = "") 
 
 
 
-# 阿里云 OCR 接口要求的 Subject 枚举值（严格区分大小写，首字母必须大写）
+# 切题与入库使用的学科编码映射（严格区分大小写，首字母必须大写）
 # 由 MAP_SUBJECT + MAP_SUBJECT_SHORT 自动生成，避免重复维护
-def _build_aliyun_subject_map() -> dict:
+def _build_cut_subject_map() -> dict:
     m = {}
     for code, short in MAP_SUBJECT_SHORT.items():
         provider_code = code if code.startswith("PrimarySchool_") else short
@@ -104,4 +104,4 @@ def _build_aliyun_subject_map() -> dict:
     return m
 
 
-ALIYUN_SUBJECT_MAP = _build_aliyun_subject_map()
+CUT_SUBJECT_MAP = _build_cut_subject_map()

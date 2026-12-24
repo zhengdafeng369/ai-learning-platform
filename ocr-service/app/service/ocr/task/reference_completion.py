@@ -55,8 +55,8 @@ WIDTH = {codepoint: codepoint - 0xFEE0 for codepoint in range(0xFF01, 0xFF5F)}
 WIDTH.update(str.maketrans({"−": "-", "﹣": "-"}))
 QUESTION_START = re.compile(r"(?m)^\s*(\d{1,3})[.．、]\s*")
 OPTION = re.compile(r"(?m)(?:^|\s)([A-H])[.．、]\s*(.*?)(?=(?:\s[A-H][.．、])|\n|$)")
-PRINTED_MATERIAL_REVIEW = ("区域内图表", "阿里云首读", "原卷题号", "原卷跨页题号",
-                           "原卷中该题", "百度切题未", "印刷选项", "原卷题目跨页")
+PRINTED_MATERIAL_REVIEW = ("区域内图表", "原卷题号", "原卷跨页题号",
+                           "原卷中该题", "印刷选项", "原卷题目跨页")
 REFERENCE_DATA = Path(__file__).with_name("reference_data")
 BUILTIN_REFERENCE = json.loads((REFERENCE_DATA / "henan-2026-math.json").read_text(encoding="utf-8"))
 BUILTIN_LOCAL_REFERENCE = json.loads(

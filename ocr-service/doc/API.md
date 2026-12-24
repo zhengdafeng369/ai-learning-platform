@@ -11,14 +11,14 @@
 | `subject` | 必填 | 学科枚举，例如 `JHighSchool_Math`；完整枚举见 [路由](../app/api/routes/ocr_api.py) |
 | `paper_files` | 必填 | 试卷图片，每页重复传入该字段，依次排列 |
 | `answer_files` | 可选 | 答题卡图片，每页重复传入该字段 |
-| `engine` | 可选 | `baidu`（默认）、`aliyun`、`volcengine` 或 `local`。`volcengine` 使用 Seed 2.1 新链路。 |
+| `engine` | 可选 | 仅 `volcengine`（默认）。原卷使用火山试卷切题 API，独立答题卡使用火山 Seed 识别。 |
 
 生产环境调用必须传入 `X-API-Key`。单文件默认上限为 5 MB，请求体默认上限为 100 MB。服务也会累计分块请求实际读取的字节，超限统一返回 413。
 
 ```bash
 curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
   -F 'subject=JHighSchool_Math' \
-  -F 'engine=baidu' \
+  -F 'engine=volcengine' \
   -F 'paper_files=@sample-paper.jpg'
 ```
 
@@ -27,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 ```json
 {
   "success": true,
-  "engine": "baidu",
+  "engine": "volcengine",
   "subject": "JHighSchool_Math",
   "total_questions": 1,
   "question_summary": [{"number": "1", "type": "单选题", "is_correct": true}],
@@ -50,9 +50,9 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 
 切分规则：按「第X部分 / 第X节」分大题，阅读理解再按 A–D 篇拆分；正文中两侧带空格的题号（完形、语法填空、七选五）反向生成小问，题干取编号所在句子，材料放在大题上；七选五的 A–G 选项由整组共用。题号只接受当前大题范围内递增的编号，挡掉卷头说明、写作提示里的 `1．2．`。缺答案会标 `issue`，缺分值按 5 分兜底；卷头出现「每小题 N 分」时按该分值填充，写作题按「满分 N 分」。
 
-文字层只有水印（如 `{#{QQAB...=}#}`）或没有文字的图片型 PDF，会逐页渲染后跑本地 PaddleOCR 再切题：页数上限 20 页，150 dpi，单页约 30 秒，10 页实测约 5 分钟，因此调用方需把读超时放宽到 10 分钟。PDF 加密或超过 20 页会直接返回 400 并说明原因。
+文字层只有水印（如 `{#{QQAB...=}#}`）或没有文字的图片型 PDF，会逐页渲染后调用火山 Seed 读取全文再切题：页数上限 20 页，150 dpi。耗时和调用费用取决于实际模型与页数，因此调用方需把读超时放宽到 10 分钟。PDF 加密或超过 20 页会直接返回 400 并说明原因。
 
-失败返回 400：文件为空、文档无法解析、或未切出题目。未切出题目的常见原因是本地 OCR 也没识别出文字、Word 使用自动编号导致题号丢失，或题号不在正文/行首可识别位置；扫描件识别效果差时应改用拍照上传。服务会记录文本字数、大题数、小问数与行首样本，便于排查格式差异。
+失败返回 400：文件为空、文档无法解析、或未切出题目。未切出题目的常见原因是火山识别也没识别出文字、Word 使用自动编号导致题号丢失，或题号不在正文/行首可识别位置；扫描件识别效果差时应改用拍照上传。服务会记录文本字数、大题数、小问数与行首样本，便于排查格式差异。
 
 ## Java 异步练习接口
 
@@ -81,22 +81,20 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 | `GET /health/live` | 进程存活，返回 `{"status":"ok"}` |
 | `GET /health/ready`、`GET /health` | 检查数据库连接和 OCR 路由。未就绪返回 503。云服务商字段仅反映配置 |
 | `GET /api/ocr/health` | 返回 OCR 路由及环境配置的引擎 |
-| `GET /internal/ai-runtime/prices`、`POST /internal/ai-runtime/test/{operation}` | Java 管理端查询价格或发起 OCR 接口探测，额外传 `X-Runtime-Probe-Token` |
+| `POST /internal/ai-runtime/test/{operation}` | Java 管理端发起 OCR 接口探测，额外传 `X-Runtime-Probe-Token` |
 
 开启全局鉴权时，`/health` 在白名单中，`/health/live`、`/health/ready`、OCR 健康和内部诊断路径需要 `X-API-Key`。诊断令牌由 Java 和 Python 的 `AI_RUNTIME_PROBE_TOKEN` 配置，令牌校验失败返回 403。
 
-价格查询读取公开计价页面，不提交识别请求。只有主动发起接口探测才会发送合成测试图，可能产生 OCR 调用费用。
+只有主动发起接口探测才会发送合成测试图，可能产生 OCR 调用费用。内部 `POST /internal/ai-runtime/test/route_volcengine` 用合成卷验证火山切题接口，沿用 `X-Runtime-Probe-Token` 鉴权及 `available`、`checkedAt`、`message` 字段；只调用火山切题接口并校验返回题干文本，不执行 Seed 识别与答题卡探测。其他操作编号返回 404。
 
-内部 `POST /internal/ai-runtime/test/route_baidu`、`route_aliyun`、`route_volcengine` 用合成卷验证对应识别链路，沿用 `X-Runtime-Probe-Token` 鉴权及 `available`、`checkedAt`、`message` 字段；其中 `route_volcengine` 只调用火山切题接口并校验返回题干文本，不执行 Seed 识别与答题卡探测。旧单项云接口仍可用于诊断。
-
-`POST /api/practice/{practiceId}/manual-grading/{questionId}` 接受原有人工判分字段，以及可选 `webReview`，其中包含 `questionNo`、`stem`、`type`、`options`、`standardAnswer`、`solutionSteps`、`knowledgePoints`、`maximum`。权限和待复核状态校验沿用人工判分。选择题验证选项内容、字母、作答与分值一致。通过后保存解析和题库索引，并追加 `qwen_web_review` 记录。
+`POST /api/practice/{practiceId}/manual-grading/{questionId}` 接受原有人工判分字段，以及可选 `contentEdit`，其中包含 `questionNo`、`stem`、`type`、`options`、`standardAnswer`、`solutionSteps`、`knowledgePoints`、`maximum`。权限和待复核状态校验沿用人工判分。选择题验证选项内容、字母、作答与分值一致。通过后保存解析和题库索引，并追加 `manual_review` 记录。
 
 
 ## 识别反馈
 
 批改结果中的逐题字段包含 `recognitionAvailable`、`recognitionVersion`、`recognitionAttempts`、`recognitionPending` 和 `recognitionOutcome`。允许管理该练习的用户可向 `POST /api/practice/{practiceId}/question/{questionId}/recognition-feedback` 发送 `{"version":1}`，其中版本取自最新结果。重复版本、正在处理或已达到三次的请求不增加次数。提交后可轮询批改结果。反馈排队及处理期间仍返回已有逐题结果，待重识别题得分保持空值。
 
-结果值包括 `baidu_updated`、`retake_photo` 和 `undetermined`。历史记录仍可能包含 `qwen_updated`。识别更新表示已核对题目，最终是否能判分以逐题状态和得分为准。
+结果值包括 `volcengine_updated`、`retake_photo` 和 `undetermined`（历史记录保留原值）。识别更新表示已核对题目，最终是否能判分以逐题状态和得分为准。
 
 批改记录和详情仅向超级管理员返回可选 `onlineReference`（`found`、`url`）。`found=true` 表示读取了公开来源并核验为同版。没有批改来源记录时省略字段。
 
@@ -104,9 +102,7 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 
 整卷在多数题干缺失且没有可信作答时会保存为逐题 `ungraded`。超级管理员按原有 `gradingIssues` 查看实际缺失的材料和识别原因。
 
-OCR 主路线失败或缺少可靠识别材料时，后台通过本机已登录的千问网页版兜底。批改结果继续使用原有字段，识别来源保留在后台诊断中。无法核验的页面继续按原有失败规则处理。
-
-网页版缺少依赖、浏览器未连接、网页需登录或返回无法核验时，诊断记录具体环节。若因此无法生成批改结果，`errorMsg` 记录失败原因。重跑已有结果的练习时保留旧结果。
+OCR 链路只使用火山引擎。原卷切题或 Seed 识别失败时不再调用其他 OCR 供应商兜底，仍失败的页面记入 `failed_pages` 并按原有失败规则处理。批改结果继续使用原有字段，识别来源保留在后台诊断中。重跑已有结果的练习时保留旧结果。
 
 小学试卷使用 `PrimarySchool_Chinese`、`PrimarySchool_Math` 或 `PrimarySchool_English` 作为 `subject`。Java 上传接口和 Python OCR 接口使用相同编码。
 
@@ -166,10 +162,10 @@ Java 批改详情的 `canManualGrade` 按超级管理员或显式授权角色计
 
 批改记录的状态值沿用既有接口。整卷有待判题或失败页时，部分完成的记录通过 `errorMsg` 返回汇总说明，详情仍读取各题 `gradeStatus`。确认空白记录为 `blank`，识别不确定记录为 `ungraded`。
 
-内部路线探测同样支持 `POST /internal/ai-runtime/test/route_aliyun`。单接口探测和路线探测使用不同操作编号。
+内部路线探测只支持 `POST /internal/ai-runtime/test/route_volcengine`。不提供其他供应商的单项探测。
 
-批改记录列表将已知的识别服务授权到期、千问网页版兜底连接失败、千问网页版兜底未返回题干和整卷待核转换为可操作的 `errorMsg`。未归类的故障提示联系管理员核查，原始异常仍留在后端诊断记录。整卷待核时可以通过详情查看逐题结果。
+批改记录列表将已知的识别失败和整卷待核转换为可操作的 `errorMsg`。未归类的故障提示联系管理员核查，原始异常仍留在后端诊断记录。整卷待核时可以通过详情查看逐题结果。
 
-整卷逐题结果均待核且DeepSeek 和千问网页版作答补读失败时，记录返回对应的可操作提示。
+整卷逐题结果均待核时，记录返回对应的可操作提示。
 
 智能批改返回逐题对错、未作答和待核状态，兼容字段 `studentScore` 与 `obtainScore` 在该流程的记录和详情中返回空值。原卷满分、题面分值仍用于试卷资料和完整性核对。

@@ -5,7 +5,8 @@ import json
 from sqlalchemy import text
 
 from app.core.logger import logger
-from app.service.ocr.recognition_fallback import read_card_with_fallback, read_question_with_fallback
+from app.service.ocr.deepseek_correction_service import DeepSeekCorrectionService
+from app.service.ocr.volcano_reading import read_card_volcano, read_question_volcano
 from app.service.ocr.ocr_service import OCRService
 from app.service.ocr.runtime_settings import RuntimeSettings
 from app.service.ocr.subject_rules import canonical_subject
@@ -26,7 +27,7 @@ def photo_outcome(image):
 
 
 def _match_feedback_card(source_numbers, question_id, card_reads):
-    from app.service.ocr.aliyun_vision.helpers import match_answers
+    from app.service.ocr.answer_matching import match_answers
 
     paper_questions = [{"number": str(row.question_no),
                         "page_qualified_number": row.question_no is not None and int(row.question_no) >= 1000}
@@ -70,7 +71,7 @@ def process_feedback(db, practice, collector):
     subject = canonical_subject(practice.subject)
     outcome, reason, recognized, crop_path = "undetermined", "系统仍无法可靠确认，得分待定", None, None
     attempt = job.attempts
-    route = "baidu" if attempt < 3 else None
+    route = "volcengine" if attempt < 3 else None
 
     if attempt >= 3:
         outcome = photo_outcome(image)
@@ -78,11 +79,11 @@ def process_feedback(db, practice, collector):
             reason = f"第 {job.page_no} 页照片清晰度或对比度不足，请重传该页"
     elif image is not None:
         try:
-            recognized = read_question_with_fallback(image, job.question_no, not has_card,
-                                                    collector, OCRService, job.page_no - 1, subject)
+            recognized = read_question_volcano(image, job.question_no, not has_card,
+                                               collector, OCRService, job.page_no - 1, subject)
             crop_path = recognized["crop_path"]
             reason = "题目已重识别，缺少可靠的判分依据，得分待定"
-            outcome = "qwen_updated" if recognized.get("recognition_source") == "qwen" else f"{route}_updated"
+            outcome = f"{route}_updated"
         except Exception as error:
             logger.warning("识别反馈未获可用结果，practice=%s question=%s route=%s error=%s",
                            practice.id, job.question_no, route, type(error).__name__)
@@ -104,7 +105,7 @@ def process_feedback(db, practice, collector):
                     pixels, _ = OCRService._safe_imread(path)
                     if pixels is None:
                         raise ValueError("答题卡无法读取")
-                    card_text = read_card_with_fallback("baidu", pixels, OCRService, collector)
+                    card_text = read_card_volcano(pixels, OCRService, collector)
                 except Exception as error:
                     card_text = ""
                     logger.warning("识别反馈的答题卡第%d页失败，practice=%s question=%s error=%s",
@@ -127,14 +128,23 @@ def process_feedback(db, practice, collector):
         matches, fingerprints = match_questions(db, practice, [question], subject, paper_hash, find_paper(db, practice, paper_hash))
         if not matches:
             from .assignment_reference import apply_assignment_reference
-            apply_assignment_reference(db, practice.id, [question])
-        if not has_card:
-            result = dict(recognized["provider_grade"])
-            if result["grade_status"] == "blank" and answer.strip():
-                result.update(grade_status="ungraded", error_reason="百度判空白与实际作答冲突")
+            apply_assignment_reference(db, practice.id, [question], allow_model_fallback=True, subject=subject)
+        from app.service.ocr.question_matching import finalize_question_matching
+        finalize_question_matching([question], allow_model_fallback=True, subject=subject)
+        grade_question = {**question, "crop_path": crop_path}
+        if question.get("review_reason"):
+            graded = {
+                "standard_answer": question.get("published_answer") or "",
+                "grade_status": "ungraded",
+                "error_reason": question["review_reason"],
+            }
+            reason = question["review_reason"]
         else:
-            result.update(grade_status="ungraded", error_reason=(
-                "独立答题卡作答不能与百度卷面判分对齐" if answer else reason))
+            graded = DeepSeekCorrectionService(collector).correct_question(grade_question, subject)
+        result = {**result, **graded}
+        result.setdefault("grade_status", "ungraded")
+        if result["grade_status"] != "ungraded" and not answer.strip():
+            result.update(grade_status="ungraded", error_reason=reason)
 
     # A superseded or already completed worker must not write any grade.
     lock_active_claim(db, practice)

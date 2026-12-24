@@ -7,7 +7,7 @@
 | 文件 | 覆盖内容 | 主要接口 |
 | --- | --- | --- |
 | [auth.md](auth.md) | 认证方式落地、账号资料、密码安全 | `/api/auth/login`、`/api/auth/register`、`/api/auth/logout`、`/api/auth/resetPassword/{userId}`、`/api/auth/updateAvatar/{userId}`、`/api/auth/updateUserInfo/{userId}`、`/api/user/profile` |
-| [practice.md](practice.md) | 练习上传与重跑、批改详情、人工判分与教师复核、识别反馈、题库与错题、百度 OCR 上线配置 | `/api/practice/upload`、`/api/practice/{id}/rerun`、`/api/practice/result/{practiceId}`、`/api/practice/{practiceId}/manual-grading/{questionId}`、`/api/practice/question-bank/*` |
+| [practice.md](practice.md) | 练习上传与重跑、批改详情、人工判分与教师复核、识别反馈、题库与错题、火山引擎 OCR 上线配置 | `/api/practice/upload`、`/api/practice/{id}/rerun`、`/api/practice/result/{practiceId}`、`/api/practice/{practiceId}/manual-grading/{questionId}`、`/api/practice/question-bank/*` |
 | [report.md](report.md) | 每周学情、班级试卷报告、家长报告分享与 PDF 导出、家长报告回执 | `/api/practice/weekly-study`、`/api/practice/report-share`、`/api/public/report/{token}`、`/api/public/report/followup` |
 | [tenant.md](tenant.md) | 机构容量与用量、到期后的历史访问、科目开放与权限开关、平台收费与套餐、机构与学生批量管理、注册来源 | `/api/saas/tenant/page`、`/api/billing/me`、`/api/practice/open-subjects`、`/api/billing/platform-defaults` |
 | [collab.md](collab.md) | 独立教师邀请与名册、协作关系的解除与退出 | `/api/independent-teacher-invites/roster`、`/api/independent-teacher-invites/teachers` |

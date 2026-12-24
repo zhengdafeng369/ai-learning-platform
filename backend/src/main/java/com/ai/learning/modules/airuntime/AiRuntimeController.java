@@ -32,11 +32,10 @@ import java.util.Set;
  * AI 运行配置管理（仅平台超级管理员可访问，路径前缀 /api/saas/ai-runtime）。
  *
  * <p>管理三件事：① 开放式学科白名单（决定哪些「学段+学科」可上传批改）；
- * ② 短信开关；③ OCR 链路（百度/阿里云/火山）与诊断。配置落 t_ai_runtime_settings 单行记录，
+ * ② 短信开关；③ OCR 链路诊断（仅火山引擎）。配置落 t_ai_runtime_settings 单行记录，
  * 用 {@code revision} 做乐观锁：客户端提交的 revision 与库中不一致时返回 409，避免多人覆盖。</p>
  *
- * <p>切换 OCR 链路前必须先通过目标链路的连通性测试（{@code t_ai_provider_probe} 中
- * {@code route_xxx} 的记录需在 10 分钟内且 available），否则返回 412；
+ * <p>OCR 链路固定为火山引擎，不再提供其他供应商切换；管理端仍可主动触发火山切题连通性探测。
  * 诊断调用会带 Java 端 traceId 与令牌访问 OCR 服务，日志只记 route/status/耗时，不打印令牌。</p>
  */
 @lombok.extern.slf4j.Slf4j
@@ -44,12 +43,8 @@ import java.util.Set;
 @RequestMapping("/api/saas/ai-runtime")
 @RequiredArgsConstructor
 public class AiRuntimeController {
-    private static final Set<String> OCR_ROUTES = Set.of("baidu", "aliyun", "volcengine");
-    private static final Duration SWITCH_PROBE_TTL = Duration.ofMinutes(10);
-    private static final Set<String> OPERATIONS = Set.of(
-            "RecognizeEduPaperStructed", "RecognizeEduPaperCut", "RecognizeAdvanced",
-            "paper_cut_edu", "doc_analysis", "accurate", "handwriting", "dashscope_vision",
-            "route_baidu", "route_aliyun", "route_volcengine", "route_dashscope");
+    private static final String VOLCENGINE = "volcengine";
+    private static final Set<String> OPERATIONS = Set.of("route_volcengine");
     private final com.ai.learning.modules.practice.SubjectAvailability subjects;
 
     public record SubjectSwitch(String subject, boolean enabled) {}
@@ -128,15 +123,12 @@ public class AiRuntimeController {
     @Value("${AI_RUNTIME_WORKER_API_KEY:}")
     private String workerApiKey;
 
-    public record Settings(String paperProvider, String handwritingProvider, String figureMode,
-                           Boolean answerMatchAi, Boolean visionFallback, Boolean baiduAnchorFallback,
-                           Boolean baiduHandwritingCheck, Long revision, LocalDateTime updatedAt) {}
+    public record Settings(String paperProvider, Boolean answerMatchAi, Long revision, LocalDateTime updatedAt) {}
 
     /**
      * 读取 AI 运行配置单行记录（OCR 链路、答案匹配开关、revision 与更新时间）。
      * <p>
-     * 仅平台超级管理员可调用；只读，不写库。paperProvider/handwritingProvider/figureMode 目前同源，
-     * 由 paper_provider 一支推出。
+     * 仅平台超级管理员可调用；只读，不写库。paperProvider 固定返回 volcengine。
      *
      * @return 当前配置，含用于乐观锁的 revision
      * @throws ResponseStatusException 非超级管理员返回 403
@@ -150,21 +142,21 @@ public class AiRuntimeController {
     /**
      * 保存 AI 运行配置，用 revision 做乐观锁。
      * <p>
-     * 仅平台超级管理员可调用。副作用：写库更新 t_ai_runtime_settings 单行记录并将 revision 加 1，
-     * 切换 OCR 链路后立即影响后续批改。
+     * 仅平台超级管理员可调用。副作用：写库更新 t_ai_runtime_settings 单行记录并将 revision 加 1。
+     * OCR 链路固定为火山引擎，旧库中遗留的 paper_provider 值会在此处被归一到 volcengine。
      *
-     * @param settings 目标配置，paperProvider 必须是 baidu/aliyun/volcengine，answerMatchAi 与 revision 不可为空
+     * @param settings 目标配置，paperProvider 必须是 volcengine，answerMatchAi 与 revision 不可为空
      * @return 保存后的配置（revision 已递增）
      * @throws ResponseStatusException 非超级管理员返回 403；参数缺失或链路非法返回 400；
      *                                 revision 与库中不一致（含并发被抢先）返回 409；
-     *                                 切换链路但 10 分钟内没有可用探测记录返回 412
+     *                                 非火山引擎链路返回 400
      */
     @PutMapping
     @Transactional
     public Result<Settings> update(@RequestBody Settings settings) {
         long user = requirePlatformAdmin();
         String route = settings.paperProvider();
-        if (route == null || !OCR_ROUTES.contains(route) || settings.answerMatchAi() == null
+        if (!VOLCENGINE.equals(route) || settings.answerMatchAi() == null
                 || settings.revision() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "OCR 链路配置无效");
         }
@@ -172,35 +164,17 @@ public class AiRuntimeController {
         if (!current.revision().equals(settings.revision())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "配置已更新，请重新加载后保存");
         }
-        if (!route.equals(current.paperProvider())) {
-            requireRecentRouteProbe(route);
-        }
         int changed = db.update("""
-                UPDATE t_ai_runtime_settings SET paper_provider=?, handwriting_provider=?, figure_mode=?,
-                    answer_match_ai=?, vision_fallback=FALSE, baidu_anchor_fallback=FALSE, baidu_handwriting_check=FALSE,
+                UPDATE t_ai_runtime_settings SET paper_provider='volcengine',
+                    handwriting_provider='volcengine', figure_mode='volcengine',
+                    answer_match_ai=?, vision_fallback=FALSE,
                     revision=revision+1, updated_by=?, updated_at=CURRENT_TIMESTAMP
                 WHERE id=1 AND revision=?
-                """, route, route, route, settings.answerMatchAi(), user, settings.revision());
+                """, settings.answerMatchAi(), user, settings.revision());
         if (changed != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "配置已更新，请重新加载后保存");
         }
         return Result.success(read());
-    }
-
-    /**
-     * 读取 OCR 服务的价格目录，用于成本核算。
-     * <p>
-     * 仅平台超级管理员可调用；会向 OCR 服务发起一次外部 GET 请求（不带令牌访问业务接口），
-     * 不写库、不计入探测记录。
-     *
-     * @return OCR 服务返回的价格 JSON
-     * @throws ResponseStatusException 非超级管理员返回 403；未配置诊断令牌返回 503；
-     *                                 上游拒绝鉴权、非 200 或不可达返回 502
-     */
-    @GetMapping("/prices")
-    public Result<JsonNode> prices() {
-        requirePlatformAdmin();
-        return Result.success(diagnostics("/prices", false));
     }
 
     public record Probe(String operation, boolean available, Instant checkedAt, Integer elapsedMs, String message) {}
@@ -218,7 +192,7 @@ public class AiRuntimeController {
         requirePlatformAdmin();
         return Result.success(db.query("""
                 SELECT operation, available, checked_at, elapsed_ms, message
-                FROM t_ai_provider_probe ORDER BY operation
+                FROM t_ai_provider_probe WHERE operation='route_volcengine' ORDER BY operation
                 """, (rs, n) -> new Probe(rs.getString(1), rs.getBoolean(2),
                 rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getObject(4, Integer.class), rs.getString(5))));
     }
@@ -265,18 +239,6 @@ public class AiRuntimeController {
                     checked_at=GREATEST(VALUES(checked_at),checked_at)
                 """, operation, probe.available(), LocalDateTime.ofInstant(probe.checkedAt(), ZoneOffset.UTC), probe.elapsedMs(), message);
         return Result.success(probe);
-    }
-
-    private void requireRecentRouteProbe(String route) {
-        LocalDateTime earliest = LocalDateTime.ofInstant(Instant.now().minus(SWITCH_PROBE_TTL), ZoneOffset.UTC);
-        Boolean passed = db.query("""
-                SELECT available AND checked_at>=? AND checked_at<=? FROM t_ai_provider_probe
-                WHERE operation=? FOR UPDATE
-                """, rs -> rs.next() && rs.getBoolean(1), earliest,
-                LocalDateTime.ofInstant(Instant.now(), ZoneOffset.UTC), "route_" + route);
-        if (!Boolean.TRUE.equals(passed)) {
-            throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED, "请先通过目标 OCR 链路测试（有效期 10 分钟）");
-        }
     }
 
     private void notifyDiagnosticFailure() {
@@ -342,16 +304,11 @@ public class AiRuntimeController {
 
     private Settings read() {
         return db.queryForObject("""
-                SELECT paper_provider, answer_match_ai, revision, updated_at
+                SELECT answer_match_ai, revision, updated_at
                 FROM t_ai_runtime_settings WHERE id=1
                 """, (rs, row) -> {
-            String route = switch (rs.getString("paper_provider")) {
-                case "aliyun" -> "aliyun";
-                case "volcengine" -> "volcengine";
-                default -> "baidu";
-            };
-            return new Settings(route, route, route, rs.getBoolean("answer_match_ai"),
-                    false, false, false, rs.getLong("revision"), rs.getObject("updated_at", LocalDateTime.class));
+            return new Settings(VOLCENGINE, rs.getBoolean("answer_match_ai"),
+                    rs.getLong("revision"), rs.getObject("updated_at", LocalDateTime.class));
         });
     }
 

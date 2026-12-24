@@ -2,7 +2,7 @@
 
 用途：教师「布置作业」时上传试卷文件，系统抽文本并按题号切分成题目，
 由教师在校对弹层里补齐答案与分值后再发布。优先用文档文字层，不做大模型调用；
-文字层只有水印的图片型 PDF 会逐页跑本地 PaddleOCR 兜底（见 _ocr_pdf_text）。
+    文字层只有水印的图片型 PDF 会逐页调用火山 Seed 识别（见 _ocr_pdf_text）。
 
 局限：公式与图片在 DOCX 抽取阶段会变成占位符 `�`，需要教师在校对时人工补齐。
 """
@@ -46,7 +46,7 @@ def _split_inline_options(line: str) -> list[str]:
 # 图片型 PDF 常只带一行水印文字（如学科网的 {#{QQAB...=}#}），不能当作可用文本。
 WATERMARK = re.compile(r"^[{\[\(#][A-Za-z0-9+/=_\-{}#]{16,}[}\]\)#]$")
 
-# 图片型 PDF 的本地 OCR 兜底：PaddleOCR 单页约 15 秒，页数上限用于兜住耗时。
+    # 图片型 PDF 的火山 Seed 兜底：限制页数，避免一次解析过慢和费用失控。
 MAX_OCR_PAGES = 20
 OCR_DPI = 150
 OCR_PAGE_TIMEOUT = 300
@@ -65,7 +65,7 @@ def _meaningful_lines(text: str) -> list[str]:
 
 
 def _pdf_page_images(body: bytes) -> list[bytes]:
-    """把 PDF 每页渲染成 PNG，供本地 OCR 识别；页数与加密状态在这里校验。"""
+    """把 PDF 每页渲染成 PNG，供火山 Seed 识别；页数与加密状态在这里校验。"""
     import fitz
 
     with fitz.open(stream=body, filetype="pdf") as doc:
@@ -79,35 +79,29 @@ def _pdf_page_images(body: bytes) -> list[bytes]:
 
 
 def _ocr_page_text(image: bytes, index: int, total: int) -> str:
-    """用独立子进程跑本地 PaddleOCR 提取单页文字，避免原生崩溃拖垮服务。"""
-    import json
-    import subprocess
-    import sys
-    import tempfile
-    from pathlib import Path
+    """用火山 Seed 读取图片型 PDF 的单页文字。"""
+    from app.service.ocr.volcengine_seed import recognize
 
-    project_root = Path(__file__).resolve().parents[3]
-    with tempfile.TemporaryDirectory(prefix="paper-ocr-") as tmp:
-        image_path = Path(tmp) / "page.png"
-        image_path.write_bytes(image)
-        out_path = Path(tmp) / "result.json"
-        proc = subprocess.run(
-            [sys.executable, "-m", "app.service.ocr.local_worker", str(image_path), str(out_path), "0"],
-            cwd=str(project_root), capture_output=True, timeout=OCR_PAGE_TIMEOUT,
+    try:
+        result = recognize(
+            image,
+            "逐字识别这一页试卷的全部印刷文字，保留题号、选项和分行；不要解题或补写。"
+            '严格只返回 JSON：{"text":"逐行原文"}。',
         )
-        if proc.returncode != 0 or not out_path.exists():
-            logger.warning("图片型试卷第 %d/%d 页本地 OCR 失败 returncode=%s", index, total, proc.returncode)
-            return ""
-        return (json.loads(out_path.read_text("utf-8")).get("text") or "").strip()
+        text = result.get("text") if isinstance(result, dict) else ""
+        return (text or "").strip() if isinstance(text, str) else ""
+    except Exception as error:
+        logger.warning("图片型试卷第 %d/%d 页火山识别失败 error=%s", index, total, type(error).__name__)
+        return ""
 
 
 def _ocr_pdf_text(body: bytes) -> str:
-    """对没有文字层的 PDF 逐页本地 OCR，返回按页拼接的文本。"""
+    """对没有文字层的 PDF 逐页调用火山 Seed，返回按页拼接的文本。"""
     images = _pdf_page_images(body)
     texts = []
     for index, image in enumerate(images, 1):
         text = _ocr_page_text(image, index, len(images))
-        logger.info("图片型试卷本地 OCR 第 %d/%d 页，识别 %d 字", index, len(images), len(text))
+        logger.info("图片型试卷火山识别第 %d/%d 页，识别 %d 字", index, len(images), len(text))
         if text:
             texts.append(text)
     return "\n".join(texts)
@@ -214,12 +208,12 @@ def parse_document(body: bytes) -> list[dict]:
     """
     text = document_text(body)
     if not _meaningful_lines(text):
-        # 图片型 PDF：文字层只有水印，改用本地 PaddleOCR 逐页识别后再按同一套规则切题。
+        # 图片型 PDF：文字层只有水印，改用火山 Seed 逐页识别后再按同一套规则切题。
         if body.startswith(b"%PDF-"):
-            logger.info("文档没有可用文字层，改用本地 OCR 识别图片型 PDF")
+            logger.info("文档没有可用文字层，改用火山 Seed 识别图片型 PDF")
             text = _ocr_pdf_text(body)
         if not _meaningful_lines(text):
-            raise ValueError("文档只有图片或水印文字，本地 OCR 也没能识别出题目，请换更清晰的 PDF/Word 或改用拍照上传")
+            raise ValueError("文档只有图片或水印文字，火山识别也没能识别出题目，请换更清晰的 PDF/Word 或改用拍照上传")
     groups = [_new_group("试卷题目")]
     part_title = ""
     score, total, section_type = 0.0, 0.0, None

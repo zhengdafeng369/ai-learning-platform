@@ -32,30 +32,30 @@ class TestNormalizeQuestionType:
         """火山API返回短形式 '计算' → 全形式 '计算题'"""
         assert normalize_question_type("计算") == "计算题"
 
-    # ===== 百度OCR全形式（字符串输入） =====
+    # ===== 完整形式全形式（字符串输入） =====
 
-    def test_baidu_full_choice(self):
-        """百度OCR返回全形式 '选择题' → 保持 '选择题'"""
+    def test_full_form_choice(self):
+        """完整形式返回全形式 '选择题' → 保持 '选择题'"""
         assert normalize_question_type("选择题") == "选择题"
 
-    def test_baidu_full_single(self):
-        """百度OCR返回全形式 '单选题' → 保持 '单选题'"""
+    def test_full_form_single(self):
+        """完整形式返回全形式 '单选题' → 保持 '单选题'"""
         assert normalize_question_type("单选题") == "单选题"
 
-    def test_baidu_full_multiple(self):
-        """百度OCR返回全形式 '多选题' → 保持 '多选题'"""
+    def test_full_form_multiple(self):
+        """完整形式返回全形式 '多选题' → 保持 '多选题'"""
         assert normalize_question_type("多选题") == "多选题"
 
-    def test_baidu_full_fill(self):
-        """百度OCR返回全形式 '填空题' → 保持 '填空题'"""
+    def test_full_form_fill(self):
+        """完整形式返回全形式 '填空题' → 保持 '填空题'"""
         assert normalize_question_type("填空题") == "填空题"
 
-    def test_baidu_full_judge(self):
-        """百度OCR返回全形式 '判断题' → 保持 '判断题'"""
+    def test_full_form_judge(self):
+        """完整形式返回全形式 '判断题' → 保持 '判断题'"""
         assert normalize_question_type("判断题") == "判断题"
 
-    def test_baidu_full_solution(self):
-        """百度OCR返回全形式 '解答题' → 保持 '解答题'"""
+    def test_full_form_solution(self):
+        """完整形式返回全形式 '解答题' → 保持 '解答题'"""
         assert normalize_question_type("解答题") == "解答题"
 
     # ===== DB历史数字（数字输入） =====

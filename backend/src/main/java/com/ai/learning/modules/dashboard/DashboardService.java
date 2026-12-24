@@ -194,9 +194,8 @@ public class DashboardService {
                 : new Object[]{today.atStartOfDay(), first.atStartOfDay(), today.plusDays(1).atStartOfDay(), user, tenant};
         return db.query("""
                 SELECT CASE
-                         WHEN t.model LIKE 'ocr:baidu:%' THEN '百度 OCR'
-                         WHEN t.model LIKE 'ocr:%' THEN '阿里云 OCR'
-                         WHEN LOWER(t.model) LIKE 'qwen%' THEN '千问视觉'
+                         WHEN t.model LIKE 'ocr:%' THEN '火山引擎 OCR'
+                         WHEN LOWER(t.model) LIKE 'deepseek%' THEN 'DeepSeek 视觉'
                          ELSE '其他视觉模型'
                        END AS provider,
                        SUM(CASE WHEN t.create_time >= ? THEN 1 ELSE 0 END) AS today_calls,

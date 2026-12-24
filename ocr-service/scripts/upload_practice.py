@@ -39,7 +39,7 @@
     --paper         试卷图片，空格分隔多张；不传则自动发现
     --answer        答题卡图片，可选；不传则自动发现（没有就跳过）
     --url           OCR 接口地址，默认本机 /api/ocr/recognize
-    --engine        OCR 引擎：aliyun（默认）/ local
+    --engine        OCR 引擎：仅支持 volcengine（默认）
     --no-start      不自动启动服务（要求服务已在运行）
     --keep-server   脚本结束后保留服务（默认会停止脚本拉起的服务）
     --timeout       上传请求的读取超时（秒），默认 600
@@ -120,8 +120,8 @@ def parse_args() -> argparse.Namespace:
                         help="答题卡图片路径，可选；不传则自动发现（没有就跳过）")
     parser.add_argument("--url", default=default_url,
                         help="OCR 接口地址，默认 %s" % default_url)
-    parser.add_argument("--engine", default="aliyun", choices=["aliyun", "local"],
-                        help="OCR 引擎，默认 aliyun")
+    parser.add_argument("--engine", default="volcengine", choices=["volcengine"],
+                        help="OCR 引擎，仅支持 volcengine")
     parser.add_argument("--no-start", action="store_true",
                         help="不自动启动服务（要求服务已在运行）")
     parser.add_argument("--keep-server", action="store_true",

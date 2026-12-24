@@ -11,7 +11,7 @@
 | 学生答案存在 `t_student_answer.student_answer`（`varchar(1000)`） | 作文全文可落此列，但 150 词以上接近上限，需扩容或改为 `text` |
 | `t_student_answer` 已有 `error_type tinyint`、`error_reason varchar(200)`、`feedback text` | 归因结果优先复用这三列，不轻易加表 |
 | 题目表 `t_question` 没有学生答案列 | 所有聚合必须 join `t_student_answer` |
-| 现有模型调用分散在 `SimilarQuestionAi`、`WeeklyLearningPlan`、`ManualGrading`、`AliApiClient` | 没有统一 AI 客户端，需先抽一层，否则作文批改会出现第 5 套调用方式 |
+| 现有模型调用分散在 `SimilarQuestionAi`、`WeeklyLearningPlan`、`ManualGrading`、`DeepSeekApiClient` | 没有统一 AI 客户端，需先抽一层，否则作文批改会出现第 5 套调用方式 |
 | 报告数字在响应中序列化为字符串 | 新增字段同样如此，前端必须 `Number()` 归一化 |
 | 报告聚合集中在 `WeeklyStudyReport` | 英语画像应作为它的一个子结构输出，而不是新开接口 |
 

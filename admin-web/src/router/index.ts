@@ -149,7 +149,7 @@ const directRoutes: Record<string, readonly string[]> = {
     '/report/parent': staff,
     '/exam/question-bank': [ROLE.TEACHER],
     '/exam/class-papers': [ROLE.STUDENT],
-    '/exam/upload': [...staff, ROLE.STUDENT],
+    '/exam/upload': staff,
     '/exam/result': [...staff, ROLE.STUDENT],
     '/finance/cooperation': [ROLE.ADMIN, ROLE.TENANT_ADMIN, 'INSTITUTION_ADMIN'],
     '/finance/members': [ROLE.ADMIN, ROLE.TENANT_ADMIN, 'INSTITUTION_ADMIN'],

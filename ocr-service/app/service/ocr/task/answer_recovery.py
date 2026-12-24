@@ -7,11 +7,9 @@ from app.service.ocr.choice_answers import option_map
 from app.service.ocr.provider_diagnostics import safe_field
 from app.service.ocr.question_blocks import choice_handwriting, is_choice
 from app.service.ocr.recognition_fallback import (
-    QwenWebUnavailable, merge_vision_question, question_needs_vision, qwen_crop_batches, qwen_regions,
-    web_recovery_enabled,
+    question_needs_vision, crop_batches,
 )
 from .grading import clean_student_answer, response_uncertain
-from .reference_completion import printed_material_pending
 
 
 def _accept_visual_answer(question, result, number):
@@ -52,9 +50,7 @@ def recover_inline_answers(questions, subject, correction, ocr, collector):
                                          or missing_answer or missing_structure):
             pages[question.get("page_index")].append(question)
 
-    web_available = web_recovery_enabled()
     events = []
-    structure_dir = None
     can_transcribe = correction.supports_image_transcription()
     for page, page_questions in pages.items():
         entries = []
@@ -66,7 +62,7 @@ def recover_inline_answers(questions, subject, correction, ocr, collector):
             entries.append((question, pixels))
         # Use the unique normalized number to batch, then validate the printed number in each tile.
         by_id = {str(question["number"]): question for question, _ in entries}
-        for batch in qwen_crop_batches([(str(question["number"]), pixels) for question, pixels in entries]):
+        for batch in crop_batches([(str(question["number"]), pixels) for question, pixels in entries]):
             targets = [(by_id[key], pixels) for key, pixels in batch]
             tiles = []
             by_tile = {}
@@ -97,62 +93,6 @@ def recover_inline_answers(questions, subject, correction, ocr, collector):
                         question["ocr_diagnostic"] = f"DeepSeek 切片补读失败：{reason}"
                     events.append({"source": "deepseek_vision", "result": "failed", "reason": reason,
                                    "numbers": [str(question["number"]) for question in by_tile.values()]})
-
-            if not web_available:
-                continue
-            pending = [(question, pixels) for question, pixels in targets
-                       if printed_material_pending(question) or response_uncertain(question)
-                       or chemistry and re.search(r"(?:环|烯|烷|苯|结构简式)[^，。；]{0,12}[（(]\s*[)）]",
-                                                  question.get("content") or "")
-                       or (not question.get("student_answer") and question.get("handwriting_status") != "blank")]
-            if not pending:
-                continue
-            by_printed = {str(q.get("original_number") or q["number"]): q for q, _ in pending}
-            if len(by_printed) != len(pending):
-                # A batch with ambiguous printed numbers must not share a response key.
-                continue
-            crops = [(str(q.get("original_number") or q["number"]), pixels) for q, pixels in pending]
-            references = {number: question.get("original_display_content") for number, question in by_printed.items()}
-
-            def save_structure(number, index, pixels):
-                nonlocal structure_dir
-                if structure_dir is None:
-                    structure_dir = ocr._make_crop_batch_dir("qwen_structure")
-                path = structure_dir / f'p{page}_i{by_printed[number]["number"]}_structure_{index}.png'
-                if not ocr._imwrite_safe(path, pixels):
-                    raise ValueError("结构图切片保存失败")
-                return str(path)
-
-            try:
-                results = qwen_regions(crops, True, collector, ocr,
-                                       save_structure=save_structure if chemistry else None, references=references)
-                for number, material in results.items():
-                    question = by_printed[number]
-                    observed = question.get("student_answer") or question.get("handwriting_text")
-                    use_handwriting = not (observed and material.get("handwriting_status") == "blank")
-                    if question.get("reference_printed_material") or question.get("_verified_reference_identity"):
-                        printed = {key: question[key] for key in ("content", "options", "type") if key in question}
-                        # Compare choice lettering against the reference order before accepting visual evidence.
-                        if is_choice(question) and option_map(question.get("options")) != option_map(material.get("options")):
-                            use_handwriting = False
-                        merge_vision_question(question, material, use_handwriting)
-                        question.update(printed)
-                    else:
-                        merge_vision_question(question, material, use_handwriting)
-                    question["student_answer"] = clean_student_answer(
-                        question.get("type", "未知"),
-                        str(question.get("student_answer") or question.get("handwriting_text") or "").strip())
-                events.append({"source": "qwen_web", "result": "crop_batch",
-                               "numbers": [str(q["number"]) for q, _ in pending], "verified": len(results)})
-            except (QwenWebUnavailable, ValueError, TypeError, RuntimeError, AttributeError) as error:
-                reason = safe_field(str(error))
-                logger.warning("千问切片作答补读失败 page=%s reason=%s", page, reason)
-                for question, _ in pending:
-                    question["ocr_diagnostic"] = f"千问网页版切片补读失败：{reason}"
-                events.append({"source": "qwen_web", "result": "failed", "reason": reason,
-                               "numbers": [str(q["number"]) for q, _ in pending]})
-                if isinstance(error, QwenWebUnavailable) and error.blocking:
-                    web_available = False
 
     for question in questions:
         if not question.get("student_answer") and (question.get("handwriting_status") != "blank"

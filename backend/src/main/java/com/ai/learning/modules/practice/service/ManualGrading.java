@@ -48,16 +48,16 @@ public class ManualGrading {
     private final com.ai.learning.modules.billing.PackageUsage packageUsage;
     private final com.ai.learning.modules.permissions.FeaturePermissions permissions;
 
-    public record ReviewOption(String label, String text) {}
-    public record WebReview(Integer questionNo, String stem, String type, List<ReviewOption> options,
+    public record ContentOption(String label, String text) {}
+    public record ContentEdit(Integer questionNo, String stem, String type, List<ContentOption> options,
                             String standardAnswer, List<String> solutionSteps, List<String> knowledgePoints,
                             BigDecimal maximum) {}
-    public record Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, WebReview webReview, String verdict, Integer complexity, String feedback, String errorReason) {
+    public record Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, ContentEdit contentEdit, String verdict, Integer complexity, String feedback, String errorReason) {
         public Submission(String studentAnswer, BigDecimal score, Boolean blank, String note) {
             this(studentAnswer, score, blank, note, null, null, null, null, null);
         }
-        public Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, WebReview webReview) {
-            this(studentAnswer, score, blank, note, webReview, null, null, null, null);
+        public Submission(String studentAnswer, BigDecimal score, Boolean blank, String note, ContentEdit contentEdit) {
+            this(studentAnswer, score, blank, note, contentEdit, null, null, null, null);
         }
     }
     public record Totals(BigDecimal studentScore, int pending, int correct, int wrong, int blank) {}
@@ -66,9 +66,7 @@ public class ManualGrading {
 
     private static final String REVIEWABLE = """
             (status=2 OR (status=3 AND graded_before=1 AND finish_time IS NOT NULL
-              AND error_msg IN ('整卷作答无法可靠判定，请检查原图后补传或重新批改',
-                                '备用作答识别服务不可用，所有题目待核。请查看详情，并联系管理员恢复识别服务。',
-                                'DeepSeek 和千问网页版均未能完成作答补读，所有题目待核。请查看详情。')))
+              AND error_msg IN ('整卷作答无法可靠判定，请检查原图后补传或重新批改')))
             """;
 
     /** 错因固定标签：人工改判也按这五个标签归一化，学情报告才能统一归类。 */
@@ -235,7 +233,7 @@ public class ManualGrading {
         String answer = submission.studentAnswer() == null ? "" : submission.studentAnswer().strip();
         String note = submission.note() == null ? "" : submission.note().strip();
         boolean blank = verdictEdit ? "blank".equals(submission.verdict()) : Boolean.TRUE.equals(submission.blank());
-        var review = submission.webReview();
+        var review = submission.contentEdit();
         BigDecimal maximum = target.maximum() != null ? target.maximum() : review == null ? null : review.maximum();
         boolean invalidScore = !verdictEdit && (maximum == null || maximum.signum() < 0
                 || maximum.compareTo(BigDecimal.valueOf(1000)) > 0 || maximum.stripTrailingZeros().scale() > 2
@@ -255,7 +253,7 @@ public class ManualGrading {
                         FROM t_question WHERE id=? AND exam_activity_id=?
                         """, practiceId, questionId, actor.user(), questionId, practiceId);
             }
-            storeWebReview(practiceId, questionId, target, review, maximum, score, answer, blank, verdictEdit);
+            storeContentEdit(practiceId, questionId, target, review, maximum, score, answer, blank, verdictEdit);
             if (verdictEdit) db.update("UPDATE t_question SET cognitive_complexity=? WHERE id=? AND exam_activity_id=?",
                     submission.complexity(), questionId, practiceId);
         }
@@ -278,7 +276,7 @@ public class ManualGrading {
         db.update("""
                 INSERT INTO t_practice_grading_source(practice_id,question_id,source_kind,details)
                 VALUES (?,?,?,JSON_OBJECT('reviewer_id',CAST(? AS CHAR),'answer_id',CAST(? AS CHAR)))
-                """, practiceId, questionId, review == null || verdictEdit ? "manual_review" : "qwen_web_review", actor.user(), target.id());
+                """, practiceId, questionId, review == null || verdictEdit ? "manual_review" : "manual_review", actor.user(), target.id());
         db.update("""
                 UPDATE t_student_answer SET student_answer=?, obtain_score=?, grade_status=?, is_correct=?,
                     error_reason=?, error_type=?, feedback=?, update_time=NOW() WHERE id=?
@@ -307,7 +305,7 @@ public class ManualGrading {
         return totals;
     }
 
-    private void storeWebReview(long practiceId, long questionId, Pending target, WebReview review,
+    private void storeContentEdit(long practiceId, long questionId, Pending target, ContentEdit review,
                                 BigDecimal maximum, BigDecimal score, String student, boolean blank, boolean manualEdit) {
         Map<String, Integer> types = Map.of("选择题", 1, "单选题", 1, "多选题", 2, "判断题", 3,
                 "填空题", 4, "问答题", 5);
@@ -317,20 +315,20 @@ public class ManualGrading {
                 || review.standardAnswer() == null || !manualEdit && review.standardAnswer().isBlank()
                 || review.standardAnswer().length() > 500 || review.options() == null
                 || !validLines(review.solutionSteps(), 4000) || !validLines(review.knowledgePoints(), 150)) {
-            throw new BusinessException("请核对导入的千问题号、题干、标准答案和解析");
+            throw new BusinessException("请核对所填题号、题干、标准答案和解析");
         }
-        if (contentLength(review) > 16000) throw new BusinessException("千问返回的题干和选项总长度超限");
+        if (contentLength(review) > 16000) throw new BusinessException("题干和选项总长度超限");
         if (!manualEdit && target.maximum() != null && review.maximum() != null && maximum.compareTo(review.maximum()) != 0) {
-            throw new BusinessException("千问返回的满分与试卷记录不一致");
+            throw new BusinessException("所填满分与试卷记录不一致");
         }
         StringBuilder content = new StringBuilder(review.stem().strip());
         Map<String, String> options = new HashMap<>();
-        for (ReviewOption option : review.options()) {
+        for (ContentOption option : review.options()) {
             if (option == null || option.label() == null || !option.label().matches("[A-H]")
                     || option.text() == null || option.text().isBlank() || option.text().length() > 2000
                     || option.text().contains("\n") || option.text().contains("\r")
                     || options.putIfAbsent(option.label(), compact(option.text())) != null) {
-                throw new BusinessException("千问返回的选项字母或内容无效");
+                throw new BusinessException("选项字母或内容无效");
             }
             content.append("\n【选项】").append(option.label()).append(". ").append(option.text().strip());
         }
@@ -347,7 +345,7 @@ public class ManualGrading {
                 }
             }
         } else if (!options.isEmpty()) {
-            throw new BusinessException("千问返回的题型与选项不一致");
+            throw new BusinessException("题型与选项不一致");
         }
         try {
             ObjectMapper json = new ObjectMapper();
@@ -359,9 +357,9 @@ public class ManualGrading {
             // Replaced material must no longer be found by the old fingerprint.
             db.update("DELETE FROM t_practice_reuse_index WHERE practice_id=? AND question_id=?", practiceId, questionId);
             db.update("DELETE FROM t_practice_paper_ocr_cache WHERE practice_id=?", practiceId);
-            indexWebReview(json, practiceId, questionId, target, review.stem(), type, options);
+            indexContentEdit(json, practiceId, questionId, target, review.stem(), type, options);
         } catch (JsonProcessingException e) {
-            throw new BusinessException("无法保存千问解析，请重新导入");
+            throw new BusinessException("无法保存题目解析，请重新保存");
         }
     }
 
@@ -431,12 +429,12 @@ public class ManualGrading {
         };
     }
 
-    private int contentLength(WebReview review) {
+    private int contentLength(ContentEdit review) {
         return review.stem().length() + review.options().stream()
                 .filter(option -> option != null && option.text() != null).mapToInt(option -> option.text().length() + 16).sum();
     }
 
-    private void indexWebReview(ObjectMapper json, long practiceId, long questionId, Pending target,
+    private void indexContentEdit(ObjectMapper json, long practiceId, long questionId, Pending target,
                                 String stem, int type, Map<String, String> options) throws JsonProcessingException {
         String subject = target.subject() == null ? "JHighSchool_Math" : target.subject();
         boolean hasFigures = target.figures() != null && !target.figures().isBlank()
@@ -478,7 +476,7 @@ public class ManualGrading {
         String labels = Normalizer.normalize(value, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT)
                 .replaceAll("[\\s,、()]", "");
         if (!labels.matches(multiple ? "[A-H]{1,8}" : "[A-H]")) {
-            throw new BusinessException("千问返回的选择题答案应为有效选项字母");
+            throw new BusinessException("选择题答案应为有效选项字母");
         }
         Set<String> selected = new HashSet<>();
         for (char label : labels.toCharArray()) {

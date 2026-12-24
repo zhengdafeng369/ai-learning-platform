@@ -59,7 +59,16 @@ class PracticeResultAssembler {
             result.setGradingFailure(PracticeFailureText.visible(practice));
             if ((actor.platform() || actor.institutionAdmin()) && result.getQuestions() != null) {
                 var diagnostics = operations.ocrDiagnostics(practiceId);
-                result.getQuestions().forEach(question -> question.setOcrDiagnostic(diagnostics.get(question.getQuestionId())));
+                var matches = operations.matchEvidence(practiceId);
+                result.getQuestions().forEach(question -> {
+                    question.setOcrDiagnostic(diagnostics.get(question.getQuestionId()));
+                    var match = matches.get(question.getQuestionId());
+                    if (match != null) {
+                        question.setMatchOutcome(match.matchOutcome());
+                        question.setReviewReasonCode(match.reviewReasonCode());
+                        question.setMatching(match.matching());
+                    }
+                });
             }
             if (actor.platform()) {
                 if (result.getQuestions() != null && result.getQuestions().stream().anyMatch(question ->

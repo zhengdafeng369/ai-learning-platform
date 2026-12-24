@@ -78,6 +78,15 @@ class PracticeUploadHandler {
             throw new com.ai.learning.framework.exception.BusinessException("考试时间不能晚于当前时间");
         }
         Long assignmentId = dto.getAssignmentId();
+        if ("STUDENT".equals(user.getRole())) {
+            if (assignmentId == null) {
+                if (!classPapers.hasPendingAssignmentForUpload()) {
+                    throw new com.ai.learning.framework.exception.BusinessException("当前没有待完成的作业，无法上传");
+                }
+                throw new com.ai.learning.framework.exception.BusinessException("请从待完成作业进入上传");
+            }
+            classPapers.requirePendingAssignmentForUpload(assignmentId);
+        }
         if (assignmentId != null && !featurePermissions.allows(
                 "STUDENT", "/api/practice/assignments/" + assignmentId + "/submit", "POST")) {
             throw new com.ai.learning.framework.exception.BusinessException("当前账号没有交卷权限");

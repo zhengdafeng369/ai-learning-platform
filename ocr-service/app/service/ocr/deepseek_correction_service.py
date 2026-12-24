@@ -507,6 +507,46 @@ class DeepSeekCorrectionService:
             "feedback": reason,
         }
 
+    def classify_question_type(self, question: dict, subject: Optional[str] = None) -> dict:
+        """规则无法确认题型时，调用模型在统一题型词表内给出判断和置信度。
+
+        只在调用方明确允许模型兜底时使用；返回统一题型、0~1 置信度和简短理由。
+        """
+        if not self.available:
+            return {"type": "未知", "confidence": 0.0, "reason": "DeepSeek 未配置"}
+        content = str(question.get("content") or "").strip()[:1500]
+        options = question.get("options") or []
+        if not content and not options:
+            return {"type": "未知", "confidence": 0.0, "reason": "题干为空"}
+        options_text = "\n".join(
+            f"{str(option.get('label') or '').strip()}. {str(option.get('text') or '').strip()}"
+            for option in options if isinstance(option, dict)
+        )
+        subject_name = self._get_subject_name(subject) if subject else "通用"
+        prompt = (
+            f"判断以下{subject_name}题目的题型，只能从这些题型中选择：单选题、多选题、判断题、填空题、解答题、计算题。\n"
+            f"题干：{content}\n"
+            + (f"选项：\n{options_text}\n" if options_text else "无选项。\n")
+            + '只返回 JSON：{"type":"题型","confidence":0.0到1.0,"reason":"简短依据"}。'
+              "无法判断时 type 填 未知，confidence 填 0。"
+        )
+        try:
+            response = self._call_deepseek(prompt, stage="question_type", json_output=True)
+            payload = parse_loose_json(response, context="question_type")
+        except Exception as error:
+            logger.warning("DeepSeek 题型判断失败: %s", type(error).__name__)
+            return {"type": "未知", "confidence": 0.0, "reason": "模型调用失败"}
+        if not isinstance(payload, dict):
+            return {"type": "未知", "confidence": 0.0, "reason": "模型返回无法解析"}
+        kind = normalize_question_type(payload.get("type"))
+        if kind not in {"单选题", "多选题", "判断题", "填空题", "解答题", "计算题"}:
+            kind = "未知"
+        try:
+            confidence = max(0.0, min(1.0, float(payload.get("confidence") or 0)))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        return {"type": kind, "confidence": confidence, "reason": str(payload.get("reason") or "")[:200]}
+
     def describe_figure_layout(self, description: str) -> dict:
         """根据 OCR 图形描述生成示意图布局 JSON。
 
@@ -965,10 +1005,7 @@ class DeepSeekCorrectionService:
             "stream": False,
         }
 
-        if "dashscope" in (self.base_url or "").lower():
-            payload["enable_thinking"] = thinking
-        else:
-            payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        payload["thinking"] = {"type": "enabled" if thinking else "disabled"}
 
         if json_output:
             payload["response_format"] = {"type": "json_object"}

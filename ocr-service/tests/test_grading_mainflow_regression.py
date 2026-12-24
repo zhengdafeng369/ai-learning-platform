@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from app.service.ocr.aliyun_vision.helpers import apply_answer_card
+from app.service.ocr.answer_matching import apply_answer_card
 from app.service.ocr.ocr_service import OCRService
 from app.service.ocr.task.grading import grade_new_questions
 from app.service.ocr.task.recognition_feedback import _match_feedback_card, process_feedback
@@ -33,7 +33,7 @@ class GradingMainflowTest(unittest.TestCase):
              "content": "填写计算结果。", "published_answer": "5"}
             for number in (1, 2)
         ]
-        apply_answer_card(questions, ["1.\n2. 5", "2. 6"], "baidu")
+        apply_answer_card(questions, ["1.\n2. 5", "2. 6"], "volcengine")
         model = Mock()
         model.correct_paper.return_value = []
         model.classify_complexity.return_value = {}
@@ -56,22 +56,6 @@ class GradingMainflowTest(unittest.TestCase):
 
         self.assertFalse(process_feedback(db, practice, Mock()))
         db.rollback.assert_called_once()
-
-    def test_card_page_failure_keeps_later_match(self):
-        settings = SimpleNamespace(ocr_route="baidu")
-        with patch.object(OCRService, "_safe_imread", return_value=(object(), None)), patch(
-            "app.service.ocr.recognition_fallback.read_card_with_fallback",
-            side_effect=["1. A", OSError("simulated OCR failure"), "3. C"],
-        ) as read:
-            result = OCRService._recognize_with_aliyun(
-                ["page-1", "page-2", "page-3"], "Math", split_questions=False, runtime_settings=settings,
-            )
-        questions = [{"number": number} for number in (1, 2, 3)]
-        apply_answer_card(questions, result["answer_pages"], result["engine"])
-        self.assertEqual(read.call_count, 3)
-        self.assertEqual(result["answer_page_failures"], [{"page": 2, "reason": "OSError"}])
-        self.assertTrue(questions[1]["answer_unconfirmed"])
-        self.assertEqual(questions[2]["student_answer"], "C")
 
     def test_unreadable_answer_with_known_key_stays_ungraded(self):
         question = {
@@ -98,8 +82,8 @@ class GradingMainflowTest(unittest.TestCase):
         practice = SimpleNamespace(id=10, rerun_question_id=20, student_code="student",
                                    subject="JHighSchool_Math", graded_before=True)
         with patch.object(OCRService, "_safe_imread", return_value=(object(), None)), patch(
-            "app.service.ocr.task.rerun.read_question_with_fallback",
-            return_value={"type": "问答题", "options": [], "content": "不同的题干"},
+            "app.service.ocr.task.rerun.read_question_volcano",
+            return_value={"type": "问答题", "options": [], "content": "不同的题干", "handwriting_text": "", "handwriting_status": "blank", "handwriting_source": "volcengine:paper_cut_edu"},
         ), patch("app.service.ocr.task.rerun.lock_active_claim"), patch(
             "app.service.ocr.task.rerun.record_grading_source"
         ), patch("app.service.ocr.task.rerun.DeepSeekCorrectionService") as model:

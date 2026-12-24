@@ -4,7 +4,7 @@ import com.ai.learning.modules.practice.SubjectRules;
 import com.ai.learning.framework.exception.BusinessException;
 import com.ai.learning.modules.cost.AiCostOperations;
 import com.ai.learning.modules.auth.service.AuthLimits;
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.ai.learning.modules.practice.service.PracticeAccess;
 import com.ai.learning.modules.practice.service.PracticePhoto;
 import com.ai.learning.modules.practice.service.PracticeService;
@@ -45,10 +45,10 @@ public class TeacherQuestionBank {
     private final PracticeService practices;
     private final JdbcTemplate db;
     private final ObjectMapper json;
-    private final AliApiClient vision;
+    private final DeepSeekApiClient vision;
     private final AuthLimits limits;
 
-    @Value("${similar-exercise.vision-model:qwen3-vl-plus}")
+    @Value("${similar-exercise.vision-model:deepseek-flash}")
     private String visionModel;
 
     public record Source(JsonNode question, String label) {}

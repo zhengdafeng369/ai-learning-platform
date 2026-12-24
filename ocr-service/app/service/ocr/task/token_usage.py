@@ -3,7 +3,7 @@
 
 【为什么独立成模块】
 大模型 token 消耗发生在多个环节（批改 / 答题卡复核 /
-通义千问视觉），且都在 ThreadPoolExecutor 的 worker 线程里执行。
+    DeepSeek），且都在 ThreadPoolExecutor 的 worker 线程里执行。
 用一个线程安全的收集器把分散的用量汇总起来，再统一落库到 t_token_usage，
 避免每个调用点各自开 DB 会话。
 
@@ -25,9 +25,6 @@ class TokenUsageCollector:
 
     def __init__(self, practice_id: int):
         self.practice_id = practice_id
-        self.vision_account_blocked = False
-        self.qwen_web_error = None
-        self.qwen_web_blocker = None
         self._records: List[Dict[str, Any]] = []
         self._lock = threading.Lock()
 

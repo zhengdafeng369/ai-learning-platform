@@ -9,7 +9,7 @@
 | `SPRING_REDIS_HOST`、`SPRING_REDIS_PORT`、`SPRING_REDIS_PASSWORD` | 按实际环境配置 Redis 会话及认证 |
 | `JWT_SECRET`、`AES_SECRET_KEY` | 部署环境提供的签名和加密密钥 |
 | `JWT_IDLE_EXPIRE` | 服务端会话闲置上限（毫秒），默认 `1800000`（30 分钟）。只有前端活跃心跳 `POST /api/auth/touch` 会续期，轮询类请求不续期；须 ≤ JWT 有效期 |
-| `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`DASHSCOPE_VISION_MODEL` | Java 视觉功能可选凭证和模型；OCR 兜底由 Python 独立读取同名配置 |
+| `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`、`DEEPSEEK_VISION_MODEL` | Java 非 OCR AI 功能（AI 组题、同类题、学习规划、教师拍照识题）的凭证和模型；OCR 批改不通过 Java 调用 |
 | `FILE_UPLOAD_PATH` | Java 写入练习原图的目录，数据库中保存的路径必须能被 Python 读取 |
 | `PRACTICE_CROP_ROOT` | Java 读取切片的根目录，与 Python `OCR_CROP_DIR` 对应 |
 | `AI_RUNTIME_WORKER_URL`、`AI_RUNTIME_PROBE_TOKEN`、`AI_RUNTIME_WORKER_API_KEY` | Python 内网地址、两端共用的诊断令牌、启用 Python 全局鉴权时使用的 API Key |
@@ -27,7 +27,7 @@ Java 的 `local` 配置预填阿里云短信认证快速测试的签名、模板
 
 1. 记录将发布的 Java 和 Python 版本，备份并核对目标库的表、列和索引。为空库准备与发布版本匹配的基线，`init.sql` 含删除表语句，只能在隔离的空库上按需核对使用。
 2. 按功能和前置依赖应用 [sql](../sql) 中的增量脚本，避免对已有列重复执行一次性 DDL。登录手机号与短信相关脚本、练习复用、用量和人工判分的部署要求见 [API 使用指南](../API_GUIDE.md)。
-3. OCR 联动发布时，先具备基础练习结构，再补齐复用、成本和批改来源相关表。运行时配置先执行 `add_ai_runtime_settings.sql`，再执行 `add_ocr_fallback_switches.sql`；学生端三级开关需执行 `add_student_access_rule.sql`。共享库还需跟随 Python 发布版本核对 `rerun_question_id`、`figure_paths`、分值字段和权益表。
+3. OCR 联动发布时，先具备基础练习结构，再补齐复用、成本和批改来源相关表。运行时配置执行 `add_ai_runtime_settings.sql`（会初始化或归一为火山引擎链路）；学生端三级开关需执行 `add_student_access_rule.sql`。共享库还需跟随 Python 发布版本核对 `rerun_question_id`、`figure_paths`、分值字段和权益表。
 4. 在测试环境验证迁移后再发布。迁移完成后启动两端，检查应用日志及 worker 的 `/health`。
 
 ## 发布验证与回滚
@@ -47,7 +47,7 @@ Java 的 `local` 配置预填阿里云短信认证快速测试的签名、模板
 上线注册来源前，备份数据库并在已有合作注册表的实例上执行 `sql/add_registration_source.sql`，再更新 Java 和前端。迁移仅回填能通过已审核申请确认的机构及管理员，其他历史记录保留为空。回滚应用可保留新增字段。
 
 
-百度主线路与千问网页版复核同批部署 Java、Python 和管理前端。运行 `sql/add_question_lookup_indexes.sql` 前确认现有练习复用和人工判分迁移已应用。Python 可在发布后分批回填新版题库指纹。回滚保留新增普通索引，旧格式题库指纹需按发布前的索引备份恢复。
+火山引擎 OCR 与 DeepSeek 批改同批部署 Java、Python 和管理前端。运行 `sql/add_question_lookup_indexes.sql` 前确认现有练习复用和人工判分迁移已应用。Python 可在发布后分批回填新版题库指纹。回滚保留新增普通索引，旧格式题库指纹需按发布前的索引备份恢复。
 
 
 识别反馈上线前执行 [add_question_recognition_feedback.sql](../sql/add_question_recognition_feedback.sql)，再同批发布 Java、Python 与管理前端。回滚时可保留新增表。
@@ -120,9 +120,9 @@ OCR 切片目录可通过部署路径的符号链接指向真实目录。历史�
 
 发布科目开放功能前执行 `sql/add_practice_subject_open.sql`，然后由超级管理员在「学科运行设置」开启所需的学段和科目。
 
-### 恢复百度与阿里云 OCR 切换
+### OCR 固定火山引擎
 
-首次发布前运行 [保留现有百度线路脚本](../sql/preserve_baidu_before_dual_ocr_rollout.sql) 一次。旧版固定使用百度，即使数据库曾保存其他供应商。此脚本保持升级前实际使用的线路，发布后不要重复执行。同步发布 Java、Python 和管理端，并核对 Java 与 Python 的诊断令牌一致。
+此版本已删除百度、阿里云、Qwen 网页版和本地 PaddleOCR 链路。发布前执行 [add_ai_runtime_settings.sql](../sql/add_ai_runtime_settings.sql)，将数据库中的 OCR 配置归一并核对为 `volcengine`。同步发布 Java、Python 和管理端，并核对 Java 与 Python 的诊断令牌一致。回滚到旧版本前需先恢复旧版数据库字段和对应供应商凭证；新版不会写回旧供应商字段。
 
 ### 基础知识点目录导入
 
@@ -144,4 +144,4 @@ MyBatis 执行日志记录 Mapper 操作、耗时、返回或影响行数及失�
 
 Java 调用 Python OCR 诊断接口时记录方法、诊断路由、响应状态、耗时和失败类型，沿用 Java 请求 traceId。
 
-Java 百炼客户端的 OkHttp 拦截器记录调用编号、方法、HTTP 状态、耗时和异常类型。上游非成功响应的正文不进入日志或异常提示。
+Java 的 DeepSeek 客户端（DeepSeekApiClient）OkHttp 拦截器记录调用编号、方法、HTTP 状态、耗时和异常类型。上游非成功响应的正文不进入日志或异常提示。

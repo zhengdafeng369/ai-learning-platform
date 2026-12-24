@@ -10,7 +10,7 @@ MODULE = "app.service.ocr.task.answer_recovery"
 
 
 class InlineAnswerRecoveryTests(unittest.TestCase):
-    def test_only_unresolved_tiles_reach_qwen_with_their_own_reference(self):
+    def test_only_unresolved_tiles_reach_deepseek_with_their_own_reference(self):
         questions = [
             {"number": "3", "page_index": 0, "content": "试题三", "type": "解答题",
              "crop_path": "first.png", "original_display_content": "电子版试题三", "published_answer": "仅供后续批改"},
@@ -25,14 +25,11 @@ class InlineAnswerRecoveryTests(unittest.TestCase):
         ocr = Mock()
         ocr._safe_imread.return_value = np.zeros((30, 40, 3), dtype=np.uint8), False
         ocr._encode_crop_to_base64.return_value = "data:image/png;base64,mock"
-        with patch(f"{MODULE}.web_recovery_enabled", return_value=True), \
-                patch(f"{MODULE}.qwen_regions", return_value={}) as qwen:
-            recover_inline_answers(questions, "SHighSchool_Chemistry", correction, ocr, Mock())
+        recover_inline_answers(questions, "SHighSchool_Chemistry", correction, ocr, Mock())
 
         sent = correction.transcribe_answer_images.call_args.args[0]
         self.assertEqual([(tile, number, reference) for tile, number, reference, _ in sent],
                          [("T1", "3", "电子版试题三"), ("T2", "4", "")])
-        self.assertEqual([number for number, _ in qwen.call_args.args[0]], ["4"])
         self.assertIn("3.56×10⁴", questions[0]["student_answer"])
         self.assertEqual(questions[1]["handwriting_status"], "unreadable")
         self.assertTrue(questions[1]["answer_unconfirmed"])
@@ -50,8 +47,7 @@ class InlineAnswerRecoveryTests(unittest.TestCase):
         ocr = Mock()
         ocr._safe_imread.return_value = np.zeros((30, 40, 3), dtype=np.uint8), False
         ocr._encode_crop_to_base64.return_value = "data:image/png;base64,mock"
-        with patch(f"{MODULE}.web_recovery_enabled", return_value=False):
-            recover_inline_answers(questions, "Math", correction, ocr, Mock())
+        recover_inline_answers(questions, "Math", correction, ocr, Mock())
 
         self.assertEqual(questions[0]["handwriting_status"], "blank")
         self.assertFalse(questions[0]["answer_unconfirmed"])

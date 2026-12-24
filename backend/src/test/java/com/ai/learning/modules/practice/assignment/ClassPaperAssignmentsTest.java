@@ -56,8 +56,8 @@ class ClassPaperAssignmentsTest {
         db.execute("CREATE TABLE t_class_user(class_id BIGINT, tenant_id BIGINT, user_id BIGINT, role_type VARCHAR(30), status INT)");
         db.execute("CREATE TABLE t_teacher_student(teacher_code BIGINT,student_code BIGINT,org_code BIGINT,bind_status INT,start_time DATETIME,end_time DATETIME)");
         db.execute("INSERT INTO t_class VALUES (30,4,'数学 A 班',0),(31,5,'其他机构',0)");
-        db.execute("INSERT INTO t_class_user VALUES (30,4,7,'ASSISTANT_TEACHER',1),(30,4,8,'STUDENT',1),(30,4,9,'STUDENT',1)");
-        db.execute("INSERT INTO t_user VALUES (8,4,'学生甲','STUDENT',1,0),(9,4,'学生乙','STUDENT',1,0)");
+        db.execute("INSERT INTO t_class_user VALUES (30,4,7,'ASSISTANT_TEACHER',1),(30,4,8,'STUDENT',1),(30,4,9,'STUDENT',1),(30,4,11,'ASSISTANT_TEACHER',1)");
+        db.execute("INSERT INTO t_user VALUES (8,4,'学生甲','STUDENT',1,0),(9,4,'学生乙','STUDENT',1,0),(11,4,'本班助教','TEACHER',1,0)");
         db.execute("ALTER TABLE t_user ADD COLUMN user_no VARCHAR(32)");
         db.execute("ALTER TABLE t_practice ADD COLUMN user_id BIGINT, ADD COLUMN finish_time DATETIME, ADD COLUMN subject VARCHAR(48), ADD COLUMN failed_pages VARCHAR(500)");
         db.execute("ALTER TABLE t_question ADD COLUMN knowledge_point_id BIGINT");
@@ -80,10 +80,18 @@ class ClassPaperAssignmentsTest {
         tx.executeWithoutResult(x -> service.publish(id, 30));
         assertThrows(BusinessException.class, () -> service.draft(id));
         assertEquals(2, service.submissions(id).size());
+        identity(11, 4, "TEACHER");
+        assertTrue(service.teacherPapers().stream().anyMatch(paper -> paper.id().equals(Long.toString(id))));
+        assertEquals(2, service.submissions(id).size());
+        identity(12, 4, "TEACHER");
+        assertFalse(service.teacherPapers().stream().anyMatch(paper -> paper.id().equals(Long.toString(id))));
+        assertTrue(service.submissions(id).isEmpty());
 
         identity(10, 4, "STUDENT");
         assertThrows(BusinessException.class, () -> service.studentQuestions(id));
         identity(8, 4, "STUDENT");
+        assertTrue(service.hasPendingAssignmentForUpload());
+        assertDoesNotThrow(() -> service.requirePendingAssignmentForUpload(id));
         String studentView = json.writeValueAsString(service.studentQuestions(id));
         assertFalse(studentView.contains("\"answer\""));
         assertFalse(studentView.contains("secret-proof"));
@@ -100,6 +108,8 @@ class ClassPaperAssignmentsTest {
         });
         assertEquals(submittedAt, db.queryForObject("SELECT submitted_at FROM t_class_paper_submission WHERE assignment_id=? AND student_id=8",
                 java.sql.Timestamp.class, id));
+        assertFalse(service.hasPendingAssignmentForUpload());
+        assertThrows(BusinessException.class, () -> service.requirePendingAssignmentForUpload(id));
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(x -> service.lockForUpload(id)));
         identity(20, 4, "ADMIN");
         var report = service.reports("数学").get(0);

@@ -77,10 +77,10 @@ Path(UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================================
-# 学科枚举（对应阿里云 OCR 的 Subject 参数）
+# 学科枚举（兼容历史学科编码）
 # ============================================================================
 class PaperSubject(str, Enum):
-    """试卷学科枚举，与阿里云 OCR 的 Subject 参数一一对应"""
+    """试卷学科编码，兼容已有上传表单和切片归档"""
     # 初中
     PRIMARY_MATH = "PrimarySchool_Math"
     PRIMARY_CHINESE = "PrimarySchool_Chinese"
@@ -427,7 +427,7 @@ if HAS_FASTAPI and APIRouter is not None:
     async def parse_paper_document(file: UploadFile = File(..., description="原生 PDF 或 DOCX 试卷文件")):
         """把试卷切成「大题 → 材料 → 小问」三层结构，供教师校对后布置作业。
 
-        优先使用文档文字层，图片型 PDF 会逐页本地 OCR；不做大模型调用。
+        优先使用文档文字层，图片型 PDF 会逐页调用火山 Seed 识别；文字型文档不做大模型调用。
         """
         from app.service.ocr.document_paper import parse_document
 
@@ -450,7 +450,7 @@ if HAS_FASTAPI and APIRouter is not None:
         subject: PaperSubject = Form(..., description="试卷学科编码"),
         paper_files: List[UploadFile] = File(..., description="试卷图片列表"),
         answer_files: List[UploadFile] = File(default=[], description="答题卡图片列表（可选）"),
-        engine: Literal["baidu", "aliyun", "local"] = Form("baidu", description="OCR引擎"),
+        engine: Literal["volcengine"] = Form("volcengine", description="OCR引擎（仅火山引擎）"),
     ):
         """试卷 OCR 识别 + 本地 批改主接口"""
 
@@ -505,8 +505,6 @@ if HAS_FASTAPI and APIRouter is not None:
             # ----------------------------------------------------------
             # 3. 试卷识别（阻塞操作，放线程池）
             # ----------------------------------------------------------
-            from app.service.ocr.runtime_settings import load_runtime_settings
-            runtime_settings = await asyncio.to_thread(load_runtime_settings) if engine in ("baidu", "aliyun") else None
             paper_result = await _run_with_upload_files(
                 OCRService.recognize,
                 image_paths=paper_paths,
@@ -515,7 +513,6 @@ if HAS_FASTAPI and APIRouter is not None:
                 engine=engine,
                 split_questions=True,
                 enable_handwriting=not has_answer_card,
-                runtime_settings=runtime_settings,
             )
 
             if not paper_result.get("success"):
@@ -533,7 +530,6 @@ if HAS_FASTAPI and APIRouter is not None:
                     has_figure=False,
                     engine=engine,
                     split_questions=False,
-                    runtime_settings=runtime_settings,
                 )
             # ----------------------------------------------------------
             # 5. 按页匹配独立答题卡
@@ -542,7 +538,7 @@ if HAS_FASTAPI and APIRouter is not None:
             from app.service.ocr.scoring import assign_printed_scores
             assign_printed_scores(questions, paper_result.get("scoring_rules") or [])
             if has_answer_card:
-                from app.service.ocr.aliyun_vision.helpers import answer_card_pages, apply_answer_card
+                from app.service.ocr.answer_matching import answer_card_pages, apply_answer_card
 
                 apply_answer_card(questions, answer_card_pages(answer_result, len(answer_paths)),
                                   answer_result.get("engine") or engine)

@@ -11,7 +11,7 @@ class PracticeGradingDiagnosticsTest {
         var question = new QuestionVO();
         question.setGradeStatus("wrong");
         question.setErrorReason("未作答");
-        question.setOcrDiagnostic("百度切题未可靠定位该题");
+        question.setOcrDiagnostic("切题未可靠定位该题");
         var issues = PracticeOperations.gradingIssues(question, "全网搜索未配置");
         assertEquals(java.util.List.of("切题与题干识别", "学生作答识别", "原卷与答案补全"),
                 issues.stream().map(PracticeOperations.GradingIssue::step).toList());

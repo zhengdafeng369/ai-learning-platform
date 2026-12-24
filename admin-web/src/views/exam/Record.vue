@@ -9,9 +9,9 @@ const user = useUserStore()
 import { computed, reactive, ref, onActivated, onDeactivated, onUnmounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { practiceRecords, practiceDelete, practiceRerun, practiceManagedStudents } from '@/api/exam'
+import { practiceRecords, practiceDelete, practiceRerun, practiceManagedStudents, practiceMatchingStats } from '@/api/exam'
 import { cancelPractice } from '@/api/practice'
-import type { ManagedStudent, PracticeFilters, PracticeRecord } from '@/api/exam'
+import type { ManagedStudent, MatchingStats, PracticeFilters, PracticeRecord } from '@/api/exam'
 import { practiceFailure } from './practiceFailure'
 import { practiceSubjects } from '@/api/practiceSubjects'
 import { usePracticeEvents } from '@/composables/usePracticeEvents'
@@ -31,6 +31,39 @@ const canUpload = computed(() => !permissions.effective.hiddenPages.includes('/e
   && !permissions.effective.readOnlyPages.includes('/exam/upload'))
 const title = computed(() => permissions.menuList.flatMap(item => item.children ?? [item])
   .find(item => item.path === '/exam/record')?.meta.title ?? '批改记录')
+const canViewMatchingStats = computed(() => {
+  const role = permissions.role
+  return role === ROLE.SUPER_ADMIN || role === ROLE.ADMIN || role === ROLE.TENANT_ADMIN
+})
+const matchingStats = ref<MatchingStats | null>(null)
+const reviewReasonLabels: Record<string, string> = {
+  type_conflict: '题型冲突',
+  option_mismatch: '选项不一致',
+  number_shift_suspected: '疑似题号偏移',
+  type_unknown: '题型未知',
+  invalid_choice_response: '选择题作答异常',
+  invalid_judge_response: '判断题作答异常',
+  reference_mismatch: '发布卷未匹配',
+}
+const autoMatchedCount = computed(() => {
+  const value = matchingStats.value
+  return value ? value.matched + value.matchedTypeOverridden + value.matchedNumberInferred : 0
+})
+const matchRate = computed(() => {
+  const value = matchingStats.value
+  return value?.total ? Math.round(autoMatchedCount.value / value.total * 1000) / 10 : 0
+})
+const reviewRate = computed(() => {
+  const value = matchingStats.value
+  return value?.total ? Math.round(value.needsReview / value.total * 1000) / 10 : 0
+})
+const fetchMatchingStats = async () => {
+  if (!canViewMatchingStats.value) return
+  try {
+    const res = await practiceMatchingStats()
+    matchingStats.value = res.data?.data ?? res.data ?? null
+  } catch { /* 统计加载失败不影响批改记录列表 */ }
+}
 let active = false
 const route = useRoute()
 const recordId = computed(() => typeof route.query.recordId === 'string' && /^[1-9][0-9]{0,18}$/.test(route.query.recordId)
@@ -164,6 +197,7 @@ function changeStudent() {
 onActivated(async () => {
   active = true
   restoreStudentFilter()
+  void fetchMatchingStats()
   try {
     students.value = (await practiceManagedStudents()).data
   } catch { /* 请求层显示错误 */ }
@@ -172,14 +206,36 @@ onActivated(async () => {
 
 <template>
   <div class="record-container" :class="{ 'role-workspace': useWorkspace }">
-    <WorkspacePageHeader v-if="useWorkspace" :title="title" :description="isTeacher ? '上传试卷并跟踪批改进度，按学生或试卷查看结果。' : '上传纸质试卷，查看批改进度、对错和逐题解析。'">
+    <WorkspacePageHeader v-if="useWorkspace" :title="title" :description="isTeacher ? '上传试卷并跟踪批改进度，按学生或试卷查看结果。' : '查看待交作业、批改进度、对错和逐题解析。'">
       <el-button v-if="isStudent" @click="router.push({ name: 'StudentClassPapers' })">班级试卷与练习</el-button>
-      <el-button v-if="canUpload" type="primary" @click="handleRecorrect">新建批改</el-button>
+      <el-button v-if="canUpload && !isStudent" type="primary" @click="handleRecorrect">新建批改</el-button>
     </WorkspacePageHeader>
     <h2 v-else>{{ title }}</h2>
     <el-button v-if="fromStudentList" class="back-to-students" @click="router.push({ name: 'StudentList' })">返回学生列表</el-button>
 
     <PracticeDisciplineTabs v-model="discipline" @update:model-value="handleSearch" />
+    <el-card v-if="canViewMatchingStats && matchingStats" class="matching-stats" shadow="never">
+      <template #header>
+        <div class="table-header">
+          <h2 class="table-title">题号 / 题型匹配统计</h2>
+          <span class="record-count">近 {{ matchingStats.days }} 天 · 样本 {{ matchingStats.total }} 题</span>
+        </div>
+      </template>
+      <el-row :gutter="12">
+        <el-col :xs="12" :sm="6"><el-statistic title="自动匹配率" :value="matchRate" suffix="%" /></el-col>
+        <el-col :xs="12" :sm="6"><el-statistic title="待核率" :value="reviewRate" suffix="%" /></el-col>
+        <el-col :xs="12" :sm="6"><el-statistic title="模型兜底" :value="matchingStats.modelFallback" /></el-col>
+        <el-col :xs="12" :sm="6"><el-statistic title="疑似题号偏移" :value="matchingStats.numberShiftCandidates" /></el-col>
+      </el-row>
+      <div class="matching-tags">
+        <el-tag size="small" type="success">题号命中 {{ matchingStats.matchedByNumber }}</el-tag>
+        <el-tag size="small" type="info">内容命中 {{ matchingStats.matchedByContent }}</el-tag>
+        <el-tag size="small" type="warning">题型冲突 {{ matchingStats.typeConflicts }}</el-tag>
+        <el-tag v-for="(count, code) in matchingStats.reviewReasons" :key="code" size="small" type="danger">
+          {{ reviewReasonLabels[String(code)] || code }} {{ count }}
+        </el-tag>
+      </div>
+    </el-card>
     <el-card class="search-card" :class="{ 'workspace-filters': useWorkspace }" :shadow="useWorkspace ? 'never' : 'always'">
       <el-form :model="searchForm" inline>
         <el-form-item v-if="students.length" label="学生">
@@ -211,7 +267,7 @@ onActivated(async () => {
         <div class="table-header">
           <h2 class="table-title">记录列表</h2>
           <span v-if="useWorkspace" class="record-count">共 {{ total }} 条记录</span>
-          <el-button v-else-if="canUpload" type="primary" @click="handleRecorrect">新建批改</el-button>
+          <el-button v-else-if="canUpload && !isStudent" type="primary" @click="handleRecorrect">新建批改</el-button>
         </div>
       </template>
 
@@ -283,6 +339,17 @@ onActivated(async () => {
 
   .search-card {
     margin-bottom: 16px;
+  }
+
+  .matching-stats {
+    margin-bottom: 16px;
+
+    .matching-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
   }
 
   .table-header {

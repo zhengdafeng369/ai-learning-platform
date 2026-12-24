@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from app.core.logger import logger
 from app.service.ocr.page_question_merge import original_number_for_page
-from app.service.ocr.recognition_fallback import read_question_with_fallback
+from app.service.ocr.volcano_reading import read_question_volcano
 from app.service.ocr.choice_answers import CHOICE_TYPES, option_map, printed_text, relabel_solution_steps, split_stored_question, translate_answer
 from app.service.ocr.runtime_settings import RuntimeSettings
 from app.service.ocr.ocr_service import OCRService
@@ -46,15 +46,15 @@ def rerun_slice(db, practice, collector):
     image, _ = OCRService._safe_imread(paths[page_index])
     if image is None:
         raise ValueError("该题原卷页无法读取")
-    route = "baidu"
+    route = "volcengine"
     settings = RuntimeSettings()
     subject = canonical_subject(practice.subject)
     printed_number = original_number_for_page(question.question_no, question.page_no, getattr(question, "global_id", None))
-    material = read_question_with_fallback(image, printed_number, not question.has_card,
-                                           collector, OCRService, page_index, subject)
+    material = read_question_volcano(image, printed_number, not question.has_card,
+                                     collector, OCRService, page_index, subject)
     question_type = "多选题" if question.type == 2 and material["options"] else material["type"]
     answer = (question.student_answer or "") if question.has_card else material["handwriting_text"]
-    answer_source = "retained_answer_sheet" if question.has_card else material.get("handwriting_source") or "baidu:paper_cut_edu"
+    answer_source = "retained_answer_sheet" if question.has_card else material.get("handwriting_source") or "volcengine:paper_cut_edu"
     figure_paths = question.figure_paths
     options = [f"【选项】{option['label']}. {option['text']}" for option in material["options"]]
     content = "\n".join([material["content"], *options])

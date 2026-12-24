@@ -12,21 +12,12 @@
     app/api/routes/system_api.py   根路径 + 健康检查
 
 【启动顺序】
-    1. 设置 paddle 必需的环境变量（必须早于任何第三方 import）
-    2. 加载 .env（import app.core.env）
-    3. 数据库连通性检查（不建表，表由 Java 维护）
-    4. 校验配置（生产环境关键配置错误会拒绝启动）
-    5. 创建 FastAPI 应用（create_app）
-    6. 启动 uvicorn（仅 __main__ 时）
+    1. 加载 .env（import app.core.env）
+    2. 数据库连通性检查（不建表，表由 Java 维护）
+    3. 校验配置（生产环境关键配置错误会拒绝启动）
+    4. 创建 FastAPI 应用（create_app）
+    5. 启动 uvicorn（仅 __main__ 时）
 """
-
-# ============================================================
-# 最先设置的环境变量（必须在 import paddle 之前）
-# 原因：paddle / OpenMP 在 import 阶段就会读取这些变量，晚了不生效
-# ============================================================
-import os  # 标准库：读写进程级环境变量
-os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')  # 允许 OpenMP 运行库重复加载，否则 Windows 下 paddle 会崩溃
-os.environ.setdefault('OMP_NUM_THREADS', '1')  # 限制 OpenMP 线程数为 1，防止 OCR 场景下 CPU/内存被抢占
 
 # 修复 Windows 控制台 emoji 输出编码问题
 import sys  # 标准库：平台标识、退出进程

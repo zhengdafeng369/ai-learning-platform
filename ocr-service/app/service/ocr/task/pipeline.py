@@ -1,13 +1,11 @@
 from collections import Counter
 
 from sqlalchemy import text
-from app.service.ocr.aliyun_vision.vision_api import VisionAccountBlocked
-from app.service.ocr.qwen_web import QwenWebUnavailable
 from app.core.logger import logger
 from app.db.database import SessionLocal
 from .constants import (
     FIGURE_SUBJECTS, MAP_SUBJECT_SHORT,
-    ALIYUN_SUBJECT_MAP,
+    CUT_SUBJECT_MAP,
 )
 from app.service.ocr.subject_rules import canonical_subject
 from .status import cleanup_existing_questions, set_completed, retry_or_fail, lock_active_claim, StaleGradingClaim
@@ -20,6 +18,7 @@ from .figure_redraw import redraw_missing_figures
 from .assignment_reference import apply_assignment_reference
 from .answer_recovery import reconcile_partial_card_answers, recover_inline_answers
 from app.service.ocr.scoring import assign_printed_scores
+from app.service.ocr.question_matching import finalize_question_matching
 from app.service.ocr import question_bank
 from .grading import clean_student_answer, grade_new_questions, paper_recognition_incomplete
 from .token_usage import TokenUsageCollector, flush_token_usage
@@ -79,9 +78,9 @@ def process_task_sync(practice_id: int, claim=None):
             {"eid": practice_id},
         ).first()
 
-        subject_alibaba = canonical_subject(practice.subject)
-        subject_for_aliyun = ALIYUN_SUBJECT_MAP.get(subject_alibaba, "default")
-        subject_short = MAP_SUBJECT_SHORT.get(subject_alibaba, "Other")
+        subject_code = canonical_subject(practice.subject)
+        subject_for_cut = CUT_SUBJECT_MAP.get(subject_code, "default")
+        subject_short = MAP_SUBJECT_SHORT.get(subject_code, "Other")
 
         # 2. 获取图片
         images = db.execute(
@@ -122,21 +121,21 @@ def process_task_sync(practice_id: int, claim=None):
         from app.service.ocr.deepseek_correction_service import DeepSeekCorrectionService
 
         service = DeepSeekCorrectionService(collector)
-        has_figure = subject_alibaba in FIGURE_SUBJECTS
+        has_figure = subject_code in FIGURE_SUBJECTS
 
         # 3. OCR 识别，试卷和答题卡共享同一版本的后台配置。
         from app.service.ocr.runtime_settings import load_runtime_settings
         runtime_settings = load_runtime_settings(db)
-        native_grading = runtime_settings.ocr_route == "baidu"
+        native_grading = False
         snapshot = None
         paper_reused = False
         if has_answer_sheet:
-            paper_result = read_paper_snapshot(db, practice, paper_hash, subject_alibaba,
-                                               lambda: OCRService._make_crop_batch_dir(f"{subject_for_aliyun}_{runtime_settings.ocr_route}"),
+            paper_result = read_paper_snapshot(db, practice, paper_hash, subject_code,
+                                               lambda: OCRService._make_crop_batch_dir(f"{subject_for_cut}_{runtime_settings.ocr_route}"),
                                                profile=runtime_settings.paper_cache_profile)
             if paper_result is None:
                 paper_result = OCRService.recognize(
-                    image_paths=paper_paths, subject=subject_for_aliyun, has_figure=has_figure,
+                    image_paths=paper_paths, subject=subject_for_cut, has_figure=has_figure,
                     engine=runtime_settings.paper_provider, split_questions=True, enable_handwriting=False,
                     token_collector=collector, runtime_settings=runtime_settings,
                 )
@@ -147,20 +146,20 @@ def process_task_sync(practice_id: int, claim=None):
                 same_paper = True
                 logger.info("命中同卷，复用原卷识别结果，仅识别本次答题卡")
             answer_result = OCRService.recognize(
-                image_paths=answer_paths, subject=subject_for_aliyun, has_figure=False,
+                image_paths=answer_paths, subject=subject_for_cut, has_figure=False,
                 engine=runtime_settings.handwriting_provider, split_questions=False,
                 token_collector=collector, runtime_settings=runtime_settings,
             )
             if not answer_result.get("success"):
                 raise ValueError("所选 OCR 链路的答题卡识别失败")
-            from app.service.ocr.aliyun_vision.helpers import answer_card_pages, apply_answer_card
+            from app.service.ocr.answer_matching import answer_card_pages, apply_answer_card
 
             answer_pages = answer_card_pages(answer_result, len(answer_paths))
             answer_provider = answer_result.get("engine") or runtime_settings.handwriting_provider
             answer_page_failures = answer_result.get("answer_page_failures") or []
         else:
             paper_result = OCRService.recognize(
-                image_paths=paper_paths, subject=subject_for_aliyun, has_figure=has_figure,
+                image_paths=paper_paths, subject=subject_for_cut, has_figure=has_figure,
                 engine=runtime_settings.paper_provider, split_questions=True, enable_handwriting=True, native_grading=native_grading,
                 token_collector=collector, runtime_settings=runtime_settings, defer_crop_recovery=True,
             )
@@ -168,14 +167,8 @@ def process_task_sync(practice_id: int, claim=None):
             answer_provider = None
             answer_page_failures = []
 
-        # 重跑场景：不再因仍有失败页而整卷回滚。
-        # 新切题成功的页会进 questions 正常入库；仍失败的页记入 failed_pages，下次重跑再补。
-        # （之前：existing_questions and failed_pages → raise ValueError，会丢弃本次新切的题）
-        if existing_questions and paper_result.get("failed_pages"):
-            if collector.qwen_web_error:
-                # 千问兜底不可用且还有页失败：仍保留旧结果，但提示需人工复核
-                logger.warning("重跑仍有 %d 页失败且千问兜底不可用，保留旧批改结果",
-                               len(paper_result.get("failed_pages") or []))
+        # 重跑场景：不再因仍有失败页而整卷回滚。新切题成功的页正常入库；
+        # 仍失败的页记入 failed_pages，下次重跑再补。
         questions = paper_result.get("questions", [])
         failed_pages = paper_result.get("failed_pages") or []
 
@@ -192,7 +185,7 @@ def process_task_sync(practice_id: int, claim=None):
         detected_name = extract_paper_name(first_page_text)
         if detected_name:
             save_detected_paper_name(db, practice_id, detected_name)
-            paper_matches = lookup_by_paper_name(db, detected_name, subject_alibaba)
+            paper_matches = lookup_by_paper_name(db, detected_name, subject_code)
             if paper_matches:
                 logger.info("按试卷名批量匹配题库命中 %d 道题 practice_id=%d", len(paper_matches), practice_id)
                 # 把匹配到的标准答案注入题目
@@ -220,14 +213,15 @@ def process_task_sync(practice_id: int, claim=None):
         declared_total = next(iter(declared_totals)) if len(declared_totals) == 1 else None
         if has_answer_sheet:
             apply_answer_card(questions, answer_pages, answer_provider)
-        apply_assignment_reference(db, practice_id, questions)
+        apply_assignment_reference(db, practice_id, questions, allow_model_fallback=True, subject=subject_code)
         for q in questions:
             raw = q.get("student_answer") or q.get("handwriting_text") or ""
             q["student_answer"] = clean_student_answer(q.get("type", "未知"), raw.strip())
+        finalize_question_matching(questions, allow_model_fallback=True, subject=subject_code)
         logger.info("题目归一化完成，题数=%d，有作答=%d，识别失败页=%d",
                     len(questions), sum(bool(q["student_answer"]) for q in questions), len(failed_pages))
 
-        matches, _ = match_questions(db, practice, questions, subject_alibaba, paper_hash, same_paper)
+        matches, _ = match_questions(db, practice, questions, subject_code, paper_hash, same_paper)
         upload_ip = db.execute(text("SELECT source_ip FROM t_practice_upload_origin WHERE practice_id=:id"),
                                {"id": practice_id}).scalar()
         numbers = [str(q.get("raw_no") or q.get("original_number") or "") for q in questions]
@@ -238,7 +232,7 @@ def process_task_sync(practice_id: int, claim=None):
                                  and all(score is not None and score > 0 for score in scores)
                                  and sum(scores) == declared_total)
         reference_events = complete_references(
-            questions, subject_alibaba, practice.title, matches, practice_id,
+            questions, subject_code, practice.title, matches, practice_id,
             recover_missing=not any(q.get("page_qualified_number") for q in questions), paper_hash=paper_hash,
             printed_total_matched=printed_total_matched and not failed_pages, use_shared_bank=True, declared_total=declared_total,
             read_heading=lambda: read_paper_heading(paper_paths[0], collector), upload_ip=upload_ip,
@@ -249,8 +243,6 @@ def process_task_sync(practice_id: int, claim=None):
             {"source": "answer_sheet", "result": "page_failed", **entry}
             for entry in answer_page_failures
         )
-        if collector.qwen_web_error:
-            reference_events.append({"source": "qwen_web", "result": "unavailable", "reason": collector.qwen_web_error})
         restored = [q for q in questions if q.get("restored_from_reference")]
         if has_answer_sheet and restored:
             unmatched = [q for q in restored if not q.get("student_answer")]
@@ -268,17 +260,14 @@ def process_task_sync(practice_id: int, claim=None):
                 q.setdefault("ocr_diagnostic", ("原卷已补题，答题卡未匹配到可靠作答" if has_answer_sheet
                                        else "原卷已补题，上传页识别失败，无法确认学生作答"))
             q["reference_blank"] = not q["student_answer"] and not q["answer_unconfirmed"]
+        finalize_question_matching(restored, allow_model_fallback=True, subject=subject_code)
         if not questions:
-            if collector.qwen_web_error:
-                raise QwenWebUnavailable(collector.qwen_web_error)
             raise ValueError(paper_result.get("failure_hint") or "未能定位试题，也未核验到同版原卷")
         if has_answer_sheet:
             reference_events.extend(reconcile_partial_card_answers(
-                questions, subject_alibaba, service, OCRService, collector))
+            questions, subject_code, service, OCRService, collector))
         else:
-            reference_events.extend(recover_inline_answers(questions, subject_alibaba, service, OCRService, collector))
-        if existing_questions and collector.qwen_web_error and paper_recognition_incomplete(questions):
-            raise QwenWebUnavailable(collector.qwen_web_error)
+            reference_events.extend(recover_inline_answers(questions, subject_code, service, OCRService, collector))
         redraw_missing_figures(questions, service, lambda: OCRService._make_crop_batch_dir("figure_redraw"))
         rerun_partial = bool(existing_questions and failed_page_set)
         if rerun_partial:
@@ -286,14 +275,14 @@ def process_task_sync(practice_id: int, claim=None):
             # 新切题成功的页走 INSERT，旧页的题和作答原样保留
             lock_active_claim(db, practice)
         question_records = grade_new_questions(
-            db, practice, service, questions, subject_alibaba, subject_short, matches,
+            db, practice, service, questions, subject_code, subject_short, matches,
             prepare_write=(None if rerun_partial else (lambda: prepare_full_grading_write(db, practice))),
             paper_matches=paper_matches if detected_name else {},
             rerun_partial=rerun_partial,
         )
         if not failed_pages:
             from .reuse import question_fingerprint
-            fingerprints = [question_fingerprint(q, subject_alibaba) for q in questions]
+            fingerprints = [question_fingerprint(q, subject_code) for q in questions]
             save_index(db, practice, question_records, fingerprints, paper_hash)
 
         # 统计与状态更新
@@ -305,13 +294,8 @@ def process_task_sync(practice_id: int, claim=None):
         failure_reason = None
         if all(record[4] == "ungraded" for record in question_records):
             failure_reason = "整卷作答无法可靠判定，请检查原图后补传或重新批改"
-            if collector.qwen_web_error and any(
-                event.get("source") == "deepseek_vision" and event.get("result") == "failed"
-                for event in reference_events
-            ):
-                failure_reason = "DeepSeek 和千问网页版均未能完成作答补读，所有题目待核。请查看详情。"
             logger.warning("整卷仅生成待复核结果，practice_id=%d，题数=%d", practice_id, len(question_records))
-        save_paper_snapshot(db, practice, paper_hash, subject_alibaba, snapshot)
+        save_paper_snapshot(db, practice, paper_hash, subject_code, snapshot)
         save_usage(db, practice_id, question_records, same_paper)
         record_grading_source(
             db, practice_id, runtime_settings, collector,
@@ -325,7 +309,7 @@ def process_task_sync(practice_id: int, claim=None):
         set_completed(db, practice_id, total_correct, total_wrong, total_blank, failed_pages, declared_total,
                       failure_reason=failure_reason)
         try:
-            question_bank.publish_verified(questions, subject_alibaba)
+            question_bank.publish_verified(questions, subject_code)
         except Exception as error:
             logger.warning("发布共享题库失败，不影响已提交的批改：%s", type(error).__name__)
         # token 落库是旁路统计，失败不能影响已完成的批改状态（否则会把成功试卷误判为失败并重试扣费）
@@ -377,10 +361,7 @@ def process_task_sync(practice_id: int, claim=None):
             except Exception as e2:
                 logger.warning("记录 token 用量失败: %s", e2)
             try:
-                if isinstance(e, (VisionAccountBlocked, QwenWebUnavailable)):
-                    retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim, retryable=False)
-                else:
-                    retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim)
+                retry_or_fail(db, practice_id, str(e), getattr(practice, "update_time", None), claim=claim)
             except Exception as e2:
                 logger.exception("标记重试/失败时出错: %s", e2)
     finally:

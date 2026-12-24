@@ -706,8 +706,7 @@ class OperationsLocalTest {
         String path = "/api/practice/880401/manual-grading/880402";
         String edit = """
                 {"studentAnswer":"4","verdict":"correct","note":"QA validation","complexity":2,
-                 "feedback":"Checked","webReview":{"questionNo":2,"stem":"Compute 2 squared.","type":"填空题",
-                 "standardAnswer":"4","options":[],"solutionSteps":["2 × 2"],"knowledgePoints":["Squares"]}}
+                 "feedback":"Checked"}
                 """;
         try {
             http.perform(post(path).header("Authorization",adminSession).contentType("application/json").content(edit))

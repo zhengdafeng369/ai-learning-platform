@@ -1,7 +1,7 @@
 package com.ai.learning.modules.practice.service;
 
 import com.ai.learning.modules.auth.service.AuthLimits;
-import com.ai.learning.modules.exam.service.AliApiClient;
+import com.ai.learning.modules.exam.service.DeepSeekApiClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -20,7 +20,7 @@ import static org.mockito.Mockito.when;
 class AssemblyAiQuestionsTest {
     @Test
     void retriesOnlyMissingSlotsAfterIncompleteResponse() throws Exception {
-        var client = mock(AliApiClient.class);
+        var client = mock(DeepSeekApiClient.class);
         var service = new AssemblyAiQuestions(client, mock(AuthLimits.class), new ObjectMapper());
         var json = new ObjectMapper();
         when(client.chatText(any(), anyString(), anyString(), eq(3000))).thenAnswer(call -> {

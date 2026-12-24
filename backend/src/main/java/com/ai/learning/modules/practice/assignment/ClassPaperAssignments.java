@@ -26,7 +26,8 @@ import java.util.Map;
  *
  * <p>角色与租户：所有方法先调用 {@link #actor(String)}，要求 TenantContext 中的角色名与期望角色一致
  * （TEACHER / STUDENT）且租户有效，随后每条 SQL 都显式带 tenant_id 与 teacher_id/student_id。
- * 也就是说这里不依赖租户拦截器，新增 SQL 必须自己带上租户条件，否则会跨机构泄露。</p>
+ * 也就是说这里不依赖租户拦截器，新增 SQL 必须自己带上租户条件，否则会跨机构泄露。
+ * 教师只能读取本人布置的作业或本班已发布作业；其他教师布置且不属于本人任教班级的作业不可见。</p>
  *
  * <p>数据结构：草稿存在 t_class_paper_assignment.draft 的 JSON 中，题目在 blueprint.rows（题位：类型、分值）
  * 与 blueprint.items（第 i 项对应第 i 个题位）中成对出现，发布时严格校验数量与顺序；
@@ -109,7 +110,8 @@ public class ClassPaperAssignments {
     }
 
     /**
-     * 当前账号创建的作业列表（含未发布草稿）；机构管理员看到本机构全部作业。
+     * 当前账号可见的作业列表：教师可见本人创建的作业（含草稿）以及本班已发布的作业；
+     * 机构管理员看到本机构全部作业。
      */
     public List<Summary> teacherPapers() {
         Actor staff = staffActor();
@@ -124,8 +126,23 @@ public class ClassPaperAssignments {
         return db.query("""
             SELECT a.id,a.title,c.class_name,a.published_at,NULL,a.due_at,JSON_UNQUOTE(JSON_EXTRACT(a.draft, '$.subject')),NULL,FALSE,NULL,a.source_type FROM t_class_paper_assignment a
             LEFT JOIN t_class c ON c.id=a.class_id AND c.tenant_id=a.tenant_id
-            WHERE a.tenant_id=? AND a.teacher_id=? ORDER BY a.updated_at DESC, a.id DESC
-            """, this::summary, staff.tenant, staff.id);
+            WHERE a.tenant_id=? AND (
+                a.teacher_id=?
+                OR (a.published_at IS NOT NULL AND a.class_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM t_class_user class_teacher
+                    JOIN t_class class_row
+                      ON class_row.id=class_teacher.class_id
+                     AND class_row.tenant_id=class_teacher.tenant_id
+                     AND class_row.deleted=0
+                    WHERE class_teacher.class_id=a.class_id
+                      AND class_teacher.tenant_id=a.tenant_id
+                      AND class_teacher.user_id=?
+                      AND class_teacher.status=1
+                      AND class_teacher.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
+                ))
+            )
+            ORDER BY a.updated_at DESC, a.id DESC
+            """, this::summary, staff.tenant, staff.id, staff.id);
     }
 
     /**
@@ -149,6 +166,49 @@ public class ClassPaperAssignments {
             WHERE a.tenant_id=? AND s.student_id=? AND a.published_at IS NOT NULL
             ORDER BY a.published_at DESC,a.id DESC
             """, this::summary, student.tenant, student.id);
+    }
+
+    /**
+     * 当前学生是否存在可提交/补传的已发布作业，供学生上传前的门槛检查。
+     * 口径与班级试卷列表的待交状态一致：尚未提交且未过截止时间，或上次批改失败可补传。
+     */
+    public boolean hasPendingAssignmentForUpload() {
+        Actor student = actor("STUDENT");
+        Boolean pending = db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM t_class_paper_submission s
+                    JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+                    LEFT JOIN t_practice p
+                      ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
+                    WHERE s.student_id=? AND a.tenant_id=? AND a.published_at IS NOT NULL
+                      AND ((s.practice_id IS NULL AND (a.due_at IS NULL OR a.due_at > ?))
+                           OR p.status=3)
+                )
+                """, Boolean.class, student.id, student.tenant, shanghaiNow());
+        return Boolean.TRUE.equals(pending);
+    }
+
+    /**
+     * 校验指定作业对当前学生仍是待完成状态；不是待完成作业时直接拒绝上传。
+     * 该查询不替代后续带行锁的 {@link #lockForUpload(long)}，后者仍是并发提交的唯一仲裁。
+     */
+    public void requirePendingAssignmentForUpload(long assignmentId) {
+        Actor student = actor("STUDENT");
+        Boolean pending = db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM t_class_paper_submission s
+                    JOIN t_class_paper_assignment a ON a.id=s.assignment_id
+                    LEFT JOIN t_practice p
+                      ON p.id=s.practice_id AND p.tenant_id=a.tenant_id AND p.deleted=0
+                    WHERE s.assignment_id=? AND s.student_id=? AND a.tenant_id=?
+                      AND a.published_at IS NOT NULL
+                      AND ((s.practice_id IS NULL AND (a.due_at IS NULL OR a.due_at > ?))
+                           OR p.status=3)
+                )
+                """, Boolean.class, assignmentId, student.id, student.tenant, shanghaiNow());
+        if (!Boolean.TRUE.equals(pending)) {
+            throw new BusinessException("这份作业不是待完成状态，无法上传");
+        }
     }
 
     private Summary summary(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
@@ -462,8 +522,8 @@ public class ClassPaperAssignments {
     /**
      * 原卷文件路径与下载文件名，供学生打印原卷。
      *
-     * <p>权限：教师只能取自己的作业，机构管理员限本机构，学生必须已收到该作业（有交卷名单行），
-     * 防止通过枚举 id 下载其他班级的试卷。</p>
+     * <p>权限：教师可取本人布置的作业，或本班已发布作业；机构管理员限本机构；
+     * 学生必须已收到该作业（有交卷名单行），防止通过枚举 id 下载其他班级的试卷。</p>
      */
     public PaperDocument document(long id) {
         Long tenant = TenantContext.getTenantId();
@@ -478,8 +538,24 @@ public class ClassPaperAssignments {
                     WHERE a.id=? AND a.tenant_id=? AND a.published_at IS NOT NULL
                     """, uid, id, tenant);
         } else if ("TEACHER".equals(role)) {
-            rows = db.queryForList("SELECT a.source_file, a.title FROM t_class_paper_assignment a WHERE a.id=? AND a.tenant_id=? AND a.teacher_id=?",
-                    id, tenant, uid);
+            rows = db.queryForList("""
+                    SELECT a.source_file, a.title FROM t_class_paper_assignment a
+                    WHERE a.id=? AND a.tenant_id=? AND (
+                        a.teacher_id=?
+                        OR (a.published_at IS NOT NULL AND a.class_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM t_class_user class_teacher
+                            JOIN t_class class_row
+                              ON class_row.id=class_teacher.class_id
+                             AND class_row.tenant_id=class_teacher.tenant_id
+                             AND class_row.deleted=0
+                            WHERE class_teacher.class_id=a.class_id
+                              AND class_teacher.tenant_id=a.tenant_id
+                              AND class_teacher.user_id=?
+                              AND class_teacher.status=1
+                              AND class_teacher.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
+                        ))
+                    )
+                    """, id, tenant, uid, uid);
         } else if (List.of("ADMIN", "TENANT_ADMIN", "INSTITUTION_ADMIN").contains(role)) {
             rows = db.queryForList("SELECT a.source_file, a.title FROM t_class_paper_assignment a WHERE a.id=? AND a.tenant_id=?", id, tenant);
         } else {
@@ -497,14 +573,30 @@ public class ClassPaperAssignments {
     }
 
     /**
-     * 查看某份作业的交卷情况（学生、姓名、交卷时间），仅作业创建教师可读。
+     * 查看某份作业的交卷情况（学生、姓名、交卷时间）。教师仅可读本人布置或本班已发布作业；
+     * 机构管理员可读本机构全部作业。
      */
     public List<Submission> submissions(long id) {
         Actor staff = staffActor();
-        String owner = "TEACHER".equals(roleName()) ? " AND a.teacher_id=?" : "";
+        boolean teacher = "TEACHER".equals(roleName());
+        String owner = teacher ? """
+                 AND (a.teacher_id=?
+                      OR (a.published_at IS NOT NULL AND a.class_id IS NOT NULL AND EXISTS (
+                          SELECT 1 FROM t_class_user class_teacher
+                          JOIN t_class class_row
+                            ON class_row.id=class_teacher.class_id
+                           AND class_row.tenant_id=class_teacher.tenant_id
+                           AND class_row.deleted=0
+                          WHERE class_teacher.class_id=a.class_id
+                            AND class_teacher.tenant_id=a.tenant_id
+                            AND class_teacher.user_id=?
+                            AND class_teacher.status=1
+                            AND class_teacher.role_type IN ('HEAD_TEACHER','ASSISTANT_TEACHER')
+                      )))
+                """ : "";
         var args = new java.util.ArrayList<Object>();
         args.add(id); args.add(staff.tenant);
-        if (!owner.isEmpty()) args.add(staff.id);
+        if (teacher) { args.add(staff.id); args.add(staff.id); }
         return db.query("""
             SELECT s.student_id,s.student_name,
                    DATE_FORMAT(s.submitted_at,'%Y-%m-%d %H:%i:%s'),

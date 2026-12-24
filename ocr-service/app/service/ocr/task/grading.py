@@ -13,6 +13,7 @@ from sqlalchemy import text
 from app.core.logger import logger
 from app.service.ocr.question_blocks import choice_handwriting
 from app.service.ocr.choice_answers import CHOICE_TYPES, compare_choice, normalize_question_type, printed_text, split_stored_question
+from app.service.ocr.question_matching import review_reason_text
 from app.service.ocr.scoring import incomplete_subquestions, same_fill_answer
 from .assignment_reference import stems_match
 from .constants import map_error_type, map_question_type, tag_error_reason
@@ -171,7 +172,7 @@ def paper_recognition_incomplete(questions):
                 and sum(not (q.get("content") or "").strip() for q in questions) * 2 > len(questions))
 
 
-def grade_new_questions(db, practice, service, questions, subject_alibaba, subject_short, matches=None, *, prepare_write=None, paper_matches=None, rerun_partial=False):
+def grade_new_questions(db, practice, service, questions, subject_code, subject_short, matches=None, *, prepare_write=None, paper_matches=None, rerun_partial=False):
     """按 OCR 全局题号关联模型答复，保证缺失的批改结果不会错配到其他题。"""
     practice_id = practice.id
     question_records = []
@@ -180,6 +181,8 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
     recognition_incomplete = paper_recognition_incomplete(questions)
     for q in questions:
         kind_norm = normalize_question_type(q.get("type"))
+        if q.get("match_outcome") == "needs_review" and not q.get("review_reason"):
+            q["review_reason"] = review_reason_text(q.get("review_reason_code"))
         if not q.get("review_reason") and kind_norm not in CHOICE_TYPES and incomplete_subquestions(q.get("content")):
             q["review_reason"] = "只识别到第（1）问，需核对后续小问再判分"
     matches = {idx: source for idx, source in matches.items()
@@ -208,15 +211,14 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
             "reference_knowledge_points": q.get("reference_knowledge_points"),
             "student_answer": sa,
             "answer_unconfirmed": answer_unconfirmed,
-            "confirmed_blank": (q.get("recognition_source") == "qwen"
-                                and q.get("handwriting_status") == "blank"
+            "confirmed_blank": (q.get("handwriting_status") == "blank"
                                 and not answer_unconfirmed),
             "handwriting_text": sa if no_response or q.get("_original_student_choice") else q.get("handwriting_text") or sa,
             "score": float(q["score"]) if q.get("score") is not None else None,
         })
 
     logger.info("本地核对已发布答案及待复核题目，数量: %d", len(correction_input))
-    corrected = service.correct_paper(correction_input, subject_alibaba) if correction_input else []
+    corrected = service.correct_paper(correction_input, subject_code) if correction_input else []
     corrected_by_gid = {c.get("global_id"): c for c in corrected if c.get("global_id")}
 
     level_inputs = [
@@ -226,10 +228,10 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
          or corrected_by_gid.get(q.get("global_id"), {}).get("solution_steps")}
         for idx, q in enumerate(questions) if (q.get("content") or "").strip()
     ]
-    complexity = service.classify_complexity(level_inputs, subject_alibaba)
-    difficulty = service.classify_difficulty(level_inputs, subject_alibaba)
+    complexity = service.classify_complexity(level_inputs, subject_code)
+    difficulty = service.classify_difficulty(level_inputs, subject_code)
 
-    reused = {idx: grade_matched_question(service, questions[idx], source, subject_alibaba)
+    reused = {idx: grade_matched_question(service, questions[idx], source, subject_code)
               for idx, source in matches.items() if not questions[idx].get("review_reason")}
     retained, old_ids = prepare_write() if prepare_write is not None else ({}, set())
     correct_points = {}
@@ -305,11 +307,9 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
         if status not in ("correct", "wrong", "blank", "ungraded"):
             status = "ungraded"
 
-        if (q.get("provider_grade") or {}).get("provider_outcome") is not None:
-            q["provider_outcome"] = q["provider_grade"]["provider_outcome"]
-        if not recognition_incomplete and c.get("grading_source") in ("baidu_api", "deepseek_api", "exact_math"):
+        if not recognition_incomplete and c.get("grading_source") in ("deepseek_api", "exact_math"):
             q["grading_source"] = c["grading_source"]
-        if c.get("grading_source") in ("deepseek_api", "baidu_api"):
+        if c.get("grading_source") == "deepseek_api":
             q["_ai_graded"] = True
         elif not source and status in ("correct", "wrong"):
             q["_local_graded"] = True
@@ -330,7 +330,7 @@ def grade_new_questions(db, practice, service, questions, subject_alibaba, subje
             correct_points[int(qno)] = {point.get("name") if isinstance(point, dict) else str(point)
                                         for point in kp_list}
         kp_list, kp_ids = resolve_answer_knowledge(
-            db, kp_list, subject_short, status, subject_alibaba, old_knowledge or ()
+            db, kp_list, subject_short, status, subject_code, old_knowledge or ()
         )
         primary_kp_id = source.knowledge_point_id if copy_knowledge and source.knowledge_point_id else (kp_ids[0][0] if kp_ids else None)
 
