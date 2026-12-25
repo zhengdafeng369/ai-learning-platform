@@ -47,12 +47,20 @@ export interface ParsedQuestion {
   answer: string
   score: number
   issue?: string
+  /** 整卷唯一题号键；旧接口可能为空，由发布卷题号回退。 */
+  questionKey?: string
 }
 /** 大题：标题 + 材料（阅读短文、完形/语法填空正文）+ 小问。 */
 export interface ParsedGroup {
   title: string
   material: string
   questions: ParsedQuestion[]
+  quality?: {
+    ok: boolean
+    declared_total: number
+    actual_total: number
+    issues: string[]
+  }
 }
 /** 解析结果：分组 + 原卷暂存路径（发布时回传）+ 原文件名。 */
 export interface ParseDocumentResult {
@@ -84,7 +92,7 @@ export interface ClassPaperReport {
 export const classPaperReports = (className?: string): Response<ClassPaperReport[]> =>
   request.get(`${base}/report`, { params: { className } })
 
-/** 上传原生 PDF/Word 解析成「大题 + 材料 + 小问」，同时把原卷暂存到服务器（学生打印原卷用）。图片型 PDF 会在后端逐页本地 OCR，耗时可达数分钟。 */
+/** 上传原生 PDF/Word 解析成「大题 + 材料 + 小问」，同时把原卷暂存到服务器（学生打印原卷用）。图片型 PDF 会在后端逐页走本地优先/火山兜底切题路由，耗时可达数分钟。 */
 export const parsePaperDocument = (file: File): Response<ParseDocumentResult> => {
   const form = new FormData()
   form.append('file', file)

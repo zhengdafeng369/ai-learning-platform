@@ -92,10 +92,16 @@ async function parse(file?: UploadUserFile) {
     groups.value = data.groups.map(group => ({
       title: group.title ?? '',
       material: group.material ?? '',
+      quality: group.quality,
       questions: (group.questions ?? []).map(question => ({ ...question, choices: [...(question.choices ?? [])] })),
     }))
     if (!title.value) title.value = sourceName.value.replace(/\.[^.]+$/, '')
-    ElMessage.success(`已解析 ${questions.value.length} 题、${groups.value.length} 个大题，请核对材料与题干`)
+    const quality = data.groups[0]?.quality
+    if (quality && !quality.ok) {
+      ElMessage.warning(`已解析 ${questions.value.length} 题（声明 ${quality.declared_total} 题），请重点核对缺失题号：${quality.issues.slice(0, 2).join('；')}`)
+    } else {
+      ElMessage.success(`已解析 ${questions.value.length} 题、${groups.value.length} 个大题，请核对材料与题干`)
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '解析失败，请重试'
   } finally {
@@ -133,7 +139,6 @@ async function publish() {
   publishing.value = true
   error.value = ''
   try {
-    let no = 0
     await publishDocumentPaper({
       title: title.value.trim(),
       subject: subject.value,
@@ -146,7 +151,9 @@ async function publish() {
           title: group.title.trim(),
           material: group.material.trim(),
           questions: group.questions.map(question => ({
-            no: ++no,
+            // 保留试卷印刷题号，批改时发布卷的题号/题型匹配才能对到 OCR 题号。
+            no: question.no,
+            questionKey: question.questionKey,
             type: question.type,
             stem: question.stem.trim(),
             choices: question.type === '选择题' ? question.choices : [],
@@ -219,7 +226,10 @@ async function publish() {
               <el-select v-model="row.type" size="small">
                 <el-option label="选择题" value="选择题" />
                 <el-option label="填空题" value="填空题" />
+                <el-option label="判断题" value="判断题" />
+                <el-option label="计算题" value="计算题" />
                 <el-option label="解答题" value="解答题" />
+                <el-option label="作文题" value="作文题" />
               </el-select>
             </template>
           </el-table-column>

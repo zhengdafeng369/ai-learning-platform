@@ -109,6 +109,29 @@ def test_图片型PDF回退本地OCR(monkeypatch):
     assert questions[0]["choices"] == ["A. Tom", "B. Jim", "C. Li", "D. Wang"]
 
 
+def test_图片型PDF走切题路由并生成共享结构(monkeypatch):
+    import app.service.ocr.document_paper as parser
+    import app.service.ocr.recognition_router as router
+
+    monkeypatch.setattr(parser, "document_text", lambda body: "{#{QQABbQE0wgCQkBbACQ4rQQ3gCguYsIKjJIoEQVAHOEwLyAFIBIA=}#}")
+    monkeypatch.setattr(parser, "_pdf_page_images", lambda body: [b"page-image"])
+    calls = []
+
+    def fake_route(image, **kwargs):
+        calls.append(kwargs)
+        return {
+            "cut_provider": "local_qwen_paddle", "cut_route": "local", "cut_route_reason": None,
+            "questions": [{"_page_text": "1. What is your name?\nA. Tom\nB. Jim\nC. Li\nD. Wang"}],
+        }
+
+    monkeypatch.setattr(router, "route_cut_page", fake_route)
+    questions = parser.parse_document_questions(b"%PDF-1.7 image-only")
+    assert calls[0]["cut_type"] == "snap_qa"
+    assert questions[0]["number_key"] == "1"
+    assert questions[0]["type_source"] == "rule"
+    assert questions[0]["choices"] == ["A. Tom", "B. Jim", "C. Li", "D. Wang"]
+
+
 def test_只有水印或空内容时给出明确错误():
     empty = docx_bytes([])
     watermark = docx_bytes(["{#{QQABbQE0wgCQkBbACQ4rQQ3gCguYsIKjJIoEQVAHOEwLyAFIBIA=}#}"] * 3)

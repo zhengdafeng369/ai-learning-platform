@@ -32,7 +32,7 @@ logger = logging.getLogger("ailearn")
 
 # 切题API支持两种鉴权：API Key 接入（open.feedcoopapi.com）与 Access Key 接入
 # （AK/SK 签名，TOP 网关 mercury.volcengineapi.com）。两者同时配置时优先 AK/SK。
-CUT_API_KEY = os.getenv("VOLCENGINE_HOMEWORK_API_KEY", "")
+CUT_API_KEY = os.getenv("VOLCENGINE_HOMEWORK_API_KEY", "") or os.getenv("VOLCENGINE_CUT_API_KEY", "")
 ACCESS_KEY = os.getenv("VOLCENGINE_ACCESS_KEY", "")
 SECRET_KEY = os.getenv("VOLCENGINE_SECRET_KEY", "")
 TOP_REGION = os.getenv("VOLCENGINE_REGION", "cn-north-1")

@@ -22,7 +22,8 @@ from app.service.ocr.question_matching import (
 
 def _candidate_keys(question):
     keys = []
-    for value in (question.get("number"), question.get("original_number"), question.get("number_key")):
+    for value in (question.get("number"), question.get("original_number"), question.get("number_key"),
+                  question.get("question_key")):
         if value is None or value == "":
             continue
         for candidate in (value, str(value)):
@@ -35,8 +36,40 @@ def _candidate_keys(question):
     return keys
 
 
-def _lookup_reference(rows, items, question):
+def _number_index(rows, items):
+    """Index assignment exercises by the printed number they came from.
+
+    Assembled papers use the blueprint row id as the question number.  Word/PDF
+    papers keep the row id sequential while ``exercise.number`` preserves the
+    printed number, so lookup must try printed numbers before falling back to
+    content matching.
+    """
+    index = {}
+    for item_id, item in items.items():
+        row = rows.get(item_id)
+        if not row:
+            continue
+        seen_keys = set()
+        for value in (item.get("number"), item.get("number_key"), item.get("numberKey"),
+                      item.get("questionKey")):
+            if value is None or str(value).strip() == "":
+                continue
+            for key in (value, str(value)):
+                if (type(key), key) in seen_keys:
+                    continue
+                seen_keys.add((type(key), key))
+                index.setdefault(key, []).append((row, item))
+    return index
+
+
+def _lookup_reference(rows, items, question, *, numbered=None):
     """先按题号找发布卷行，找不到再按题干内容回退；返回 (row, item, matched_by)。"""
+    if numbered:
+        for key in _candidate_keys(question):
+            matches = [(row, item) for row, item in numbered.get(key, ())
+                       if stems_match(item.get("stem") or "", question.get("content") or "")]
+            if len(matches) == 1:
+                return matches[0][0], matches[0][1], "number"
     for key in _candidate_keys(question):
         row = rows.get(key)
         item = items.get(key)
@@ -110,12 +143,13 @@ def apply_assignment_reference(db, practice_id, questions, *, allow_model_fallba
     blueprint = (raw if isinstance(raw, dict) else json.loads(raw))["blueprint"]
     rows = {row["id"]: row for row in blueprint["rows"]}
     items = {item["id"]: item["exercise"] for item in blueprint["items"]}
+    numbered = _number_index(rows, items)
     matched = 0
     for question in questions:
         if "page_region" in question and question.get("review_reason"):
             continue
         ensure_number_fields(question)
-        row, item, matched_by = _lookup_reference(rows, items, question)
+        row, item, matched_by = _lookup_reference(rows, items, question, numbered=numbered)
         if not item or not row:
             question["review_reason_code"] = "reference_mismatch"
             question["review_reason"] = "识别题干与发布试卷未可靠匹配，请核对上传页和题号"

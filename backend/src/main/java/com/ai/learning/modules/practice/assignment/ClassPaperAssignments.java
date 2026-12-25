@@ -51,9 +51,11 @@ public class ClassPaperAssignments {
     public record Question(int id, String type, double score, String stem, List<String> choices, JsonNode shape, JsonNode figure,
                            String group, String material) {}
     /** 教师上传文档解析出的题目；answer 可为空（学生版试卷通常不含答案），批改时自动求解或转人工判分。 */
-    public record ParsedQuestion(int no, String type, String stem, List<String> choices, String answer, double score) {}
+    public record ParsedQuestion(int no, String type, String stem, List<String> choices, String answer, double score,
+                                 String questionKey) {}
     /** 大题：标题 + 材料（阅读短文、完形/语法填空正文）+ 小问。 */
-    public record ParsedGroup(String title, String material, List<ParsedQuestion> questions) {}
+    public record ParsedGroup(String title, String material, List<ParsedQuestion> questions,
+                              com.fasterxml.jackson.databind.JsonNode quality) {}
 
     record Actor(long id, long tenant) {}
     /**
@@ -491,7 +493,9 @@ public class ClassPaperAssignments {
                 String answer = question.answer() == null ? "" : question.answer().strip();
                 String type = question.type() == null ? "" : question.type().strip();
                 if (stem.isEmpty()) throw new BusinessException("第 " + index + " 题缺少题干");
-                if (!List.of("选择题", "填空题", "解答题").contains(type)) throw new BusinessException("第 " + index + " 题题型无效");
+                if (!List.of("选择题", "填空题", "判断题", "计算题", "解答题", "作文题").contains(type)) {
+                    throw new BusinessException("第 " + index + " 题题型无效");
+                }
                 if (question.score() <= 0) throw new BusinessException("第 " + index + " 题分值必须大于 0");
                 List<String> choices = question.choices() == null ? List.of() : question.choices();
                 if ("选择题".equals(type) && (choices.size() < 2 || choices.size() > 7
@@ -499,6 +503,11 @@ public class ClassPaperAssignments {
                     throw new BusinessException("第 " + index + " 题需要 2–7 个有效选项");
                 rows.addObject().put("id", index).put("type", type).put("score", question.score());
                 var exercise = items.addObject().put("id", index).putObject("exercise");
+                // 行 id 保持发布页的稳定顺序；题号是试卷印刷号，不能因教师删题而丢失。
+                exercise.put("number", question.no());
+                if (question.questionKey() != null && !question.questionKey().isBlank()) {
+                    exercise.put("questionKey", question.questionKey());
+                }
                 exercise.put("stem", stem);
                 var choiceArray = exercise.putArray("choices");
                 choices.forEach(choiceArray::add);
@@ -765,7 +774,8 @@ public class ClassPaperAssignments {
             String stem = exercise.path("stem").asText();
             if (row.path("id").asInt() != i + 1 || item.path("id").asInt() != i + 1
                     || stem.isBlank()
-                    || !List.of("选择题", "填空题", "解答题").contains(type) || score <= 0 || score > 1000) {
+                    || !List.of("选择题", "填空题", "判断题", "计算题", "解答题", "作文题").contains(type)
+                    || score <= 0 || score > 1000) {
                 throw new BusinessException("试卷有无效题位，请补齐题干和分值后再发布");
             }
             List<String> choices = new ArrayList<>();

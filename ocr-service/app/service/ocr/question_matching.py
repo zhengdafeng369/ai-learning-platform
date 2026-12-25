@@ -79,12 +79,99 @@ def number_key_for(question: Dict[str, Any]) -> str:
     return normalize_number(raw)["key"]
 
 
+def question_key_for(question: Dict[str, Any]) -> str:
+    """整卷唯一的题目身份；普通题兼容旧 number_key，分层题带 scope_key。"""
+    existing = str(question.get("question_key") or "").strip()
+    if existing:
+        return existing
+    legacy = number_key_for(question)
+    scope = str(question.get("scope_key") or "").strip()
+    if not scope:
+        return legacy
+    main = question.get("number_main")
+    if main is None:
+        return f"{scope}-{legacy}" if legacy else scope
+    key = f"{scope}-q{main}"
+    sub = question.get("sub_number")
+    if sub is not None:
+        key += f"-{sub}"
+    return key
+
+
 def parse_sub_numbers(content: str) -> List[int]:
     """从题干中提取小问编号；优先行首 (1)(2)，否则取行内编号。"""
     text = str(content or "")
     matches = _SUB_LINE.findall(text) or _SUB_INLINE.findall(text)
     numbers = sorted({int(value) for value in matches if 1 <= int(value) <= 20})
     return numbers
+
+
+def extract_subquestion_nodes(number_key: str, content: str) -> List[Dict[str, Any]]:
+    """Build matchable child keys (14-1, 14-2) without splitting the main question record.
+
+    The image and document paths share this representation.  A child node is
+    derived only from a stem; its text is the content following its ``(n)``
+    marker.  The main question remains the unit persisted in t_question.
+    """
+    text = str(content or "")
+    if not text:
+        return []
+    matches = list(_SUB_LINE.finditer(text))
+    if not matches:
+        # Avoid treating f(1), g(2) or a parenthesized number in a formula as a
+        # subquestion list; only use inline markers after a non-operand boundary.
+        inline_re = re.compile(r"(?<![A-Za-z0-9_）)])[（(]\s*(\d{1,2})\s*[)）]")
+        inline = list(inline_re.finditer(text))
+        matches = inline if len(inline) >= 2 else []
+    if not matches:
+        return []
+    nodes: List[Dict[str, Any]] = []
+    base = str(number_key or "").strip()
+    for index, match in enumerate(matches):
+        child_no = int(match.group(1))
+        if not 1 <= child_no <= 20:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        child_key = f"{base}-{child_no}" if base else str(child_no)
+        nodes.append({
+            "number": child_no,
+            "number_key": child_key,
+            "content": text[match.end():end].strip(),
+        })
+    return nodes
+
+
+def apply_question_structure(question: Dict[str, Any], *, content: Optional[str] = None,
+                             type_source: Optional[str] = None) -> Dict[str, Any]:
+    """Fill the shared number/type/subquestion structure for either source.
+
+    Image cut and Word/PDF document parsers both call this so matching always
+    works on ``number_key`` and canonical ``type`` rather than source-specific
+    strings.  It is pure and preserves the legacy integer ``number`` field.
+    """
+    text = content if content is not None else (question.get("content") or question.get("stem") or "")
+    ensure_number_fields(question)
+    question["question_key"] = question_key_for(question)
+    question["type"] = normalize_question_type(question.get("type"))
+    if type_source and not question.get("type_source"):
+        question["type_source"] = type_source
+    # 参考补全或续题合并可能改变 stem，统一在每次结构收口时重新计算子题键。
+    question["sub_questions"] = extract_subquestion_nodes(question.get("question_key"), text)
+    matching = question.setdefault("matching", {})
+    matching["number"] = {
+        "key": question.get("number_key"),
+        "question_key": question.get("question_key"),
+        "scope_key": question.get("scope_key"),
+        "scope_path": question.get("scope_path"),
+        "main": question.get("number_main"),
+        "sub": question.get("sub_number"),
+        "source": question.get("number_source"),
+        "trusted": number_trusted(question),
+    }
+    matching.setdefault("type", {})["value"] = question["type"]
+    if question.get("type_source"):
+        matching["type"].setdefault("source", question.get("type_source"))
+    return question
 
 
 def number_trusted(question: Dict[str, Any]) -> bool:
@@ -129,14 +216,18 @@ def check_number_format(questions: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     for question in questions:
         ensure_number_fields(question)
         key = question["number_key"]
-        scope = question.get("page_index")
+        scope = question.get("scope_key") or question.get("page_index")
         if key:
             seen[(scope, key)] += 1
         main = question.get("number_main")
         if main is None:
             continue
         by_scope[scope].append(main)
-        sub_numbers = parse_sub_numbers(question.get("content") or "")
+        text = question.get("content") or question.get("stem") or ""
+        sub_numbers = parse_sub_numbers(text)
+        if not sub_numbers and question.get("sub_questions"):
+            sub_numbers = sorted({int(node.get("number")) for node in question["sub_questions"]
+                                  if isinstance(node, dict) and str(node.get("number") or "").isdigit()})
         if sub_numbers:
             question["sub_numbers"] = sub_numbers
             if sub_numbers[0] != 1 or sub_numbers != list(range(1, sub_numbers[-1] + 1)):
@@ -343,7 +434,7 @@ def finalize_question_matching(questions: Iterable[Dict[str, Any]], *, allow_mod
     高置信度采用并标记来源 model，低置信度或无法判断仍进入人工待核。
     """
     for question in questions:
-        ensure_number_fields(question)
+        apply_question_structure(question)
         current = normalize_question_type(question.get("type"))
         inferred, source = infer_question_type(question)
         model_confidence = None

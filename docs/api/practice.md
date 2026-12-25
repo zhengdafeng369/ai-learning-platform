@@ -40,8 +40,8 @@ curl -fsS http://127.0.0.1:8080/api/practice/upload \
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 切分为「大题 → 材料 → 小问」，返回 `[{title,material,questions:[...]}]`，不落库。大题按「第X部分/第X节」切分，阅读理解再按 A–D 篇拆分；正文中带空格的题号（完形、语法填空、七选五）会反向生成小问并把所在句作为题干，材料放在大题上。文字层只有水印的图片型 PDF 会逐页调用火山 Seed 识别（≤20 页，前端超时 10 分钟，反向代理读超时 ≥600s）。加密 PDF、超页数返回 400 并说明原因；未识别到题目返回 400，提示改用拍照上传 |
-| `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是大题数组 `[{title,material,questions:[{no,type,stem,choices,answer,score}]}]`。服务端校验题干非空、选择题 2–7 个选项、分值大于 0；`answer` 可留空（学生版试卷通常不含答案），空答案的题在批改时自动求解选项或转人工判分。大题标题与材料随题目存入草稿，学生打印时按「材料 + 小问」排版 |
+| `POST /parse-document` | multipart `file`（.pdf/.docx，≤20MB）。调 ocr-service 切分为「大题 → 材料 → 小问」，返回 `[{title,material,questions:[...]}]`，不落库。大题按「第X部分/第X节」切分，阅读理解再按 A–D 篇拆分；正文中带空格的题号（完形、语法填空、七选五）会反向生成小问并把所在句作为题干，材料放在大题上。文字层只有水印的图片型 PDF 会逐页走切题路由（本地 Qwen+PaddleOCR 优先、失败回落火山；≤20 页，前端超时 10 分钟，反向代理读超时 ≥600s）。返回题目带 `number_key`、`scope_path`、`scope_key`、`question_key`、`type_source`、`sub_questions` 等共享题号/题型结构；发布时保留印刷题号和 `questionKey`。加密 PDF、超页数返回 400 并说明原因；未识别到题目返回 400，提示改用拍照上传 |
+| `POST /document` | 参数 `title`、`classId`，可选 `subject`、`dueAt`（ISO）、`sourceName`；请求体是大题数组 `[{title,material,questions:[{no,type,stem,choices,answer,score,questionKey}]}]`。`no` 是试卷印刷题号（前端发布时保留原值，不按数组位置重排）；服务端在草稿 `exercise.number` 保存它，`questionKey` 保存分层唯一键，供批改时按印刷题号/唯一键、再按题干匹配发布卷。题型支持 `选择题`、`填空题`、`判断题`、`计算题`、`解答题`、`作文题`；服务端校验题干非空、选择题 2–7 个选项、分值大于 0；`answer` 可留空（学生版试卷通常不含答案），空答案的题在批改时自动求解选项或转人工判分。大题标题与材料随题目存入草稿，学生打印时按「材料 + 小问」排版 |
 | `POST /{id}/claim` | 学生认领作业，写入 `t_class_paper_submission.claimed_at`，返回认领时间；认领是提交的前置条件 |
 | `GET /{id}/submissions` | 返回 `claimedAt` 与 `submittedAt`，教师据此监督认领与交卷 |
 

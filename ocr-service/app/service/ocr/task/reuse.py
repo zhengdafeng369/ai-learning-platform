@@ -233,6 +233,8 @@ _PAPER_FIELDS = {
     "figure_description", "use_figure_description", "table_expected", "unlinked_continuation", "recovered", "review_reason",
     "printed_material_recovered",
     "box", "bbox", "score", "page_region", "recognition_source", "anchor_source",
+    "recognition_provider", "recognition_route", "recognition_route_reason",
+    "scope_path", "scope_key", "question_key",
 }
 
 

@@ -222,6 +222,25 @@ class OCRConfig:
     # 兼容旧环境保留的并发配置
     MAX_CONCURRENT_PAPERS = int(os.getenv("OCR_MAX_CONCURRENT_PAPERS", "3"))
 
+    # ------------------------------------------------------------------
+    # 试卷切题路由：本地 Qwen + PaddleOCR 优先，本地不可用/拥堵/超时回落火山
+    # ------------------------------------------------------------------
+    # local_first（默认）：本地优先，失败或拥堵时调用火山；
+    # volcengine：全部直连火山；local_only：只允许本地，失败直接报错。
+    CUT_ROUTE = (os.getenv("OCR_CUT_ROUTE") or "local_first").strip().lower()
+    # 本地切题模块：需实现 cut_page(image, *, cut_type="homework_mark", timeout=...)
+    # 返回 {"questions": [...]}（可用 _page_text/_handed_text 等字段，与 volcengine_cut 一致）。
+    LOCAL_CUT_MODULE = (os.getenv("OCR_LOCAL_CUT_MODULE") or "app.service.ocr.local_cut").strip()
+    LOCAL_CUT_TIMEOUT = float(os.getenv("OCR_LOCAL_CUT_TIMEOUT", "40"))
+    LOCAL_CUT_MAX_INFLIGHT = max(1, int(os.getenv("OCR_LOCAL_CUT_MAX_INFLIGHT", "2")))
+    LOCAL_CUT_MAX_QUEUE_DEPTH = max(0, int(os.getenv("OCR_LOCAL_CUT_MAX_QUEUE_DEPTH", "4")))
+    LOCAL_CUT_FAILURE_THRESHOLD = max(1, int(os.getenv("OCR_LOCAL_CUT_FAILURE_THRESHOLD", "3")))
+    LOCAL_CUT_COOLDOWN_SECONDS = float(os.getenv("OCR_LOCAL_CUT_COOLDOWN_SECONDS", "60"))
+    LOCAL_CUT_FALLBACK_ON_EMPTY = os.getenv("OCR_LOCAL_CUT_FALLBACK_ON_EMPTY", "true").lower() in (
+        "1", "true", "yes"
+    )
+    VOLCANO_CUT_TIMEOUT = float(os.getenv("VOLCANO_CUT_TIMEOUT", "60"))
+
     # 临时文件目录
     TEMP_DIR = os.getenv("OCR_TEMP_DIR", "temp_processed")
 

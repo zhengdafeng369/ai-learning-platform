@@ -427,7 +427,8 @@ if HAS_FASTAPI and APIRouter is not None:
     async def parse_paper_document(file: UploadFile = File(..., description="原生 PDF 或 DOCX 试卷文件")):
         """把试卷切成「大题 → 材料 → 小问」三层结构，供教师校对后布置作业。
 
-        优先使用文档文字层，图片型 PDF 会逐页调用火山 Seed 识别；文字型文档不做大模型调用。
+        优先使用文档文字层；图片型 PDF 走本地优先/火山兜底的切题路由；
+        原生文字型文档不做大模型调用。
         """
         from app.service.ocr.document_paper import parse_document
 
@@ -443,7 +444,8 @@ if HAS_FASTAPI and APIRouter is not None:
             raise HTTPException(status_code=400, detail=(
                 "未识别到题目：可能是扫描件（PDF 无文字层），或题号不是「1.」「1、」这类行首编号。"
                 "扫描件请改用拍照上传；Word 自动编号的试卷请先把题号转成普通文字。"))
-        return {"success": True, "count": len(questions), "groups": groups, "questions": questions}
+        return {"success": True, "count": len(questions), "groups": groups, "questions": questions,
+                "quality": groups[0].get("quality") if groups else None}
 
     @router.post("/recognize")
     async def ocr_recognize(

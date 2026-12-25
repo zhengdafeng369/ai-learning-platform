@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   practiceMistakes: vi.fn(),
   practiceManagedStudents: vi.fn(),
   submitMistakeReview: vi.fn(),
+  getOpenPracticeSubjects: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({ useRoute: () => mock.route }))
@@ -21,6 +22,9 @@ vi.mock('@/api/exam', () => ({
   practiceMistakes: mock.practiceMistakes,
   practiceManagedStudents: mock.practiceManagedStudents,
   submitMistakeReview: mock.submitMistakeReview,
+}))
+vi.mock('@/api/aiRuntime', () => ({
+  getOpenPracticeSubjects: mock.getOpenPracticeSubjects,
 }))
 // 实时通道在测试环境里没有服务端，直接返回未连接，避免建立 WebSocket。
 vi.mock('@/composables/usePracticeEvents', () => ({ usePracticeEvents: () => ({ value: false }) }))
@@ -72,6 +76,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mock.practiceManagedStudents.mockResolvedValue({ data: [] })
   mock.practiceMistakes.mockResolvedValue({ data: { total: 0, records: [] } })
+  mock.getOpenPracticeSubjects.mockResolvedValue({ data: [] })
 })
 
 describe('错题集复习状态', () => {

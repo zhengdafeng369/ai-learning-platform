@@ -7,7 +7,9 @@
 | `ENV=production`、`SECRET_KEY`、`ALLOWED_ORIGINS` | 生产模式、应用密钥、逗号分隔的 CORS 来源 |
 | `DATABASE_URL` | 指向与 Java 相同的 MySQL，例如 `mysql+pymysql://USER:PASSWORD@HOST:3306/ai_learning`。扫描器使用 `FOR UPDATE SKIP LOCKED` |
 | `API_KEY_ENABLED`、`API_KEY` | Python HTTP 接口的服务间鉴权 |
-| `VOLCENGINE_ACCESS_KEY`、`VOLCENGINE_SECRET_KEY` 或 `VOLCENGINE_CUT_API_KEY` | 火山试卷切题 API 凭证 |
+| `VOLCENGINE_ACCESS_KEY`、`VOLCENGINE_SECRET_KEY` 或 `VOLCENGINE_HOMEWORK_API_KEY`（兼容旧名 `VOLCENGINE_CUT_API_KEY`） | 火山试卷切题 API 凭证 |
+| `OCR_CUT_ROUTE`、`OCR_LOCAL_CUT_MODULE`、`OCR_LOCAL_CUT_*`、`VOLCANO_CUT_TIMEOUT` | 原卷切题本地优先路由、本地 provider 超时/并发/熔断及火山回落超时。详见 [本地切题 provider](LOCAL_CUT_PROVIDER.md) |
+| `OCR_SOFFICE_BIN`、`OCR_SOFFICE_TIMEOUT` | 可选：Word 文档结构质量不达标时用 LibreOffice 无头渲染为 PDF 后重走文档链路；未安装时保留部分结果并标质量异常 |
 | `VOLCENGINE_ARK_API_KEY`、`VOLCENGINE_SEED_MODEL` | 火山 Seed 独立答题卡识别凭证和模型（默认 `doubao-seed-2-1-pro-260628`） |
 | `AI_RUNTIME_PROBE_TOKEN` | Java 与 Python 使用同一个值，用于内部 OCR 诊断 |
 | `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`、`DEEPSEEK_VISION_MODEL` | 题目补全、图形/选项识别、卷面手写补读和批改。手写模型留空可关闭视觉补读 |
@@ -15,7 +17,7 @@
 
 基础配置见 [环境变量示例](../.env.example)。进程环境变量或 `.env` 用于选择 `ENV`，随后加载 `.env.{ENV}`。使用部署系统注入配置时可在进程环境设置 `OVERRIDE_ENV_SPECIFIC=false`。生产凭证由密钥管理系统或部署环境变量注入，不写入仓库。
 
-OCR 只保留火山引擎链路。百度、阿里云、Qwen 网页版和本地 PaddleOCR 的代码、依赖及配置均已删除；不要再部署这些凭证、SDK、浏览器会话或本地模型。
+识别层支持本地 Qwen+PaddleOCR 与火山切题双路由：本地可用时先走本地，本地缺失/拥堵/超时/异常时回落火山。独立答题卡继续使用火山 Seed。百度、阿里云、Qwen 网页版不接入主链。
 
 Java 上传后写入的图片路径必须能从 Python 访问。跨容器部署时，将共享目录挂载到数据库路径可解析的位置，并为两端按读写用途分配权限。保留 OCR 切片以支持单题重跑，核对文件清理与保留时长配置。Java 的 `PRACTICE_CROP_ROOT` 必须与 `OCR_CROP_DIR` 指向同一目录。
 
@@ -26,7 +28,7 @@ Java 上传后写入的图片路径必须能从 Python 访问。跨容器部署�
 1. **建立基础结构。** 空库可先用 [init_local.sql](../sql/init_local.sql) 导入基线，已有数据库从当前状态增量迁移。
 2. **按缺项补齐历史字段。** [alter_tables.sql](../sql/alter_tables.sql) 提供历史批改统计、逐题详情及题库结构，[add_failure_recovery.sql](../sql/add_failure_recovery.sql) 增加失败页与解题步骤，[create_token_usage.sql](../sql/create_token_usage.sql) 建立 Token 统计表。一次性 `ALTER TABLE` 只执行缺失语句。
 3. **补齐重跑、题图与分值。** 按目标库缺项应用 [add_practice_rerun.sql](../sql/add_practice_rerun.sql)、[add_question_figures.sql](../sql/add_question_figures.sql)、[use_printed_question_scores.sql](../sql/use_printed_question_scores.sql)。
-4. **完成 Java 侧迁移。** 核对 `backend/sql` 中试卷复用、运行配置、记录来源、班级交卷及权益表。重点检查 `add_practice_reuse.sql`、`add_ai_runtime_settings.sql`、`add_practice_grading_source.sql`、`add_class_paper_assignments.sql`、`add_recharge_plan_entitlements.sql`、`add_similar_written_review.sql`、`add_question_recognition_feedback.sql`。`add_ai_runtime_settings.sql` 会把已有配置的 OCR 供应商字段归一为 `volcengine`。权益脚本会修改已有支付和充值表，按 Java 发布版本先完成前置迁移。
+4. **完成 Java 侧迁移。** 核对 `backend/sql` 中试卷复用、运行配置、记录来源、班级交卷及权益表。重点检查 `add_practice_reuse.sql`、`add_ai_runtime_settings.sql`、`add_practice_grading_source.sql`、`add_class_paper_assignments.sql`、`add_recharge_plan_entitlements.sql`、`add_similar_written_review.sql`、`add_question_recognition_feedback.sql`、`add_question_identity.sql`。`add_question_identity.sql` 为 `t_question` 增加 `question_key/scope_path`（分层题号持久化，必须先于新 OCR 版本写入）。`add_ai_runtime_settings.sql` 会把已有配置的 OCR 供应商字段归一为 `volcengine`。权益脚本会修改已有支付和充值表，按 Java 发布版本先完成前置迁移。
 
 ## 启动与验证
 
@@ -46,11 +48,11 @@ Java 上传后写入的图片路径必须能从 Python 访问。跨容器部署�
 | 健康检查返回 503 | 查 `checks.database`、`checks.ocr_router` 及启动日志；就绪探针不会实际调用云服务 |
 | 练习长期待处理 | 检查 Python 是否连接正确的 MySQL、扫描器是否启动，按练习 ID 查看认领和异常日志 |
 | 部分页失败、分数待核或重跑失败 | 查看 `failed_pages`、`error_msg` 和原始图片／切片是否可读。确认火山凭证、配额、网络和切片保留策略 |
-| 切题接口失败 | 检查 `VOLCENGINE_ACCESS_KEY`/`VOLCENGINE_SECRET_KEY` 或 `VOLCENGINE_CUT_API_KEY`；可在管理端发起 `route_volcengine` 探测 |
+| 切题接口失败 | 先看日志/`recognition_routes` 的 `provider`、`route`、`reason`；本地不可用/拥堵会回落火山，避免重复请求。再检查火山凭证及 `OCR_CUT_ROUTE`、`OCR_LOCAL_CUT_*` 配置 |
 | Seed 答题卡识别失败 | 检查 `VOLCENGINE_ARK_API_KEY`、模型名和额量；部分页失败时保留成功页并记录失败页 |
 | HTTP 请求失败 | 从响应的 `X-Trace-Id` 定位日志；后台任务使用 `practice_id` 查询。默认日志文件为 `logs/app.log` |
 
-回滚时先暂停受影响的后台处理，避免正在处理的任务跨版本写入。确认上一版本兼容当前表结构和配置后，再回退应用并重跑冒烟验证。需要回退数据库时使用事先验证的恢复方案。回滚到仍包含百度/阿里云 OCR 的旧版本前，需自行恢复旧版依赖、数据库字段和对应供应商凭证；当前版本只写火山链路。
+回滚时先暂停受影响的后台处理，避免正在处理的任务跨版本写入。确认上一版本兼容当前表结构和配置后，再回退应用并重跑冒烟验证。需要回退数据库时使用事先验证的恢复方案。只回退本地切题时把 `OCR_CUT_ROUTE=volcengine` 即可让原卷全部直连火山；答题卡 Seed 链路不受影响。
 
 ## DeepSeek 批改配置
 

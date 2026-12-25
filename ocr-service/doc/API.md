@@ -11,7 +11,7 @@
 | `subject` | 必填 | 学科枚举，例如 `JHighSchool_Math`；完整枚举见 [路由](../app/api/routes/ocr_api.py) |
 | `paper_files` | 必填 | 试卷图片，每页重复传入该字段，依次排列 |
 | `answer_files` | 可选 | 答题卡图片，每页重复传入该字段 |
-| `engine` | 可选 | 仅 `volcengine`（默认）。原卷使用火山试卷切题 API，独立答题卡使用火山 Seed 识别。 |
+| `engine` | 可选 | 仅 `volcengine`（默认，表示火山兼容的识别入口）。原卷实际按 `OCR_CUT_ROUTE` 本地优先、失败回落火山；独立答题卡使用火山 Seed 识别。 |
 
 生产环境调用必须传入 `X-API-Key`。单文件默认上限为 5 MB，请求体默认上限为 100 MB。服务也会累计分块请求实际读取的字节，超限统一返回 413。
 
@@ -22,7 +22,7 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
   -F 'paper_files=@sample-paper.jpg'
 ```
 
-启用鉴权时，在命令中添加 `-H "X-API-Key: ${API_KEY}"`。以下是响应字段节选。
+启用鉴权时，在命令中添加 `-H "X-API-Key: ${API_KEY}"`。原卷响应 `engine` 可能是 `volcengine`、`local` 或 `mixed`（`local` 表示本次切题由本地 provider 完成，具体 provider 名见题目与 `recognition_routes`；混合页为 `mixed`）；独立答题卡仍为 `volcengine`。以下是响应字段节选。
 
 ```json
 {
@@ -40,19 +40,19 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 
 ## 文档试卷切题
 
-`POST /api/ocr/parse-paper` 供「布置作业」上传原生 PDF / DOCX 时切分为「大题 → 材料 → 小问」，不做大模型调用。
+`POST /api/ocr/parse-paper` 供「布置作业」上传原生 PDF / DOCX 时切分为「大题 → 材料 → 小问」；原生文字层不做大模型调用，图片型 PDF 走切题路由（本地 Qwen+PaddleOCR 优先，失败回落火山）。
 
 | 字段 | 要求 | 含义 |
 | --- | --- | --- |
 | `file` | 必填 | `.pdf` 或 `.docx`，大小由调用方（Java 20 MB）限制 |
 
-成功返回 `{"success": true, "count": n, "groups": [...], "questions": [...]}`。`groups` 每项包含 `title`（大题标题）、`material`（阅读短文/完形与语法填空正文）、`questions`；`questions` 是旧版扁平结构，字段为 `no`、`type`、`stem`、`choices`、`answer`、`score`、`issue`，保持兼容。
+成功返回 `{"success": true, "count": n, "groups": [...], "questions": [...], "quality": {...}}`。`groups` 每项包含 `title`（大题标题）、`material`（阅读短文/完形与语法填空正文）、`questions`；`questions` 字段为 `no`、`type`、`stem`、`choices`、`answer`、`score`、`issue`，并新增共享题号/题型结构：`number`、`number_key`、`number_main`、`sub_number`、`number_source`、`scope_path`、`scope_key`、`question_key`、`type_source`、`sub_questions`、`matching`（`questions` 旧字段保持兼容）。`quality` 给出 `ok`、`declared_total`、`actual_total`、`issues`，声明题数不足时前端应提示人工核对缺失题号。
 
 切分规则：按「第X部分 / 第X节」分大题，阅读理解再按 A–D 篇拆分；正文中两侧带空格的题号（完形、语法填空、七选五）反向生成小问，题干取编号所在句子，材料放在大题上；七选五的 A–G 选项由整组共用。题号只接受当前大题范围内递增的编号，挡掉卷头说明、写作提示里的 `1．2．`。缺答案会标 `issue`，缺分值按 5 分兜底；卷头出现「每小题 N 分」时按该分值填充，写作题按「满分 N 分」。
 
-文字层只有水印（如 `{#{QQAB...=}#}`）或没有文字的图片型 PDF，会逐页渲染后调用火山 Seed 读取全文再切题：页数上限 20 页，150 dpi。耗时和调用费用取决于实际模型与页数，因此调用方需把读超时放宽到 10 分钟。PDF 加密或超过 20 页会直接返回 400 并说明原因。
+文字层只有水印（如 `{#{QQAB...=}#}`）或没有文字的图片型 PDF，会逐页渲染后走切题路由（`cut_type=snap_qa`；本地优先、失败回落火山），再把每页识别文本交给同一个规则切分器：页数上限 20 页，150 dpi。耗时和调用费用取决于本地模型/火山调用与页数，因此调用方需把读超时放宽到 10 分钟。PDF 加密或超过 20 页会直接返回 400 并说明原因；图片型 PDF 的本地/火山 provider、回退原因写入服务日志。
 
-失败返回 400：文件为空、文档无法解析、或未切出题目。未切出题目的常见原因是火山识别也没识别出文字、Word 使用自动编号导致题号丢失，或题号不在正文/行首可识别位置；扫描件识别效果差时应改用拍照上传。服务会记录文本字数、大题数、小问数与行首样本，便于排查格式差异。
+失败返回 400：文件为空、文档无法解析、或未切出题目。未切出题目的常见原因是切题路由也没识别出文字、Word 使用自动编号导致题号丢失，或题号不在正文/行首可识别位置；扫描件识别效果差时应改用拍照上传。服务会记录文本字数、大题数、小问数与行首样本，便于排查格式差异。
 
 ## Java 异步练习接口
 
@@ -102,7 +102,7 @@ curl -fsS http://127.0.0.1:8000/api/ocr/recognize \
 
 整卷在多数题干缺失且没有可信作答时会保存为逐题 `ungraded`。超级管理员按原有 `gradingIssues` 查看实际缺失的材料和识别原因。
 
-OCR 链路只使用火山引擎。原卷切题或 Seed 识别失败时不再调用其他 OCR 供应商兜底，仍失败的页面记入 `failed_pages` 并按原有失败规则处理。批改结果继续使用原有字段，识别来源保留在后台诊断中。重跑已有结果的练习时保留旧结果。
+原卷切题由本地 Qwen+PaddleOCR 优先、失败回落火山；独立答题卡使用火山 Seed；不调用百度、阿里云或 Qwen 网页版兜底。本地与火山都失败的页面记入 `failed_pages` 并按原有失败规则处理。批改结果继续使用原有字段，识别来源保留在后台诊断中。重跑已有结果的练习时保留旧结果。
 
 小学试卷使用 `PrimarySchool_Chinese`、`PrimarySchool_Math` 或 `PrimarySchool_English` 作为 `subject`。Java 上传接口和 Python OCR 接口使用相同编码。
 

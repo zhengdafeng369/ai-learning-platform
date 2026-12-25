@@ -20,6 +20,11 @@ def record_grading_source(db, practice_id, settings, collector, *, kind="full_oc
             {"question_id": str(row[0]), "number": str(row[1]),
              "handwriting_source": row[2].get("handwriting_source"),
              "handwriting_check": row[2].get("handwriting_check"),
+             "recognition_provider": row[2].get("recognition_provider"),
+             "recognition_route": row[2].get("recognition_route"),
+             "recognition_route_reason": row[2].get("recognition_route_reason"),
+             "question_key": row[2].get("question_key"),
+             "scope_key": row[2].get("scope_key"),
              "anchor_source": row[2].get("anchor_source"),
              "recognition_source": row[2].get("recognition_source"),
              "grading_source": row[2].get("grading_source") or ("local_compare" if row[2].get("_local_graded")

@@ -55,7 +55,7 @@ public class PaperDocumentClient {
 
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000);
-        // 图片型 PDF 会逐页跑本地 PaddleOCR（单页约 15 秒），10 页需要数分钟，读超时必须给足。
+        // 图片型 PDF 会逐页走本地优先/火山兜底切题路由，10 页可能需要数分钟，读超时必须给足。
         factory.setReadTimeout(600000);
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
@@ -84,16 +84,18 @@ public class PaperDocumentClient {
         JsonNode nodes = root.path("groups");
         if (nodes.isArray()) {
             for (JsonNode node : nodes) {
+                JsonNode quality = node.path("quality");
                 groups.add(new ClassPaperAssignments.ParsedGroup(
                         node.path("title").asText(""),
                         node.path("material").asText(""),
-                        readQuestions(node.path("questions"))));
+                        readQuestions(node.path("questions")),
+                        quality.isMissingNode() || quality.isNull() ? null : quality));
             }
         }
         if (groups.isEmpty()) {
             // 兼容只返回扁平 questions 的旧版本 ocr-service。
             List<ClassPaperAssignments.ParsedQuestion> questions = readQuestions(root.path("questions"));
-            if (!questions.isEmpty()) groups.add(new ClassPaperAssignments.ParsedGroup("", "", questions));
+            if (!questions.isEmpty()) groups.add(new ClassPaperAssignments.ParsedGroup("", "", questions, null));
         }
         if (groups.stream().allMatch(group -> group.questions().isEmpty())) throw new BusinessException(
                 "未识别到题目：可能是扫描件，或题号不是行首「1.」「1、」这类编号，请改用拍照上传");
@@ -112,7 +114,8 @@ public class PaperDocumentClient {
                     item.path("stem").asText(""),
                     choices,
                     item.path("answer").asText(""),
-                    item.path("score").asDouble(5)));
+                    item.path("score").asDouble(5),
+                    item.path("question_key").asText("")));
         }
         return questions;
     }

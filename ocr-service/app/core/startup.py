@@ -149,8 +149,9 @@ def validate_config():  # 无返回值；生产环境发现问题时抛 RuntimeE
     if not (_os.getenv("VOLCENGINE_ARK_API_KEY") or "").strip():
         warnings.append("火山方舟 API Key 未配置（Seed 视觉识别与图形/选项补全不可用）")
     elif not ((_os.getenv("VOLCENGINE_ACCESS_KEY") and _os.getenv("VOLCENGINE_SECRET_KEY"))
-              or (_os.getenv("VOLCENGINE_CUT_API_KEY") or "").strip()):
-        warnings.append("火山引擎切题凭证未配置（试卷切题不可用）")
+              or (_os.getenv("VOLCENGINE_CUT_API_KEY") or "").strip()
+              or (_os.getenv("VOLCENGINE_HOMEWORK_API_KEY") or "").strip()):
+        warnings.append("火山引擎切题凭证未配置（本地切题不可用时无法回落火山）")
 
     # ----------------------------------------------------------
     # 6. 输出结果

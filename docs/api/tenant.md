@@ -28,7 +28,7 @@
 
 ### 科目开放开关
 
-`GET /api/practice/open-subjects` 返回已开放的学段科目编码。超级管理员通过 `GET /api/saas/ai-runtime/subjects` 查看已开放项，通过 `PUT /api/saas/ai-runtime/subjects` 提交 `{"subject":"JHighSchool_Math","enabled":true}` 切换单项。默认全部关闭，历史记录仍可查看。关闭限制新提交的相关处理任务。
+`GET /api/practice/open-subjects` 返回已开放的学段科目编码。超级管理员通过 `GET /api/saas/ai-runtime/subjects` 查看已开放项，通过 `PUT /api/saas/ai-runtime/subjects` 提交 `{"subject":"JHighSchool_Math","enabled":true}` 切换单项。默认全部关闭，历史记录仍可查看。关闭限制新提交的相关处理任务。批改记录和错题集的学科分类筛选项只展示当前已开放学科对应的大类，关闭学科不删除历史记录。
 
 `GET /api/permissions/me` 的 `similarExerciseVisible` 表示同类题功能是否开放，`similarExercise` 表示当前学生能否操作。管理员关闭查看时对所有学生隐藏并拒绝操作。允许查看但未授权操作时，按有效套餐权益判定。
 

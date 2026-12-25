@@ -39,7 +39,15 @@ def document_text(body):
             pages = []
             size = 0
             for page in doc:
-                value = page.get_text(sort=True)
+                # Keep the PDF content-stream block order.  With sort=True two
+                # facing pages (or columns) are interleaved by y coordinate and
+                # question numbers jump between pages.
+                blocks = []
+                for block in page.get_text("blocks", sort=False):
+                    text = (block[4] or "").strip()
+                    if text and not text.startswith("<image:"):
+                        blocks.append(text)
+                value = "\n".join(blocks)
                 size += len(value)
                 if size > TEXT_LIMIT:
                     raise ValueError("document_text_too_large")

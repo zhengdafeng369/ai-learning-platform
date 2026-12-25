@@ -65,38 +65,56 @@ def match_answers(questions: List[dict], answer_text: str | List[str], *, target
         ensure_number_fields(question)
 
     def number(question):
-        return ensure_number_fields(question)["number_key"]
+        ensure_number_fields(question)
+        return question.get("question_key") or question["number_key"]
 
     question_counts = Counter(number(question) for question in questions)
+    legacy_counts = Counter(ensure_number_fields(question)["number_key"] for question in questions)
     for question in targets:
         qno = number(question)
+        legacy_key = ensure_number_fields(question)["number_key"]
         granularity = "main"
         fragments = answer_parts.get(qno, ())
         fragment_pages = answer_pages.get(qno, [])
+        legacy_ambiguous = False
+        if not fragments and qno != legacy_key:
+            # 全局连续题号的答题卡兼容：仅当裸题号在试卷中唯一时才能映射到分层题。
+            if legacy_counts[legacy_key] == 1:
+                fragments = answer_parts.get(legacy_key, ())
+                fragment_pages = answer_pages.get(legacy_key, [])
+            elif legacy_key in answer_parts:
+                legacy_ambiguous = True
         # 答题卡按小问作答（14-1、14-2）而试题只保留大题时，按小问顺序汇总为大题整段
         if not fragments:
+            sub_prefixes = [qno + "-"]
+            if qno != legacy_key and legacy_counts[legacy_key] == 1:
+                sub_prefixes.append(legacy_key + "-")
             sub_keys = sorted(
-                (key for key in answer_parts if key.startswith(qno + "-")),
+                (key for key in answer_parts if any(key.startswith(prefix) for prefix in sub_prefixes)),
                 key=lambda key: [int(part) for part in key.split("-")[1:] if part.isdigit()],
             )
             if sub_keys:
                 fragments = tuple(text for key in sub_keys for text in answer_parts.get(key, ()))
                 fragment_pages = [page for key in sub_keys for page in answer_pages.get(key, [])]
                 granularity = "sub_questions"
+        sub_answers = {}
+        if granularity == "sub_questions":
+            sub_answers = {key: answer_parts.get(key, []) for key in sub_keys}
         question["answer_sheet_matched"] = False
         question["answer_sheet_confirmed_blank"] = False
         question.pop("answer_sheet_ambiguous", None)
         reason = "number_not_found"
-        if (question.get("page_qualified_number") or qno in uncertain_boundaries
+        boundary = qno in uncertain_boundaries or legacy_key in uncertain_boundaries
+        if (question.get("page_qualified_number") or boundary or legacy_ambiguous
                 or (granularity != "sub_questions" and len(fragments) > 1)
                 or (fragments and (question_counts[qno] != 1 or question.get("number_adjusted")))):
-            reason = ("cross_page_boundary" if qno in uncertain_boundaries else
+            reason = ("cross_page_boundary" if boundary else
                       "duplicate_card_number" if len(fragments) > 1 and granularity != "sub_questions"
                       else "paper_number_conflict")
             question["student_answer"] = None
             question["answer_unconfirmed"] = True
             question["answer_sheet_ambiguous"] = True
-            question["ocr_diagnostic"] = ("答题卡跨页作答边界未确认" if qno in uncertain_boundaries
+            question["ocr_diagnostic"] = ("答题卡跨页作答边界未确认" if boundary
                                            else "答题卡或试题题号存在重号或定位冲突，无法确认对应作答")
             if len(fragments) > 1 and granularity != "sub_questions":
                 page_labels = "、".join(str(index) for index in dict.fromkeys(fragment_pages))
@@ -114,6 +132,8 @@ def match_answers(questions: List[dict], answer_text: str | List[str], *, target
             "outcome": reason, "card_pages": fragment_pages, "fragment_count": len(fragments),
             "granularity": granularity,
         }
+        if sub_answers:
+            question["answer_sheet_match"]["sub_question_answers"] = sub_answers
         logger.info("答题卡匹配 question=%s card_pages=%s fragments=%d outcome=%s",
                     qno if qno.isdecimal() else "-", fragment_pages, len(fragments), reason)
     matched_count = sum(1 for q in questions if q.get("student_answer"))

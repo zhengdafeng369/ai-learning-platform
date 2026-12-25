@@ -16,14 +16,15 @@
   content —— 题干文本
   global_id / page_index / crop_path / options / formulas —— 原样保留
 
-输出保证：
-  - number 全局唯一连续（从 1 开始）
-  - global_id 同步重排为 p{page}_q{n}，保证唯一，避免批改回填时互相覆盖
+输出说明：
+  - 带 page_region 的 Volcano / 本地切题结果保留原题号；缺号只做诊断，不补题
+  - 旧文本切分路径仍会全局重编号并重排 global_id
+  - 两条路径都会补齐 number_key、type 和 sub_questions 匹配结构
 """
 import re
 
 from app.service.ocr.question_text import _strip_options_from_stem
-from app.service.ocr.question_matching import check_number_format
+from app.service.ocr.question_matching import apply_question_structure, check_number_format
 from app.core.logger import logger
 
 # ==========================================================================
@@ -251,6 +252,9 @@ def normalize_questions(raw_questions: list) -> list:
             number = int(raw_num) if raw_num.isdecimal() else idx
             source = "printed" if raw_num.isdecimal() else "inferred"
             result.append(dict(question, number=number, number_source=source))
+        for question in result:
+            # 题号匹配与题型匹配共用同一结构；小问不拆行，只建立 14-1/14-2 键。
+            apply_question_structure(question, type_source="ocr_api")
         check_number_format(result)
         return result
 
@@ -396,6 +400,8 @@ def normalize_questions(raw_questions: list) -> list:
         else:
             q["number_source"] = "inferred"
 
+    for question in merged:
+        apply_question_structure(question, type_source="ocr_api")
     check_number_format(merged)
     logger.info("🧹 切题归一化: %d → %d 题（合并小问/丢弃标题、图注与碎片后）",
                 len(raw_questions), len(merged))

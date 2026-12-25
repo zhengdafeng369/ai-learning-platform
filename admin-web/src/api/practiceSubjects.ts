@@ -35,6 +35,18 @@ export function matchesPracticeDiscipline(subject: string | undefined, code: str
         || (code === 'Politics' && ['思想政治', '道德与法治'].includes(value))
 }
 
+/**
+ * 按运行设置允许的学科编码，筛出可以展示的学科大类（保留 practiceDisciplines 的展示顺序）。
+ * 同一大类的不同学段只要有一个年级的学科被允许，就展示该学科大类。
+ */
+export function practiceDisciplinesForSubjects(subjects: readonly string[]): Record<string, string> {
+    const enabled = subjects.filter(Boolean)
+    return Object.fromEntries(
+        Object.entries(practiceDisciplines).filter(([code]) =>
+            enabled.some(subject => matchesPracticeDiscipline(subject, code)))
+    )
+}
+
 export const practiceSchoolStages = {
     PrimarySchool: '小学',
     JHighSchool: '初中',

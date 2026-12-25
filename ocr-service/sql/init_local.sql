@@ -569,7 +569,9 @@ create table t_question
     global_id          varchar(64)                          null comment '全局唯一标识 p{page}_q{no}',
     page_no            int        default 0                 null comment '页码，从0开始',
     crop_path          varchar(512)                         null comment '切片文件路径',
-    figure_paths JSON NULL COMMENT '题目原图配图路径'
+    figure_paths JSON NULL COMMENT '题目原图配图路径',
+    question_key        varchar(191)                         null comment '整卷唯一题号键（分层题）',
+    scope_path          JSON                                 null comment '卷面作用域路径'
 )
     comment '题目表，每个题目关联一个知识点（后续可扩展多知识点）';
 
@@ -943,4 +945,3 @@ create table users
 
 create index ix_users_id
     on users (id);
-

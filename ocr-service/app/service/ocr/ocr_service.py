@@ -343,14 +343,26 @@ class OCRService:
             return False
 
     @staticmethod
+    def _imread_oriented(path):
+        """Read a page and apply EXIF orientation before the cut provider sees it."""
+        image, _ = OCRService._safe_imread(path)
+        if image is None:
+            return image
+        try:
+            from app.service.ocr.page_normalizer import exif_rotate
+            return exif_rotate(image, path)
+        except Exception as error:  # orientation is best-effort; never break recognition
+            logger.warning("图片方向归一化失败 path=%s error=%s", path, type(error).__name__)
+            return image
+
+    @staticmethod
     def _recognize_with_seed(image_paths, *, split_questions=True, subject="", enable_handwriting=True,
                              token_collector=None):
-        """按现有批改结果结构汇总火山引擎试卷切题/Seed 答题卡结果。
+        """按现有批改结果结构汇总本地/火山切题与 Seed 答题卡结果。
 
-        Seed 链路和旧的整页 OCR 不同：先由模型定位题目，再逐题识别。
-        因此这里必须把定位框对应的原图切片落盘，否则批改结果只能显示
-        “未取得题目切片”。答题卡则走同一个 Seed 账号的结构化整页识别，
-        不再静默落到其他视觉供应商。
+        原卷切题由 recognition_router 本地优先、失败回落火山；定位框对应的
+        原图切片必须落盘，否则批改结果只能显示“未取得题目切片”。独立答题卡
+        仍走 Seed 的结构化整页识别。
 
         Args:
             image_paths: 按页顺序排列的图片路径列表。
@@ -384,7 +396,7 @@ class OCRService:
                 page_started = time.monotonic()
                 logger.info("Seed 答题卡页面识别开始 page=%d/%d", page_index + 1, len(image_paths))
                 try:
-                    image, _ = OCRService._safe_imread(path)
+                    image = OCRService._imread_oriented(path)
                     if image is None:
                         raise ValueError("image_read_failed")
                     encoded = OCRService._encode_crop_to_png_bytes(image)
@@ -421,6 +433,7 @@ class OCRService:
         questions = []
         page_diagnostics = []
         failed_pages = []
+        route_records = []
         crop_dir = OCRService._make_crop_batch_dir(f"{subject}_volcengine")
         # split_questions 表示原卷切题；答题卡走整页答案结构化识别。
         # 原卷+独立答题卡场景会把 enable_handwriting=False 传给原卷，不能据此
@@ -429,25 +442,40 @@ class OCRService:
         for page_index, path in enumerate(image_paths):
             page_start = len(questions)
             page_started = time.monotonic()
-            logger.info("Seed 试卷页面识别开始 page=%d/%d page_kind=%s",
+            logger.info("试卷页面识别开始 page=%d/%d page_kind=%s",
                         page_index + 1, len(image_paths), page_kind)
             try:
-                image, _ = OCRService._safe_imread(path)
+                image = OCRService._imread_oriented(path)
                 if image is None:
                     raise ValueError("image_read_failed")
-                # 改用切题API（EduQuestionCut），不再走作业批改API
-                from app.service.ocr.volcengine_cut import cut_page as volc_cut_page
+                # 本地 Qwen+PaddleOCR 优先；本地不可用/拥堵/超时回落火山 EduQuestionCut。
+                from app.service.ocr.recognition_router import route_cut_page
                 encoded = OCRService._encode_crop_to_png_bytes(image)
                 if not encoded:
                     raise ValueError("image_encode_failed")
                 cut_started = time.monotonic()
-                cut_result = volc_cut_page(encoded)
-                logger.info("Seed 整页切题完成 page=%d 题数=%d 耗时=%dms", page_index + 1,
-                            len(cut_result.get("questions") or []),
+                cut_result = route_cut_page(
+                    encoded, cut_type="homework_mark", page_index=page_index, purpose="paper"
+                )
+                cut_provider = cut_result.get("cut_provider") or "volcengine"
+                page_questions = cut_result.get("questions") or []
+                route_records.append({
+                    "page": page_index + 1,
+                    "provider": cut_provider,
+                    "route": cut_result.get("cut_route"),
+                    "reason": cut_result.get("cut_route_reason"),
+                    "questions": len(page_questions),
+                })
+                logger.info("试卷整页切题完成 page=%d 题数=%d provider=%s route=%s reason=%s 耗时=%dms",
+                            page_index + 1, len(page_questions), cut_provider,
+                            cut_result.get("cut_route"), cut_result.get("cut_route_reason"),
                             (time.monotonic() - cut_started) * 1000)
-                page_questions = cut_result.get("questions", [])
                 for question_index, question in enumerate(page_questions, 1):
                     question.setdefault("page_index", page_index)
+                    question.setdefault("recognition_provider", cut_provider)
+                    question.setdefault("recognition_route", cut_result.get("cut_route"))
+                    if cut_result.get("cut_route_reason"):
+                        question.setdefault("recognition_route_reason", cut_result["cut_route_reason"])
                     # 切题API返回的题号是"页内题号"（每页都从1开始）。
                     # 用户可能上传多套试卷的混合页，题号重复是真实数据特征，不是bug。
                     # 保留页内题号原样，由前端用"页码+题号"区分展示。
@@ -510,18 +538,33 @@ class OCRService:
             except Exception as error:
                 failed_pages.append(page_index + 1)
                 page_diagnostics.append({"page": page_index + 1, "reason": type(error).__name__})
-                logger.warning("Seed 试卷识别失败 page=%d error=%s 耗时=%dms", page_index + 1,
+                if not route_records or route_records[-1].get("page") != page_index + 1:
+                    route_records.append({
+                        "page": page_index + 1, "provider": "unknown", "route": "failed",
+                        "reason": type(error).__name__, "questions": 0,
+                    })
+                logger.warning("试卷识别失败 page=%d error=%s 耗时=%dms", page_index + 1,
                                type(error).__name__, (time.monotonic() - page_started) * 1000)
             # 整页切题异常或 0 题时都记录失败页；不做任何其他供应商兜底。
             if len(questions) == page_start and (not failed_pages or failed_pages[-1] != page_index + 1):
                 failed_pages.append(page_index + 1)
                 page_diagnostics.append({"page": page_index + 1, "reason": "empty_cut_result"})
-            logger.info("Seed 试卷页面识别结束 page=%d 本页题数=%d 累计题数=%d 耗时=%dms",
+            logger.info("试卷页面识别结束 page=%d 本页题数=%d 累计题数=%d 耗时=%dms",
                         page_index + 1, len(questions) - page_start, len(questions),
                         (time.monotonic() - page_started) * 1000)
-        return {"success": bool(questions), "engine": "volcengine",
+        detailed_providers = {record["provider"] for record in route_records
+                              if record.get("provider") not in (None, "unknown")}
+        if not detailed_providers:
+            engine = "volcengine"
+        elif len(detailed_providers) == 1:
+            engine = "volcengine" if "volcengine" in detailed_providers else "local"
+        else:
+            engine = "mixed"
+        return {"success": bool(questions), "engine": engine,
                 "questions": questions, "page_diagnostics": page_diagnostics,
-                "failed_pages": failed_pages, "total_questions": len(questions)}
+                "failed_pages": failed_pages, "total_questions": len(questions),
+                "recognition_routes": route_records,
+                "recognition_providers": sorted(detailed_providers)}
 
     @staticmethod
     def recognize(
@@ -540,7 +583,7 @@ class OCRService:
             progress_callback=None,
             **kwargs,
     ) -> Dict[str, Any]:
-        """OCR 识别入口：仅支持火山引擎。"""
+        """OCR 识别入口：原卷切题按 OCR_CUT_ROUTE 本地优先/火山兜底，答题卡走 Seed。"""
         if image_path and not image_paths:
             image_paths = [image_path]
         if not image_paths:

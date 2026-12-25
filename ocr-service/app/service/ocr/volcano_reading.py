@@ -1,4 +1,7 @@
-"""火山引擎单题/答题卡重读，供单题重跑和识别反馈复用。"""
+"""单题/答题卡重读，供单题重跑和识别反馈复用。
+
+单题重读走本地优先/火山兜底的切题路由；独立答题卡仍使用 Seed。
+"""
 import re
 import time
 
@@ -6,7 +9,7 @@ from app.core.logger import logger
 from app.service.ocr import image_crops
 from app.service.ocr import ocr_service as volcano
 from app.service.ocr.answer_card_layout import card_answer_line
-from app.service.ocr.volcengine_cut import cut_page
+from app.service.ocr.recognition_router import route_cut_page
 from app.service.ocr.volcengine_seed import recognize as seed_recognize
 
 
@@ -41,22 +44,28 @@ def read_card_volcano(image, service, collector):
 
 
 def read_question_volcano(image, number, handwriting, collector, service, page_index, subject):
-    """用火山切题 API 从原页图中恢复指定印刷题号的一道题。"""
+    """用切题路由从原页图中恢复指定印刷题号的一道题。"""
     encoded = service._encode_crop_to_png_bytes(image)
     if not encoded:
         raise ValueError("image_encode_failed")
-    cut_result = cut_page(encoded)
+    cut_result = route_cut_page(
+        encoded, cut_type="homework_mark", page_index=page_index, purpose="single_question"
+    )
     target = None
     for index, item in enumerate(cut_result.get("questions") or [], 1):
         if str(item.get("number") or index) == str(number):
             target = item
             break
     if target is None:
-        raise ValueError("火山切题未返回目标题")
+        raise ValueError("切题未返回目标题")
     if not isinstance(target, dict):
         raise ValueError("invalid_cut_result")
 
     target.setdefault("page_index", page_index)
+    target.setdefault("recognition_provider", cut_result.get("cut_provider"))
+    target.setdefault("recognition_route", cut_result.get("cut_route"))
+    if cut_result.get("cut_route_reason"):
+        target.setdefault("recognition_route_reason", cut_result["cut_route_reason"])
     target.setdefault("global_id", f"volcengine_p{page_index}_q{number}")
     page_text = target.get("_page_text") or ""
     handed_text = target.get("_handed_text") or ""

@@ -354,6 +354,8 @@ def grade_new_questions(db, practice, service, questions, subject_code, subject_
         level = level if type(level) is int and level in (1, 2, 3) else None
         values = {"eid": practice_id, "qno": qno, "gid": gid or f"p0_q{qno}",
              "page": q["page_index"] + 1 if q.get("page_index") is not None else extract_page_no(q.get("crop_path", "")),
+             "qkey": str(q.get("question_key") or q.get("number_key") or qno)[:191],
+             "scope": json.dumps(q.get("scope_path") or [], ensure_ascii=False),
              "crop": q.get("crop_path"),
              "content": content, "ans": standard_answer,
              "figures": json.dumps(q["figure_paths"], ensure_ascii=False) if q.get("figure_paths") else None,
@@ -386,16 +388,16 @@ def grade_new_questions(db, practice, service, questions, subject_code, subject_
             result = db.execute(
                 text("""
                  INSERT INTO t_question
-                 (exam_activity_id, question_no, global_id, page_no, crop_path, figure_paths, content, answer, solution_steps, score, type,
+                 (exam_activity_id, question_no, global_id, page_no, crop_path, figure_paths, question_key, scope_path, content, answer, solution_steps, score, type,
                   knowledge_point_id, difficulty, cognitive_complexity, deleted, create_time, update_time)
-                 VALUES (:eid, :qno, :gid, :page, :crop, :figures, :content, :ans, :ss, :score, :type, :kpid, :difficulty, :complexity, 0, NOW(), NOW())
+                 VALUES (:eid, :qno, :gid, :page, :crop, :figures, :qkey, :scope, :content, :ans, :ss, :score, :type, :kpid, :difficulty, :complexity, 0, NOW(), NOW())
                  """), values,
             )
             qid = result.lastrowid
         else:
             db.execute(text("""
                 UPDATE t_question SET global_id=:gid, page_no=:page, crop_path=:crop, figure_paths=:figures,
-                    content=:content, answer=:ans, solution_steps=:ss, score=:score, type=:type,
+                    question_key=:qkey, scope_path=:scope, content=:content, answer=:ans, solution_steps=:ss, score=:score, type=:type,
                     knowledge_point_id=:kpid, difficulty=COALESCE(:difficulty, difficulty),
                     cognitive_complexity=COALESCE(:complexity,cognitive_complexity),
                     update_time=NOW() WHERE id=:qid AND exam_activity_id=:eid
